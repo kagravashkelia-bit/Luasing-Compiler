@@ -1,0 +1,6 @@
+fn f() -> integer
+    return true
+end
+fn main()
+    println(f())
+end

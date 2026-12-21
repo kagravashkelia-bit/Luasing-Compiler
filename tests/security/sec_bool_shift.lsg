@@ -1,0 +1,4 @@
+fn main()
+boolean b = true
+    println(b << 1)
+end

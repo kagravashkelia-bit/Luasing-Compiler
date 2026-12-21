@@ -1,0 +1,6 @@
+fn main()
+const text s = "a"
+    if s < 3
+        println("x")
+    end
+end

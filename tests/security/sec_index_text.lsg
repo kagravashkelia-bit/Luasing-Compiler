@@ -1,0 +1,6 @@
+# Text indexing is allowed (byte as integer) and bounds-checked:
+# an out-of-range index is a runtime trap (70), never a raw read.
+fn main()
+const text s = "hola"
+    println(s[4])
+end

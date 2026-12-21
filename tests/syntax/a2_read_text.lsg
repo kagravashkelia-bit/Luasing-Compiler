@@ -1,0 +1,33 @@
+# A2/A5: text file API and real booleans
+fn main()
+    # write_text_file returns a boolean
+boolean ok = write_text_file("tests/out/a2_sample.txt", "hola mundo")
+    println(ok)
+    println(file_exists("tests/out/a2_sample.txt"))
+    # read_text returns the whole file
+text t = read_text("tests/out/a2_sample.txt")
+    println(t)
+    println(len(t))
+    # a missing file reads as empty text
+    println(file_exists("tests/out/a2_missing.txt"))
+text missing = read_text("tests/out/a2_missing.txt")
+    println(len(missing))
+    # empty file
+    write_text_file("tests/out/a2_empty.txt", "")
+text e = read_text("tests/out/a2_empty.txt")
+    println(len(e))
+    # append
+    append_text("tests/out/a2_sample.txt", "!")
+    println(read_text("tests/out/a2_sample.txt"))
+    # if accepts the boolean directly
+    if file_exists("tests/out/a2_sample.txt")
+        println("exists")
+    end
+    if !file_exists("tests/out/a2_missing.txt")
+        println("missing")
+    end
+    # short circuit
+    println(true && false)
+    println(true || false)
+    println(!true)
+end

@@ -1,0 +1,24 @@
+[package]
+name = "lsgc"
+version = "0.1.0"
+edition = "2021"
+description = "Luasing: a small native systems compiler with a memory-safe language"
+license = "MIT"
+
+[lib]
+name = "luasing"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lsgc"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,4 @@
+fn main()
+integer d = 0
+    println(10 / d)
+end

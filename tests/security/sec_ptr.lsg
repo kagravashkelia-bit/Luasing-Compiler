@@ -1,0 +1,5 @@
+fn main()
+integer p = 4096
+integer x = p[0]
+    println(x)
+end

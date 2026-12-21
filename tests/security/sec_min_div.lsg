@@ -1,0 +1,4 @@
+fn main()
+integer vmin = 0 - 9223372036854775807 - 1
+    println(vmin / -1)
+end

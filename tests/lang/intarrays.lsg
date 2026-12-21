@@ -1,0 +1,43 @@
+fn fill(mut t: integer[4], v: integer)
+integer i = 0
+    while i < 4
+        t[i] = v + i
+        i = i + 1
+    end
+end
+
+fn sum(t: integer[4]) -> integer
+integer i = 0
+integer s = 0
+    while i < 4
+        s = s + t[i]
+        i = i + 1
+    end
+    return s
+end
+
+fn main()
+    # literal init and read
+integer[4] a = [10, -20, 30, 40]
+    println(a[0])
+    println(a[1])
+    println(a[3])
+    # zero init and mut parameter
+integer[4] b = zero
+    fill(b, 100)
+    println(sum(b))
+    b[2] += 5
+    println(b[2])
+    # large array
+integer[1000] big = zero
+    big[999] = 7
+    println(big[999])
+integer i = 0
+integer total = 0
+    while i < 1000
+        big[i] = i
+        total = total + big[i]
+        i = i + 1
+    end
+    println(total)
+end

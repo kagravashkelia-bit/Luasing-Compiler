@@ -1,0 +1,11 @@
+fn main()
+bytes[100000] big = zero
+    big[99999] = 42
+    big[0] = 7
+    println(big[99999])
+    println(big[0])
+bytes[262144] huge = zero
+    huge[262143] = 99
+    println(huge[262143])
+    println(huge[0])
+end

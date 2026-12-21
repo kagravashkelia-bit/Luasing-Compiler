@@ -1,0 +1,43 @@
+fn piece(t: text, mut out: bytes[32], i: integer) -> text
+integer off = i * 8
+integer start = out[off] + out[off + 1] * 256 + out[off + 2] * 65536 + out[off + 3] * 16777216
+integer n = out[off + 4] + out[off + 5] * 256 + out[off + 6] * 65536 + out[off + 7] * 16777216
+    return substr(t, start, n)
+end
+
+fn show(t: text, mut out: bytes[32], n: integer)
+integer i = 0
+    while i < n
+        print("[")
+        print(piece(t, out, i))
+        print("]")
+        i = i + 1
+    end
+    println("")
+end
+
+fn main()
+bytes[32] parts = zero
+text t = "a,bb,,ccc"
+integer n = split_into(t, ",", parts)
+    println(n)                  # 4 pieces
+    show(t, parts, n)           # [a][bb][][ccc]
+    n = split_into("", ",", parts)
+    show("", parts, n)          # []
+    n = split_into("a,b,", ",", parts)
+    show("a,b,", parts, n)      # [a][b][]
+    n = split_into("abc", "", parts)
+    show("abc", parts, n)       # [abc]
+    n = split_into("a::b", "::", parts)
+    show("a::b", parts, n)      # [a][b]
+    n = split_into("no separator", "|", parts)
+    show("no separator", parts, n) # [no separator]
+    # A buffer of 16 bytes holds at most two pieces.
+bytes[16] tiny = zero
+    n = split_into("1,2,3,4,5", ",", tiny)
+    println(n)                  # 2
+    println(tiny[0])            # start of piece 0: 0
+    println(tiny[4])            # len of piece 0: 1
+    println(tiny[8])            # start of piece 1: 2
+    println(tiny[12])           # len of piece 1: 1
+end

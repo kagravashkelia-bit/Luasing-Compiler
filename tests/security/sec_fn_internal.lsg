@@ -1,0 +1,4 @@
+fn main()
+integer x = __fn_0()
+    println(x)
+end

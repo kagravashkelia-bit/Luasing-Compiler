@@ -1,0 +1,10 @@
+/target
+/tests/out
+/.vscode/
+/lsgc.exe
+*.exe
+__pycache__/
+*.py[cod]
+*.pdb
+*.obj
+*.o

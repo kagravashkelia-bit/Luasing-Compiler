@@ -1,0 +1,27 @@
+fn sum(b: bytes[16], len: integer) -> integer
+integer i = 0
+integer s = 0
+    while i < len
+        s = s + b[i]
+        i = i + 1
+    end
+    return s
+end
+
+fn fill(mut b: bytes[16])
+integer i = 0
+    while i < 16
+        b[i] = (i * 2) % 16
+        i = i + 1
+    end
+end
+
+fn main()
+bytes[16] a = zero
+    fill(a)
+    println(a[3])       # 6
+    println(sum(a, 16)) # 112
+bytes[1024] big = zero
+    big[1023] = 7
+    println(big[1023])  # 7
+end

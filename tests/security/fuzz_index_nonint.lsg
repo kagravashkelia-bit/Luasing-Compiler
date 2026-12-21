@@ -1,0 +1,4 @@
+fn main()
+bytes[4] a = zero
+    a["x"] = 1
+end

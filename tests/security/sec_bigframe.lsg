@@ -1,0 +1,6 @@
+# Two large arrays in the same function exceed the 1 MiB frame limit.
+fn main()
+bytes[700000] a = zero
+bytes[700000] b = zero
+    println(a[0] + b[0])
+end

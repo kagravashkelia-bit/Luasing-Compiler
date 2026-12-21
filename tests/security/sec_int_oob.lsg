@@ -1,0 +1,5 @@
+fn main()
+integer[4] a = zero
+integer i = 4
+    println(a[i])
+end

@@ -1,0 +1,10 @@
+fn main()
+bytes[64] buf = zero
+    print("Name? ")
+integer n = read_line(buf)
+    print("Hi ")
+    print(to_text(buf))
+    print(" len=")
+    print(n)
+    println("")
+end

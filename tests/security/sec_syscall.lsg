@@ -1,0 +1,3 @@
+fn main()
+integer r = syscall(60, 0)
+end

@@ -1,0 +1,85 @@
+# attack.lsg: security audit of the compiler vault.
+#
+# A vault is created with the password "clave-correcta" and then this program
+# tries to enter using every resource an attacker could exploit from the
+# language: reading the file, scanning bytes, garbage files, missing paths,
+# extreme lengths and bounded brute force. It also documents, with their real
+# compilation error, attempts to call compiler internals (__rt_*, syscall,
+# asm, pointers): none exist, because there is no backdoor.
+#
+# Usage:
+#   lsgc attack.lsg -o attack.exe
+#   attack.exe            (creates the test vault and audits it)
+fn report(name: text, r: integer)
+    print(name)
+    print(": ")
+    println(r)
+end
+
+fn main()
+bytes[64] pw = zero
+bytes[128] buf = zero
+
+    println("== Luasing: vault audit ==")
+
+    # Original password: "clave-correcta" (14 bytes).
+    pw[0] = 99
+    pw[1] = 108
+    pw[2] = 97
+    pw[3] = 118
+    pw[4] = 101
+    pw[5] = 45
+    pw[6] = 99
+    pw[7] = 111
+    pw[8] = 114
+    pw[9] = 114
+    pw[10] = 101
+    pw[11] = 99
+    pw[12] = 116
+    pw[13] = 97
+
+    report("create", create_vault("tests/out/audit.bin", pw, 14))
+    report("correct", enter_vault("tests/out/audit.bin", pw, 14))
+
+    # A single different byte: rejected without partial hints.
+    pw[0] = 100
+    report("bit_flipped", enter_vault("tests/out/audit.bin", pw, 14))
+    pw[0] = 99
+
+    # Empty password and maximum allowed length.
+    report("empty", enter_vault("tests/out/audit.bin", pw, 0))
+    report("64_bytes", enter_vault("tests/out/audit.bin", pw, 64))
+    # Length is part of the key: "clave-correcta\0" cannot enter.
+    pw[14] = 0
+    report("extra_nul", enter_vault("tests/out/audit.bin", pw, 15))
+    pw[14] = 0
+
+    # Reading the file only returns ciphertext and the tag.
+integer n = read_file("tests/out/audit.bin", buf)
+    report("bytes_read", n)
+    print("header: ")
+    print(to_text(buf))
+    println("")
+
+    # Missing paths and files that are not a vault.
+    report("missing", enter_vault("tests/out/no-existe.bin", pw, 14))
+    write_file("tests/out/basura.bin", buf, 16)
+    report("garbage", enter_vault("tests/out/basura.bin", pw, 14))
+
+    # Bounded brute force: 512 three-byte candidates.
+integer k = 0
+integer opened = 0
+bytes[4] cand = zero
+    while k < 512
+        cand[0] = k / 256 % 256
+        cand[1] = k % 256
+        cand[2] = (k * 7) % 256
+        if enter_vault("tests/out/audit.bin", cand, 3) == 0
+            opened = 1
+        end
+        k = k + 1
+    end
+    report("bruteforce_512", opened)
+
+    println("== audit finished ==")
+end

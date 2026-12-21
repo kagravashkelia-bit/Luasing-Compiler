@@ -1,0 +1,5 @@
+fn main()
+const integer c = 5
+    c = 6
+    println(c)
+end

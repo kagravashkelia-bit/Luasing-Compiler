@@ -1,0 +1,21 @@
+fn main()
+text a = "hello"
+text b = " world"
+text c = a + b
+    println(c)
+    println(c == "hello world")
+    println(c != "nope")
+    println("n=" + to_string(42))
+    println(starts_with(c, "hello"))
+    println(ends_with(c, "world"))
+    println(contains(c, "lo wo"))
+    println(index_of(c, "world"))
+    println(index_of(c, "zzz"))
+text d = ""
+integer i = 0
+    while i < 5
+        d = d + to_string(i)
+        i = i + 1
+    end
+    println(d)
+end

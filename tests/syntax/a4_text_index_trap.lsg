@@ -1,0 +1,5 @@
+# A4 edge case: indexing a text out of range traps with the bounds code.
+fn main()
+text s = "abc"
+    println(s[3])
+end

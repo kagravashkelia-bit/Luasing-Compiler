@@ -1,0 +1,39 @@
+fn cap(mut x: bytes[16]) -> integer
+    return len_bytes(x)
+end
+
+fn main()
+    println(trim("  x  "))
+    println(parse_int("123"))
+    println(parse_int("-45"))
+    println(parse_int("+7"))      # 0: the plus sign is not accepted
+    println(parse_int("12x"))     # 0: trailing garbage
+    println(parse_int(" 7"))      # 0: no spaces
+    println(parse_int(""))       # 0: empty text
+    println(parse_int("-"))      # 0: no digits
+    println(parse_int("007"))
+    println(parse_int("9223372036854775807"))
+    println(parse_int("-9223372036854775808"))
+    # str_cmp is negative, zero or positive; the magnitude is not specified.
+integer lt = str_cmp("abc", "abd")
+integer eq = str_cmp("abc", "abc")
+integer gt = str_cmp("abd", "abc")
+    println(lt < 0)
+    println(eq == 0)
+    println(gt > 0)
+    println(str_cmp("", "a") < 0)
+bytes[48] b = zero
+    println(len_bytes(b))
+bytes[1] small = zero
+    println(len_bytes(small))
+bytes[16] param = zero
+    println(cap(param))
+    println(to_hex(255))
+    println(to_hex(0))
+    println(to_hex(-1))
+    println(to_hex(48879))
+    println(to_hex(-2))
+    println(to_bin(5))
+    println(to_bin(0))
+    println(to_bin(10))
+end

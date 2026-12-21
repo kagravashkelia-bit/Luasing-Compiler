@@ -1,0 +1,4 @@
+fn main()
+integer x = __rt_trap(0)
+    println(x)
+end

@@ -1,0 +1,194 @@
+#!/bin/bash
+# run_tests_linux.sh - Luasing (lsgc) test suite for the linux-x64 target.
+#
+# Usage (from anywhere):
+#   bash tests/run_tests_linux.sh
+#
+# Requires an lsgc binary that can emit linux-x64: pass its path with
+# LSGC=/path/to/lsgc, or leave it unset to use ./lsgc (repo root) or the
+# release binary under target/. The compiler itself may run on Windows or
+# Linux; only the generated programs are executed here, so run this script
+# on Linux (WSL works: the repo is reachable through /mnt/c/...).
+set -u
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tests="$root/tests"
+out="$tests/out/linux"
+pass=0
+fail=0
+failed=()
+
+if [ -z "${LSGC:-}" ]; then
+    for candidate in "$root/lsgc" "$root/lsgc.exe" "$root/target/release/lsgc" \
+        "$root/target/x86_64-pc-windows-gnu/release/lsgc.exe"; do
+        if [ -x "$candidate" ]; then LSGC="$candidate"; break; fi
+    done
+fi
+if [ -z "${LSGC:-}" ] || [ ! -x "$LSGC" ]; then
+    echo "lsgc not found; build it (cargo build --release) or set LSGC=..." >&2
+    exit 2
+fi
+echo "compiler: $LSGC"
+
+# A Windows lsgc.exe can be run from WSL through interop, but it only
+# understands Windows paths; convert them with wslpath. The generated
+# programs are Linux ELF files, so they always run natively here.
+win_compiler=0
+if [ "$(head -c 2 "$LSGC")" = "MZ" ]; then win_compiler=1; fi
+hostpath() {
+    if [ "$win_compiler" = 1 ] && command -v wslpath >/dev/null; then
+        wslpath -w "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+rm -rf "$out"
+mkdir -p "$out"
+
+check() { # name expected actual
+    if [ "$2" = "$3" ]; then
+        pass=$((pass + 1))
+        printf '  OK   %s\n' "$1"
+    else
+        fail=$((fail + 1))
+        failed+=("$1")
+        printf '  FAIL %s -> expected [%s] got [%s]\n' "$1" "$2" "$3"
+    fi
+}
+
+compile() { # src dst -> 0 on success
+    "$LSGC" "$(hostpath "$1")" --target linux-x64 -o "$(hostpath "$2")" >"$2.log" 2>&1
+    local code=$?
+    chmod +x "$2" 2>/dev/null
+    return $code
+}
+
+# ---- language execution (expected output, one line per test) ----
+declare -A expected=(
+    [flow]='19|5|medium'
+    [arith]='3|-3|1|-1|1048576|-4|15|9|-4|3'
+    [arrays]='6|112|7'
+    [strs]='11|equal|AB'
+    [assignexpr]='7|42'
+    [recursion]='3628800|21'
+    [constfold]='-3|-1|-1|-3|-7|0|3|-1|1|0|-4|-2|-3|1|-4611686018427387904|-2|0|6|15|folded|10|0|0|1'
+    [printargs]='a1trueb|xfalsey|true|false|12truez'
+    [compound]='22|7|0'
+    [textops]='hello world|true|true|n=42|true|true|true|6|-1|01234'
+    [bigframe]='42|7|99|0'
+    [conversions]='x|123|-45|0|0|0|0|0|7|9223372036854775807|-9223372036854775808|true|true|true|true|48|1|16|ff|0|ffffffffffffffff|beef|fffffffffffffffe|101|0|1010'
+    [split]='4|[a][bb][][ccc]|[]|[a][b][]|[abc]|[a][b]|[no separator]|2|0|1|2|1'
+    [compare]='true|true|false|true|true|true|true|true|true|true|true|true|if ok'
+    [intarrays]='10|-20|40|406|107|7|499500'
+    [reals]='3.5|3|0.5|0.5|-1.5|1.5|true|true|150|1234.5|0.3'
+)
+echo '== language execution (linux-x64) =='
+for name in "${!expected[@]}"; do
+    if ! compile "$tests/lang/$name.lsg" "$out/$name"; then
+        check "$name compiles" ok "error: $(head -1 "$out/$name.log")"
+        continue
+    fi
+    actual="$("$out/$name" 2>&1 | tr '\n' '|' | sed 's/|$//')"
+    code=$?
+    check "$name exit code" 0 "$code"
+    check "$name output" "${expected[$name]}" "$actual"
+done
+
+# ---- runtime traps (exit codes) ----
+echo '== runtime traps (linux-x64) =='
+declare -A traps=(
+    [sec_oob]=70 [sec_oob_neg]=70 [sec_div0]=71 [sec_shift]=72
+    [sec_div0_const]=71 [sec_rem0_const]=71 [sec_shift_const]=72
+    [sec_min_div]=71 [sec_const_oob]=70 [sec_const_oob_neg]=70
+    [sec_idx_overflow]=70 [sec_compound_div0]=71 [sec_compound_shift]=72
+    [sec_index_text]=70
+    [sec_int_oob]=70 [sec_int_oob_neg]=70 [sec_int_store_oob]=70
+)
+for name in "${!traps[@]}"; do
+    if ! compile "$tests/security/$name.lsg" "$out/$name"; then
+        check "$name compiles" ok "error: $(head -1 "$out/$name.log")"
+        continue
+    fi
+    "$out/$name" >"$out/$name.stdout" 2>"$out/$name.stderr"
+    code=$?
+    check "$name aborts with ${traps[$name]}" "${traps[$name]}" "$code"
+    check "$name prints one message" 1 "$(wc -l <"$out/$name.stderr")"
+done
+
+# ---- file and text API ----
+echo '== file and text API (linux-x64) =='
+cat >"$out/api.lsg" <<'LSG'
+fn main()
+    var path: text = "tests/out/linux/api.txt"
+    println(write_text_file(path, "hola mundo"))
+    println(file_exists(path))
+    var t: text = read_text(path)
+    println(t)
+    println(len(t))
+    println(append_text(path, "!"))
+    println(read_text(path))
+    println(len(read_text("tests/out/linux/api_missing.txt")))
+    var buf: bytes[32] = zero
+    var n: integer = read_file(path, buf)
+    println(n)
+    println(to_text(buf))
+    println(file_exists("tests/out/linux/api_missing.txt"))
+end
+LSG
+if compile "$out/api.lsg" "$out/api"; then
+    actual="$(cd "$root" && "$out/api" 2>&1 | tr '\n' '|' | sed 's/|$//')"
+    check "file/text API" 'true|true|hola mundo|10|true|hola mundo!|0|11|hola mundo!|false' "$actual"
+else
+    check "file/text API compiles" ok "error: $(head -1 "$out/api.log")"
+fi
+
+# ---- arguments, system, stdin ----
+echo '== arguments, system and stdin (linux-x64) =='
+cat >"$out/misc.lsg" <<'LSG'
+fn main()
+    println(argc())
+    println(arg(1))
+    println(arg(9))
+    println(system("exit 3"))
+    var buf: bytes[32] = zero
+    var n: integer = read_line(buf)
+    println(n)
+    println(to_text(buf))
+end
+LSG
+if compile "$out/misc.lsg" "$out/misc"; then
+    actual="$(printf 'hola linea\n' | "$out/misc" uno 2>&1 | tr '\n' '|' | sed 's/|$//')"
+    check "argc/arg/system/read_line" '2|uno||3|10|hola linea' "$actual"
+else
+    check "misc compiles" ok "error: $(head -1 "$out/misc.log")"
+fi
+
+# ---- text helpers from the prelude ----
+echo '== text helpers (linux-x64) =='
+cat >"$out/text.lsg" <<'LSG'
+fn main()
+    var u: text = "hola" + " mundo"
+    println(trim("  x  "))
+    println(u)
+    println(len(u))
+    println(to_string(12345))
+    println(replace("a-b-c", "-", ":"))
+    println(upper("abc"))
+    println(lower("ABC"))
+    println(substr(u, 1, 4))
+    println(slice(u, 5, 10))
+end
+LSG
+if compile "$out/text.lsg" "$out/text"; then
+    actual="$("$out/text" 2>&1 | tr '\n' '|' | sed 's/|$//')"
+    check "text helpers" 'x|hola mundo|10|12345|a:b:c|ABC|abc|ola |mundo' "$actual"
+else
+    check "text helpers compile" ok "error: $(head -1 "$out/text.log")"
+fi
+
+echo
+echo "result: $pass passed, $fail failed"
+if [ "$fail" -gt 0 ]; then
+    for n in "${failed[@]}"; do echo "  failure: $n"; done
+    exit 1
+fi

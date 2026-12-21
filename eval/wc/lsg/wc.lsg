@@ -1,0 +1,31 @@
+fn main()
+bytes[65536] buf = zero
+integer n = read_file("input.txt", buf)
+    if n < 0
+        println("read error")
+        exit(1)
+    end
+integer lines = 0
+integer words = 0
+boolean inword = false
+integer i = 0
+integer b = 0
+    while i < n
+        b = buf[i]
+        if b == 10
+            lines = lines + 1
+        end
+        if b == 32 || b == 10 || b == 9 || b == 13
+            inword = false
+        else
+            if !inword
+                words = words + 1
+                inword = true
+            end
+        end
+        i = i + 1
+    end
+    println(lines)
+    println(words)
+    println(n)
+end

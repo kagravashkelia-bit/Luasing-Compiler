@@ -1,0 +1,30 @@
+fn twice(n: integer) -> integer
+    return n * 2
+end
+
+fn main()
+integer x = 2
+integer y = 3
+bytes[4] a = zero
+    a[0] = 7
+    # calls on either side
+    println(index_of("abc", "b") == 1)
+    println(1 == index_of("abc", "b"))
+    println(index_of("abc", "z") != -1)
+    println(twice(3) < 7)
+    println(7 > twice(3))
+    # indexed elements
+    println(a[0] == 7)
+    println(a[0] < 8)
+    # unary operands
+    println(-x == -2)
+    println(-x < 0)
+    println(!(x == y))
+    # two non-trivial sides
+    println(twice(3) == twice(3))
+    println(index_of("abc", "c") == twice(1))
+    # in a condition
+    if index_of("abc", "b") == 1
+        println("if ok")
+    end
+end

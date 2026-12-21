@@ -1,0 +1,30 @@
+fn main()
+integer i = 0
+integer acc = 0
+    while i < 10
+        i = i + 1
+        if i % 3 == 0
+            continue
+        end
+        if i == 8
+            break
+        end
+        acc = acc + i
+    end
+    println(acc)       # 1+2+4+5+7 = 19
+integer n = 0
+    loop
+        n = n + 1
+        if n >= 5
+            break
+        end
+    end
+    println(n)         # 5
+    if acc > 100
+        println("large")
+    else if acc > 10
+        println("medium")
+    else
+        println("small")
+    end
+end

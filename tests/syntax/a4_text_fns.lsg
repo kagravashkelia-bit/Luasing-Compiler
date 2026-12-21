@@ -1,0 +1,28 @@
+# A4: text helpers (trim, chomp, starts_with/ends_with already exist),
+# replace, upper, lower, plus text indexing as an integer byte.
+fn main()
+    println(trim("  hola  "))
+    println(trim(""))
+    println(trim("   "))
+    println(trim_start("  x  "))
+    println(trim_end("  x  "))
+    println(trim(chomp("hola\r\n")))
+    println(chomp("""hola
+"""))
+    println(chomp("hola"))
+    println(chomp(""))
+    println(replace("a-b-c", "-", ":"))
+    println(replace("a-b-c", "-", ""))
+    println(replace("abc", "", "x"))
+    println(upper("hola, Mundo!"))
+    println(lower("HOLA, Mundo!"))
+    # starts_with/ends_with return boolean
+    println(starts_with("hola", "ho"))
+    println(ends_with("hola", "la"))
+    println(starts_with("hola", "la"))
+    # text indexing: byte as integer
+text s = "abc"
+    println(s[0])
+    println(s[2])
+    # out of range traps (see a4_text_index_trap.lsg)
+end

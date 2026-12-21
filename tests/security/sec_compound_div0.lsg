@@ -1,0 +1,5 @@
+fn main()
+integer d = 0
+integer x = 10
+    x /= d
+end

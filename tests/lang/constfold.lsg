@@ -1,0 +1,39 @@
+fn main()
+integer a = -7
+    println(a / 2)   # -3
+    println(a % 2)   # -1
+    println(a / 4)   # -1
+    println(a % 4)   # -3
+    println(a / 1)   # -7
+    println(a % 1)   # 0
+    println(a / -2)  # 3
+    println(a % -2)  # -1
+integer b = 8
+    println(b / 8)   # 1
+    println(b % 8)   # 0
+    println(-8 / 2)  # -4
+    println(-8 % 3)  # -2
+    println(7 / -2)  # -3
+    println(7 % -2)  # 1
+integer vmin = 0 - 9223372036854775807 - 1
+    println(vmin / 2)                   # -4611686018427387904
+    println(vmin / 4611686018427387904) # -2
+    println(vmin % 4611686018427387904) # 0
+const integer c = 5
+const integer d = c
+    println(d + 1)   # 6
+    println((2 + 3) * 4 - 10 / 2)  # 15
+    if 3 < 4 && 4 <= 4 && 5 != 6
+        println("folded")
+    end
+integer i = 0
+integer acc = 0
+    while i < 5
+        acc = acc + i
+        i = i + 1
+    end
+    println(acc)     # 10
+    println(1000003 % 1000003)  # 0
+    println(2000006 % 1000003)  # 0
+    println(2000007 % 1000003)  # 1
+end

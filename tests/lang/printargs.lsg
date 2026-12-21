@@ -1,0 +1,9 @@
+fn main()
+    print("a", 1, true, "b")
+    println("")
+    print("x", false, "y")
+    println("")
+    println(true)
+    println(false)
+    println(1, 2, true, "z")
+end

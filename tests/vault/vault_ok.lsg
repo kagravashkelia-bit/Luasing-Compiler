@@ -1,0 +1,21 @@
+# Vault tests: creation, verification and length errors.
+fn main()
+bytes[64] pw = zero
+    pw[0] = 97
+    pw[1] = 98
+    pw[2] = 99
+    println(create_vault("tests/out/vault_ok.bin", pw, 3))   # 0
+    println(enter_vault("tests/out/vault_ok.bin", pw, 3))  # 0
+    pw[3] = 0
+    println(enter_vault("tests/out/vault_ok.bin", pw, 4))  # 1: length is bound
+    pw[2] = 100
+    println(enter_vault("tests/out/vault_ok.bin", pw, 3))  # 1: wrong password
+    pw[2] = 99
+    pw[3] = 120
+    println(enter_vault("tests/out/vault_ok.bin", pw, 4))  # 1
+    println(enter_vault("tests/out/vault_ok.bin", pw, 0))  # -5
+    println(enter_vault("tests/out/vault_ok.bin", pw, 65)) # -5
+    println(create_vault("tests/out/vault_ok2.bin", pw, 65)) # -5
+    println(enter_vault("tests/out/no-existe.bin", pw, 3)) # -1
+    println(create_vault("tests/out/vault_ok.bin", pw, 0))   # -5
+end

@@ -1,0 +1,4 @@
+fn main()
+integer[4] a = zero
+    a[4] = 1
+end

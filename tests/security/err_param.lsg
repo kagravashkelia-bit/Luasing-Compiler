@@ -1,0 +1,8 @@
+fn fill(b: bytes[4])
+    b[0] = 1
+end
+
+fn main()
+bytes[4] a = zero
+    fill(a)
+end

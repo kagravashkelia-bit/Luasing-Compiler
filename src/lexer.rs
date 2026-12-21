@@ -1,0 +1,618 @@
+use crate::diag::{format_error, Span};
+
+/// One piece of a `"""..."""` literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplatePart {
+    /// Literal text, already unescaped.
+    Text(String),
+    /// The source between `{` and `}`, trimmed, with the offset of its first
+    /// character in the original file (used for diagnostics).
+    Expr { source: String, span: Span },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TokenKind {
+    Ident(String),
+    Int(i64),
+    /// A real (f64) literal.
+    RealLit(f64),
+    Str(String),
+    /// A `"""..."""` literal: the parts are literal text, and each
+    /// `{ expression }` is parsed as source when the compiler expands it.
+    StrTemplate(Vec<TemplatePart>),
+    Function,
+    Fn,
+    Returns,
+    Return,
+    End,
+    Variable,
+    Var,
+    Constant,
+    Const,
+    As,
+    Mutable,
+    Mut,
+    If,
+    Otherwise,
+    Else,
+    While,
+    Repeat,
+    Loop,
+    Break,
+    Continue,
+    Not,
+    NotWord,
+    True,
+    False,
+    Is,
+    Equal,
+    Less,
+    Greater,
+    Than,
+    Of,
+    All,
+    Zero,
+    Integer,
+    Real,
+    Boolean,
+    Text,
+    Bytes,
+    Nothing,
+    And,
+    Or,
+    AndAnd,
+    OrOr,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    Comma,
+    Assign,
+    AssignAdd,
+    AssignSub,
+    AssignMul,
+    AssignDiv,
+    AssignRem,
+    AssignBitAnd,
+    AssignBitOr,
+    AssignBitXor,
+    AssignShl,
+    AssignShr,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Shl,
+    Shr,
+    Lt,
+    Gt,
+    EqEq,
+    NotEq,
+    LtEq,
+    GtEq,
+    Arrow,
+    Colon,
+    Newline,
+    Eof,
+}
+
+#[derive(Clone, Debug)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+pub fn lex(source: &str) -> Result<Vec<Token>, String> {
+    let bytes = source.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = source[i..].chars().next().unwrap();
+        if ch == '\n' {
+            tokens.push(Token {
+                kind: TokenKind::Newline,
+                span: Span::new(i, i + 1),
+            });
+            i += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            i += ch.len_utf8();
+            continue;
+        }
+        if ch == '#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && (bytes.get(i + 1) == Some(&b'/') || bytes.get(i + 1) == Some(&b'*')) {
+            return Err(format_error(
+                source,
+                Span::new(i, i + 2),
+                "use '#' for comments",
+            ));
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                let c = source[i..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let text = &source[start..i];
+            let kind = match text {
+                "function" => TokenKind::Function,
+                "fn" => TokenKind::Fn,
+                "returns" => TokenKind::Returns,
+                "return" => TokenKind::Return,
+                "end" => TokenKind::End,
+                "variable" => TokenKind::Variable,
+                "var" => TokenKind::Var,
+                "constant" => TokenKind::Constant,
+                "const" => TokenKind::Const,
+                "as" => TokenKind::As,
+                "mutable" => TokenKind::Mutable,
+                "mut" => TokenKind::Mut,
+                "if" => TokenKind::If,
+                "otherwise" => TokenKind::Otherwise,
+                "else" => TokenKind::Else,
+                "while" => TokenKind::While,
+                "repeat" => TokenKind::Repeat,
+                "loop" => TokenKind::Loop,
+                "break" => TokenKind::Break,
+                "continue" => TokenKind::Continue,
+                "not" => TokenKind::NotWord,
+                "true" => TokenKind::True,
+                "false" => TokenKind::False,
+                "is" => TokenKind::Is,
+                "equal" => TokenKind::Equal,
+                "less" => TokenKind::Less,
+                "greater" => TokenKind::Greater,
+                "than" => TokenKind::Than,
+                "of" => TokenKind::Of,
+                "all" => TokenKind::All,
+                "zero" => TokenKind::Zero,
+                // `int` is a short alias for `integer`.
+                "integer" | "int" => TokenKind::Integer,
+                // The language has one 64-bit floating-point type. Both
+                // `float` and `double` are accepted as aliases for `real`;
+                // neither is 32-bit.
+                "real" | "float" | "double" => TokenKind::Real,
+                "boolean" => TokenKind::Boolean,
+                "text" => TokenKind::Text,
+                "bytes" => TokenKind::Bytes,
+                "nothing" => TokenKind::Nothing,
+                "and" => TokenKind::And,
+                "or" => TokenKind::Or,
+
+                "let" => return Err(keyword_hint(source, start, i, "use 'var' to declare a variable")),
+                "i64" | "u64" | "i32" | "u32" | "u8" | "usize" => {
+                    return Err(keyword_hint(source, start, i, "use 'integer' as the type name"))
+                }
+                "bool" => return Err(keyword_hint(source, start, i, "use 'boolean' as the type name")),
+                "str" => return Err(keyword_hint(source, start, i, "use 'text' as the type name")),
+                "void" => return Err(keyword_hint(source, start, i, "use 'nothing' as the return type")),
+
+                "funcion" => return Err(keyword_hint(source, start, i, "the syntax is English: use 'fn'")),
+                "devuelve" | "devolver" => return Err(keyword_hint(source, start, i, "use 'return'")),
+                "fin" => return Err(keyword_hint(source, start, i, "use 'end'")),
+                "constante" => return Err(keyword_hint(source, start, i, "use 'const'")),
+                "como" => return Err(keyword_hint(source, start, i, "use ':' to declare a type")),
+                "si" => return Err(keyword_hint(source, start, i, "use 'if'")),
+                "sino" => return Err(keyword_hint(source, start, i, "use 'else'")),
+                "mientras" => return Err(keyword_hint(source, start, i, "use 'while'")),
+                "repetir" => return Err(keyword_hint(source, start, i, "use 'loop'")),
+                "salir" => return Err(keyword_hint(source, start, i, "use 'break'")),
+                "continuar" => return Err(keyword_hint(source, start, i, "use 'continue'")),
+                "verdadero" => return Err(keyword_hint(source, start, i, "use 'true'")),
+                "falso" => return Err(keyword_hint(source, start, i, "use 'false'")),
+                "es" => return Err(keyword_hint(source, start, i, "use '==' to compare")),
+                "menor" => return Err(keyword_hint(source, start, i, "use '<'")),
+                "mayor" => return Err(keyword_hint(source, start, i, "use '>'")),
+                "todos" => return Err(keyword_hint(source, start, i, "use 'zero' to fill an array")),
+                "entero" => return Err(keyword_hint(source, start, i, "use 'integer'")),
+                "booleano" => return Err(keyword_hint(source, start, i, "use 'boolean'")),
+                "texto" => return Err(keyword_hint(source, start, i, "use 'text'")),
+                "nada" => return Err(keyword_hint(source, start, i, "use 'nothing'")),
+                _ => TokenKind::Ident(text.to_string()),
+            };
+            tokens.push(Token {
+                kind,
+                span: Span::new(start, i),
+            });
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let start = i;
+            let mut radix = 10u32;
+            if ch == '0' && (bytes.get(i + 1) == Some(&b'x') || bytes.get(i + 1) == Some(&b'X')) {
+                radix = 16;
+                i += 2;
+            } else if ch == '0'
+                && (bytes.get(i + 1) == Some(&b'b') || bytes.get(i + 1) == Some(&b'B'))
+            {
+                radix = 2;
+                i += 2;
+            }
+            let digits_start = i;
+            let mut value: i64 = 0;
+            let mut any = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                let digit = match b {
+                    b'0'..=b'9' => (b - b'0') as u32,
+                    b'a'..=b'f' => (b - b'a' + 10) as u32,
+                    b'A'..=b'F' => (b - b'A' + 10) as u32,
+                    b'_' => {
+                        i += 1;
+                        continue;
+                    }
+                    _ => break,
+                };
+                if digit >= radix {
+                    break;
+                }
+                any = true;
+                value = value
+                    .checked_mul(radix as i64)
+                    .and_then(|v| v.checked_add(digit as i64))
+                    .ok_or_else(|| {
+                        format_error(
+                            source,
+                            Span::new(start, i + 1),
+                            "integer literal out of range (signed 64-bit)",
+                        )
+                    })?;
+                i += 1;
+            }
+            if !any {
+                return Err(format_error(
+                    source,
+                    Span::new(start, i),
+                    "malformed integer literal",
+                ));
+            }
+            if i == digits_start {
+                unreachable!();
+            }
+            // Float literal: if a '.' or exponent follows, parse as real.
+            let is_float = i < bytes.len() && (bytes[i] == b'.' || bytes[i] == b'e' || bytes[i] == b'E');
+            if is_float && radix == 10 {
+                // Scan the fractional part and an optional exponent. A sign
+                // is only part of the literal right after 'e'/'E', so
+                // `1.5-2.0` stays three tokens instead of one bad literal.
+                let mut k = i;
+                let mut seen_dot = false;
+                let mut seen_exp = false;
+                while k < bytes.len() {
+                    let b = bytes[k];
+                    match b {
+                        b'0'..=b'9' | b'_' => k += 1,
+                        b'.' if !seen_dot && !seen_exp => {
+                            seen_dot = true;
+                            k += 1;
+                        }
+                        b'e' | b'E' if !seen_exp => {
+                            seen_exp = true;
+                            k += 1;
+                            if k < bytes.len() && (bytes[k] == b'+' || bytes[k] == b'-') {
+                                k += 1;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                let text: String = (start..k).map(|x| bytes[x] as char).filter(|c| *c != '_').collect();
+                let val: f64 = text.parse().map_err(|_| format_error(source, Span::new(start, k), "malformed real literal"))?;
+                tokens.push(Token { kind: TokenKind::RealLit(val), span: Span::new(start, k) });
+                i = k;
+                continue;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Int(value),
+                span: Span::new(start, i),
+            });
+            continue;
+        }
+        if ch == '"' && bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') {
+            let (parts, end) = lex_multiline(source, i)?;
+            tokens.push(Token {
+                kind: TokenKind::StrTemplate(parts),
+                span: Span::new(i, end),
+            });
+            i = end;
+            continue;
+        }
+        if ch == '"' {
+            let start = i;
+            i += 1;
+            let mut value = String::new();
+            let mut closed = false;
+            while i < bytes.len() {
+                let c = source[i..].chars().next().unwrap();
+                if c == '"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                if c == '\n' {
+                    break;
+                }
+                if c == '\\' {
+                    i += 1;
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    let esc = source[i..].chars().next().unwrap();
+                    i += esc.len_utf8();
+                    match esc {
+                        'n' => value.push('\n'),
+                        'r' => value.push('\r'),
+                        't' => value.push('\t'),
+                        '0' => return Err(format_error(source, Span::new(i - 2, i), "NUL cannot appear in text; use 'bytes of N' for binary data")),
+                        '\\' => value.push('\\'),
+                        '"' => value.push('"'),
+                        'x' => {
+                            if i + 2 > bytes.len() { return Err(format_error(source, Span::new(i - 2, bytes.len()), "incomplete \\x escape")); }
+                            let hex = &source[i..i + 2];
+                            let v = u8::from_str_radix(hex, 16).map_err(|_| format_error(source, Span::new(i - 2, i + 2), "invalid \\xNN escape"))?;
+                            if v == 0 { return Err(format_error(source, Span::new(i - 2, i + 2), "NUL cannot appear in text")); }
+                            if v >= 0x80 { return Err(format_error(source, Span::new(i - 2, i + 2), "\\x above 0x7F is not valid UTF-8; write the character directly")); }
+                            value.push(v as char);
+                            i += 2;
+                        }
+                        'u' => {
+                            if i >= bytes.len() || bytes[i] != b'{' { return Err(format_error(source, Span::new(i - 2, i), "expected \\u{XXXX}")); }
+                            i += 1;
+                            let hstart = i;
+                            while i < bytes.len() && bytes[i] != b'}' { i += 1; }
+                            if i >= bytes.len() { return Err(format_error(source, Span::new(hstart - 2, bytes.len()), "unclosed \\u escape")); }
+                            let hex = &source[hstart..i];
+                            let cp = u32::from_str_radix(hex, 16).map_err(|_| format_error(source, Span::new(hstart, i), "invalid unicode escape"))?;
+                            if cp == 0 { return Err(format_error(source, Span::new(hstart, i), "NUL cannot appear in text")); }
+                            let cc = char::from_u32(cp).ok_or_else(|| format_error(source, Span::new(hstart, i), "invalid Unicode code point"))?;
+                            value.push(cc);
+                            i += 1;
+                        }
+                        other => return Err(format_error(source, Span::new(i - 2, i), &format!("unknown escape \\{other}"))),
+                    }
+                    continue;
+                }
+                value.push(c);
+                i += c.len_utf8();
+            }
+            if !closed {
+                return Err(format_error(
+                    source,
+                    Span::new(start, i),
+                    "unclosed text literal",
+                ));
+            }
+            tokens.push(Token {
+                kind: TokenKind::Str(value),
+                span: Span::new(start, i),
+            });
+            continue;
+        }
+        let two = bytes.get(i + 1).copied();
+        let three = bytes.get(i + 2).copied();
+        let start = i;
+        let (kind, used) = match (bytes[i], two, three) {
+            (b'=', Some(b'='), _) => (TokenKind::EqEq, 2),
+            (b'!', Some(b'='), _) => (TokenKind::NotEq, 2),
+            (b'<', Some(b'='), _) => (TokenKind::LtEq, 2),
+            (b'>', Some(b'='), _) => (TokenKind::GtEq, 2),
+            (b'&', Some(b'&'), _) => (TokenKind::AndAnd, 2),
+            (b'|', Some(b'|'), _) => (TokenKind::OrOr, 2),
+            (b'<', Some(b'<'), Some(b'=')) => (TokenKind::AssignShl, 3),
+            (b'>', Some(b'>'), Some(b'=')) => (TokenKind::AssignShr, 3),
+            (b'+', Some(b'='), _) => (TokenKind::AssignAdd, 2),
+            (b'-', Some(b'='), _) => (TokenKind::AssignSub, 2),
+            (b'*', Some(b'='), _) => (TokenKind::AssignMul, 2),
+            (b'/', Some(b'='), _) => (TokenKind::AssignDiv, 2),
+            (b'%', Some(b'='), _) => (TokenKind::AssignRem, 2),
+            (b'&', Some(b'='), _) => (TokenKind::AssignBitAnd, 2),
+            (b'|', Some(b'='), _) => (TokenKind::AssignBitOr, 2),
+            (b'^', Some(b'='), _) => (TokenKind::AssignBitXor, 2),
+            (b'-', Some(b'>'), _) => (TokenKind::Arrow, 2),
+            (b'<', Some(b'<'), _) => (TokenKind::Shl, 2),
+            (b'>', Some(b'>'), _) => (TokenKind::Shr, 2),
+            (b'=', _, _) => (TokenKind::Assign, 1),
+            (b'+', _, _) => (TokenKind::Plus, 1),
+            (b'-', _, _) => (TokenKind::Minus, 1),
+            (b'*', _, _) => (TokenKind::Star, 1),
+            (b'/', _, _) => (TokenKind::Slash, 1),
+            (b'%', _, _) => (TokenKind::Percent, 1),
+            (b'&', _, _) => (TokenKind::Amp, 1),
+            (b'|', _, _) => (TokenKind::Pipe, 1),
+            (b'^', _, _) => (TokenKind::Caret, 1),
+            (b'<', _, _) => (TokenKind::Lt, 1),
+            (b'>', _, _) => (TokenKind::Gt, 1),
+            (b'!', _, _) => (TokenKind::Not, 1),
+            (b'(', _, _) => (TokenKind::LParen, 1),
+            (b')', _, _) => (TokenKind::RParen, 1),
+            (b'[', _, _) => (TokenKind::LBracket, 1),
+            (b']', _, _) => (TokenKind::RBracket, 1),
+            (b',', _, _) => (TokenKind::Comma, 1),
+            (b':', _, _) => (TokenKind::Colon, 1),
+            (b'{', _, _) | (b'}', _, _) => {
+                return Err(format_error(
+                    source,
+                    Span::new(start, i + 1),
+                    "braces are not used; every block ends with 'end'",
+                ))
+            }
+            (b';', _, _) => {
+                return Err(format_error(
+                    source,
+                    Span::new(start, i + 1),
+                    "semicolons are not used; write one statement per line",
+                ))
+            }
+            _ => {
+                return Err(format_error(
+                    source,
+                    Span::new(i, i + ch.len_utf8()),
+                    &format!("unexpected character {ch:?}"),
+                ))
+            }
+        };
+        i += used;
+        tokens.push(Token {
+            kind,
+            span: Span::new(start, i),
+        });
+    }
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        span: Span::new(source.len(), source.len()),
+    });
+    Ok(tokens)
+}
+
+/// Lex a `"""..."""` literal starting at byte offset `start`. Returns the
+/// parsed template parts and the exclusive end offset.
+fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize), String> {
+    let bytes = source.as_bytes();
+    let mut i = start + 3; // past opening """
+    let mut parts = Vec::new();
+    let mut buf = String::new();
+    let mut closed = false;
+    while i < bytes.len() {
+        let c = source[i..].chars().next().unwrap();
+        if c == '"' && bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') {
+            if !buf.is_empty() {
+                parts.push(TemplatePart::Text(buf.clone()));
+                buf.clear();
+            }
+            i += 3;
+            closed = true;
+            break;
+        }
+        if c == '{' {
+            if !buf.is_empty() {
+                parts.push(TemplatePart::Text(buf.clone()));
+                buf.clear();
+            }
+            i += 1;
+            let expr_start = i;
+            let mut depth = 0usize;
+            let mut expr_src = String::new();
+            while i < bytes.len() {
+                let cc = source[i..].chars().next().unwrap();
+                if cc == '{' {
+                    depth += 1;
+                    expr_src.push(cc);
+                    i += cc.len_utf8();
+                    continue;
+                }
+                if cc == '}' {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    expr_src.push(cc);
+                    i += cc.len_utf8();
+                    continue;
+                }
+                if cc == '"' {
+                    // skip nested string
+                    expr_src.push(cc);
+                    i += cc.len_utf8();
+                    while i < bytes.len() {
+                        let ch2 = source[i..].chars().next().unwrap();
+                        expr_src.push(ch2);
+                        i += ch2.len_utf8();
+                        if ch2 == '\\' {
+                            if i < bytes.len() {
+                                let ch3 = source[i..].chars().next().unwrap();
+                                expr_src.push(ch3);
+                                i += ch3.len_utf8();
+                            }
+                            continue;
+                        }
+                        if ch2 == '"' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if cc == '\n' {
+                    return Err(format_error(
+                        source,
+                        Span::new(expr_start, i),
+                        "unterminated expression in multiline string",
+                    ));
+                }
+                expr_src.push(cc);
+                i += cc.len_utf8();
+            }
+            if i >= bytes.len() {
+                return Err(format_error(
+                    source,
+                    Span::new(start, i),
+                    "unclosed text literal",
+                ));
+            }
+            i += 1; // past }
+            let trimmed = expr_src.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(format_error(
+                    source,
+                    Span::new(expr_start, i - 1),
+                    "empty interpolation",
+                ));
+            }
+            parts.push(TemplatePart::Expr {
+                source: trimmed,
+                span: Span::new(expr_start, i - 1),
+            });
+            continue;
+        }
+        if c == '\\' {
+            i += 1;
+            if i >= bytes.len() {
+                return Err(format_error(source, Span::new(start, i), "unclosed text literal"));
+            }
+            let esc = source[i..].chars().next().unwrap();
+            i += esc.len_utf8();
+            match esc {
+                'n' => buf.push('\n'),
+                'r' => buf.push('\r'),
+                't' => buf.push('\t'),
+                '\\' => buf.push('\\'),
+                '"' => buf.push('"'),
+                '{' => buf.push('{'),
+                '}' => buf.push('}'),
+                other => {
+                    buf.push('\\');
+                    buf.push(other);
+                }
+            }
+            continue;
+        }
+        buf.push(c);
+        i += c.len_utf8();
+    }
+    if !closed {
+        return Err(format_error(source, Span::new(start, i), "unclosed text literal"));
+    }
+    if !buf.is_empty() {
+        parts.push(TemplatePart::Text(buf));
+    }
+    Ok((parts, i))
+}
+
+fn keyword_hint(source: &str, start: usize, end: usize, message: &str) -> String {
+    format_error(source, Span::new(start, end), message)
+}
+

@@ -1,0 +1,18 @@
+fn main()
+integer n = 65536
+bytes[65537] composite = zero
+integer count = 0
+integer i = 2
+    while i <= n
+        if composite[i] == 0
+            count = count + 1
+integer j = i * i
+            while j <= n
+                composite[j] = 1
+                j = j + i
+            end
+        end
+        i = i + 1
+    end
+    println(count)
+end
