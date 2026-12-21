@@ -36,6 +36,29 @@ impl Type {
 #[derive(Clone, Debug)]
 pub struct Program {
     pub functions: Vec<Function>,
+    /// Top-level `const NAME: type = literal` items, in source order. They are
+    /// compile-time only: every use is folded to the literal, so they add no
+    /// storage and no initialisation order.
+    pub consts: Vec<ConstItem>,
+}
+
+/// A top-level `const NAME: type = literal`.
+#[derive(Clone, Debug)]
+pub struct ConstItem {
+    pub name: String,
+    pub ty: Type,
+    pub value: ConstValue,
+    pub span: Span,
+}
+
+/// The literal a `const` is bound to. Only these forms are allowed, so a
+/// constant never depends on another constant or on run-time state.
+#[derive(Clone, Debug)]
+pub enum ConstValue {
+    Integer(i64),
+    Boolean(bool),
+    Text(String),
+    IntArray(Vec<i64>),
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +74,9 @@ pub struct Function {
 pub struct Param {
     pub name: String,
     pub ty: Type,
-    /// `function f(mutable b as bytes of 16)` marks an array parameter the body may write to.
+    /// `mut b: bytes[16]` marks an array parameter the body may write to; on a
+    /// scalar type (`mut n: integer`) it is an out-parameter, passed as a
+    /// pointer to the caller's slot.
     pub mutable: bool,
     pub span: Span,
 }
@@ -121,12 +146,27 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    /// `match value` with `case` integer literal arms and an optional `else`.
+    Match {
+        value: Expr,
+        arms: Vec<MatchArm>,
+        else_block: Option<Block>,
+        span: Span,
+    },
     Break(Span),
     Continue(Span),
     Return {
         value: Option<Expr>,
         span: Span,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchArm {
+    /// Integer literals handled by this arm; any match selects the arm once.
+    pub values: Vec<i64>,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,0 +1,15 @@
+fn main()
+    integer a = 11
+    integer b = 22
+    integer c = 33
+    integer d = 44
+    integer e = 55
+    integer f = 66
+    println(len(list_dir("tmp/f0")))
+    println(a)
+    println(b)
+    println(c)
+    println(d)
+    println(e)
+    println(f)
+end

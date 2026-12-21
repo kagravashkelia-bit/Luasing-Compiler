@@ -83,11 +83,32 @@ pub fn compile_source(source: &str, target: Target, triton: bool) -> Result<Vec<
 
 /// Compile a file into an output path. The output is only written after a
 /// complete, successful compilation.
-pub fn compile_file(input: &Path, output: &Path, target: Target, triton: bool) -> Result<(), String> {
+pub fn compile_file(
+    input: &Path,
+    output: &Path,
+    target: Target,
+    triton: bool,
+) -> Result<(), String> {
     let source = std::fs::read_to_string(input)
         .map_err(|e| format!("could not read {}: {e}", input.display()))?;
     let image = compile_source(&source, target, triton)?;
     std::fs::write(output, &image)
         .map_err(|e| format!("could not write {}: {e}", output.display()))?;
+
+    #[cfg(unix)]
+    if target == Target::LinuxX64 {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(output)
+            .map_err(|e| format!("could not inspect {}: {e}", output.display()))?
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(output, permissions).map_err(|e| {
+            format!(
+                "could not set executable permissions on {}: {e}",
+                output.display()
+            )
+        })?;
+    }
+
     Ok(())
 }

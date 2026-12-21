@@ -1,0 +1,12 @@
+fn swap(mut a: integer, mut b: integer)
+    integer t = a
+    a = b
+    b = t
+end
+fn main()
+    integer p = 1
+    integer q = 2
+    swap(p, q)
+    println(p)
+    println(q)
+end

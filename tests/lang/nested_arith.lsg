@@ -1,0 +1,8 @@
+fn main()
+    integer a = 100
+    integer b = 263
+    integer c = 488
+    println(a + (b - (c + 1)))
+    println(a + (b / c))
+    println(a + (b % c))
+end

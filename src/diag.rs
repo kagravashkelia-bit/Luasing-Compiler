@@ -129,7 +129,8 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         let found = found.split_whitespace().next().unwrap_or(found);
         return Some(match found {
             "end of file" | "eof" => {
-                "the file ends too early: close the block with `end` or finish the expression".to_string()
+                "the file ends too early: close the block with `end` or finish the expression"
+                    .to_string()
             }
             "newline" => "the line ends too early: finish the statement on one line".to_string(),
             "end" => "the block ends too early: add the missing code before `end`".to_string(),
@@ -153,9 +154,7 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         );
     }
     if lower.contains("ordering comparisons only accept 'integer'") {
-        return Some(
-            "compare integers, or use `str_cmp(a, b)` to order text".to_string(),
-        );
+        return Some("compare integers, or use `str_cmp(a, b)` to order text".to_string());
     }
     if lower.contains("same type") || lower.contains("incompatible type") {
         return Some(
@@ -167,7 +166,9 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         return Some("use an 'integer' value, not a 'boolean', 'text' or array".to_string());
     }
     if lower.contains("index must be") {
-        return Some("use an 'integer' index, such as a variable or an arithmetic expression".to_string());
+        return Some(
+            "use an 'integer' index, such as a variable or an arithmetic expression".to_string(),
+        );
     }
     if lower.contains("is not an array") {
         return Some(
@@ -175,9 +176,7 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         );
     }
     if lower.contains("not mutable") {
-        return Some(
-            "add `mut` to the parameter declaration: `fn f(mut name: type)`".to_string(),
-        );
+        return Some("add `mut` to the parameter declaration: `fn f(mut name: type)`".to_string());
     }
     if lower.contains("is 'constant'") {
         return Some("declare it with `var` instead of `const` if it must change".to_string());
@@ -337,7 +336,11 @@ mod tests {
     fn points_at_the_failing_line_and_column() {
         let source = "fn main()\n    integer x = \"hola\"\nend\n";
         let start = source.find("\"hola\"").unwrap();
-        let out = format_error(source, Span::new(start, start + 6), "initializer: expected integer but got text");
+        let out = format_error(
+            source,
+            Span::new(start, start + 6),
+            "initializer: expected integer but got text",
+        );
         assert!(out.contains("line 2, column 17"));
         assert!(out.contains("integer x = \"hola\""));
         assert!(out.contains("^^^^^^"));

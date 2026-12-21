@@ -1,0 +1,41 @@
+fn bump(mut x: integer)
+    x = x + 1
+end
+
+fn half(mut r: real)
+    r = r / 2.0
+end
+
+fn flip(mut b: boolean)
+    b = !b
+end
+
+fn seed(mut x: integer, y: integer)
+    x = y * 10
+end
+
+fn fill(mut a: integer[4])
+    a[1] = 7
+end
+
+fn main()
+    integer n = 41
+    bump(n)
+    println(n)
+    bump(n)
+    println(n)
+    real r = 5.0
+    half(r)
+    println(r)
+    boolean b = false
+    flip(b)
+    println(b)
+    integer z = 0
+    seed(z, 3)
+    println(z)
+    bump(z)
+    println(z)
+    integer[4] arr = zero
+    fill(arr)
+    println(arr[1])
+end

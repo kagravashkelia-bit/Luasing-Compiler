@@ -1,0 +1,4 @@
+fn main()
+    integer x = 9223372036854775807
+    println(x + 1)
+end

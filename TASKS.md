@@ -105,16 +105,24 @@ targets.
 
 ## Phase 3 — Generic-ish parameters and out-params
 
-- [ ] `fn f(mut x: integer)` — scalar out-param.
+- [x] `fn f(mut x: integer)` — scalar out-param.
       Today `mut` is only for array params. Adding it for scalar
       params is a small ABI change (pass by pointer to the slot on
       the caller side). Handle Windows, Linux, UEFI.
-- [ ] Document in README "Functions": `mut` works on scalars and
+- [x] Document in README "Functions": `mut` works on scalars and
       arrays, passing a pointer under the hood.
-- [ ] Tests: swap two integers, increment counter through param,
+- [x] Tests: swap two integers, increment counter through param,
       all three targets.
 
 This unlocks "return two values" without packing into `bytes[8]`.
+
+Phase 3 is done: `tests/run_tests.ps1` reports
+`result: 100 passed, 0 failed`, `tests/run_tests_linux.sh` reports
+`result: 80 passed, 0 failed`, and `tests/lang/mutscalar.lsg` booted
+on UEFI under QEMU/EDK2 and printed the expected lines. The Linux
+run also exposed a pinned-register bug: Rsi was in the pinned pool,
+but Rsi is caller-saved on SysV and the runtime clobbered it; Rsi
+was removed from `PINNED_POOL`.
 
 ---
 
@@ -122,27 +130,46 @@ This unlocks "return two values" without packing into `bytes[8]`.
 
 Today only `fn` is allowed at top level. No shared config, no tables.
 
-- [ ] `const NAME: type = literal` at top level (literal must be
+- [x] `const NAME: type = literal` at top level (literal must be
       compile-time: integer, boolean, text, array literal).
-- [ ] `var NAME: type = literal` at top level? Optional — could
+- [x] `var NAME: type = literal` at top level? Optional — could
       break the "one .lsg, no init order" model. Decide and document.
       Recommendation: `const` only for Phase 4; `var` at top level
       is Phase 5 if ever.
-- [ ] Update README "Program structure" and "Variables and constants".
-- [ ] Tests: global const integer, text, array; ensure no ordering
+- [x] Update README "Program structure" and "Variables and constants".
+- [x] Tests: global const integer, text, array; ensure no ordering
       issue between functions.
+
+Decision: `const` only. Top-level `var` is not supported.
+
+Phase 4 is done: `tests/run_tests.ps1` reports
+`result: 100 passed, 0 failed`, `tests/run_tests_linux.sh` reports
+`result: 80 passed, 0 failed`, and `tests/lang/consts.lsg` (constants
+declared after the functions that read them) booted on UEFI under
+QEMU/EDK2 and printed the expected lines.
 
 ---
 
 ## Phase 5 — Control flow sugar (optional, not urgent)
 
-- [ ] `for i in a..b` as sugar for `while`. Parse to the same AST
+- [x] `for i in a..b` as sugar for `while`. Parse to the same AST
       node. Not required if `while` is fine for the user.
-- [ ] `match` on integer with literal arms. Bigger AST change; do
+- [x] `match` on integer with literal arms. Bigger AST change; do
       only if the user asks.
 
 Do not implement Phase 5 "just because". It changes syntax; ask the
 user first.
+
+Phase 5 is done: `tests/run_tests.ps1` reports
+`result: 102 passed, 0 failed` and `tests/run_tests_linux.sh` reports
+`result: 82 passed, 0 failed`, and `tests/lang/flow5.lsg` booted on
+UEFI under QEMU/EDK2 and printed the expected lines. `for i in a..b`
+runs with an exclusive upper bound, evaluates both bounds once, scopes
+`i` to the loop, and `continue` still advances it; the parser desugars
+`for` into the existing `Let`/`While`/`Assign` AST nodes inside an
+`if true` scope wrapper. `match` compares an integer against `case`
+literal arms with an optional `else` and uses a dedicated `Stmt::Match`
+node.
 
 ---
 
@@ -150,19 +177,29 @@ user first.
 
 Today: no listdir, mkdir, remove, getenv, random, time.
 
-- [ ] `list_dir(path) -> text` (newline-separated entries; empty if
+- [x] `list_dir(path) -> text` (newline-separated entries; empty if
       not a directory). Implement with `FindFirstFile` on Windows and
       `getdents64` or `openat`+`getdents` on Linux.
-- [ ] `mkdir(path) -> integer` (0 ok, negative on error).
-- [ ] `remove(path) -> integer` (file only; do not recursive-delete
+- [x] `mkdir(path) -> integer` (0 ok, negative on error).
+- [x] `remove(path) -> integer` (file only; do not recursive-delete
       in Phase 6 — that is dangerous and out of scope).
-- [ ] `getenv(text) -> text` (empty if unset).
-- [ ] `random_integer(integer, integer) -> integer` (inclusive range;
+- [x] `getenv(text) -> text` (empty if unset).
+- [x] `random_integer(integer, integer) -> integer` (inclusive range;
       needs a seed from OS. Windows: `BCryptGenRandom`; Linux:
       `getrandom`; UEFI: not available — document).
-- [ ] `time_ms() -> integer` (milliseconds since an arbitrary epoch;
+- [x] `time_ms() -> integer` (milliseconds since an arbitrary epoch;
       document that it's monotonic, not wall-clock).
-- [ ] Update README builtins table and the platform matrix.
+- [x] Update README builtins table and the platform matrix.
+
+Phase 6 is done: `tests/run_tests.ps1` reports
+`result: 100 passed, 0 failed`, `tests/run_tests_linux.sh` reports
+`result: 80 passed, 0 failed`. `tests/lang/fsenv.lsg` covers all six
+builtins on Windows and Linux. The six builtins are unavailable on
+`uefi-x64` (compile error); README documents the platform matrix,
+and `list_dir`/`mkdir`/`remove`/`getenv`/`random_integer`/`time_ms`
+are listed in the builtins table. `remove` deletes files only;
+`random_integer` uses `BCryptGenRandom`/`getrandom`; `time_ms` is
+monotonic (`GetTickCount64`/`CLOCK_MONOTONIC`).
 
 ---
 

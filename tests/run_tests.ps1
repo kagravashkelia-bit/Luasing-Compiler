@@ -46,6 +46,7 @@ function CheckLines([string]$name, [string]$actual, [string[]]$want) {
 Write-Host '== language and execution (win-x64) =='
 $lang = [ordered]@{
     'flow'       = @('19', '5', 'medium');
+    'flow5'      = @('10', '8', '3', '0', '9', '1', '10', '0', '1', '2', '99', '6', 'zero', 'small', 'neg', 'other', '1', 'six', '0', '2', '12');
     'arith'      = @('3', '-3', '1', '-1', '1048576', '-4', '15', '9', '-4', '3');
     'arrays'     = @('6', '112', '7');
     'strs'       = @('11', 'equal', 'AB');
@@ -60,7 +61,9 @@ $lang = [ordered]@{
     'split'      = @('4', '[a][bb][][ccc]', '[]', '[a][b][]', '[abc]', '[a][b]', '[no separator]', '2', '0', '1', '2', '1');
     'compare'    = @('true', 'true', 'false', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'if ok');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
-    'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3')
+    'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
+    'mutscalar'  = @('42', '43', '2.5', 'true', 'false', '30', '2', '1', '10', '12', '105');
+    'consts'     = @('42', 'luasing', 'true', '7', '7', '8', '9')
 }
 foreach ($name in $lang.Keys) {
     $src = Join-Path $tests "lang/$name.lsg"
@@ -71,6 +74,18 @@ foreach ($name in $lang.Keys) {
     Check "$name exits with 0" ($r.Code -eq 0) "code=$($r.Code)"
     CheckLines "$name output" $r.Text $lang[$name]
 }
+
+Write-Host '== filesystem, environment and time (win-x64) =='
+$env:LSGTEST = 'hello'
+$c = Compile (Join-Path $tests 'lang/fsenv.lsg') (Join-Path $out 'fsenv.exe')
+if ($c.Ok) {
+    $text = & (Join-Path $out 'fsenv.exe') 'tests/out/win_fsdir' 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $text = $text.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
+    Check 'fsenv exits with 0' ($code -eq 0) "code=$code"
+    CheckLines 'filesystem/env/time' $text @('0', 'true', 'true', 'true', '5', 'true', 'true', 'true', 'true', '0', '0', 'false', 'true', 'hello', '0', 'true', '5', 'true', 'true')
+} else { Check 'fsenv compiles' $false $c.Text }
+Remove-Item Env:LSGTEST -ErrorAction SilentlyContinue
 
 Write-Host '== large inputs and recursion limits =='
 $c = Compile (Join-Path $tests 'security/fuzz_many_funcs.lsg') (Join-Path $out 'many.exe')
@@ -83,13 +98,13 @@ if ($c.Ok) {
 $c = Compile (Join-Path $tests 'security/fuzz_deep_call.lsg') (Join-Path $out 'deepcall.exe')
 if ($c.Ok) {
     $r = RunExe (Join-Path $out 'deepcall.exe')
-    Check 'stack overflow (0xC00000FD, known limitation)' ($r.Code -eq -1073741571) "code=$($r.Code)"
+    Check 'deep recursion traps with 75' ($r.Code -eq 75) "code=$($r.Code)"
 } else { Check 'deep recursion compiles' $false $c.Text }
 
 Write-Host '== compiler rejections =='
 $rejects = [ordered]@{
     'sec_ptr'           = 'is not an array';
-    'sec_ffi'           = 'only functions are allowed at the top level';
+    'sec_ffi'           = "only functions and 'const' declarations are allowed at the top level";
     'sec_asm'           = 'unknown function: asm';
     'sec_cmd'           = '__rt_vault_login';
     'sec_import'        = 'unknown function: import';

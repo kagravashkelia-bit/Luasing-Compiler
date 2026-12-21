@@ -23,7 +23,7 @@ pub fn build(
     entry_offset: usize,
 ) -> Result<Vec<u8>, String> {
     let _ = target_label;
-    let headers_len = ELF_HEADER_SIZE + 2 * PROGRAM_HEADER_SIZE;
+    let headers_len = ELF_HEADER_SIZE + 3 * PROGRAM_HEADER_SIZE;
     let text_off = headers_len as u64;
     let text_va = BASE_ADDR + text_off;
     let text_len = code.code.len() as u64;
@@ -74,7 +74,7 @@ pub fn build(
     put_u32(&mut image, 48, 0); // e_flags
     put_u16(&mut image, 52, ELF_HEADER_SIZE as u16);
     put_u16(&mut image, 54, PROGRAM_HEADER_SIZE as u16);
-    put_u16(&mut image, 56, 2); // e_phnum
+    put_u16(&mut image, 56, 3); // e_phnum
     put_u16(&mut image, 58, 0);
     put_u16(&mut image, 60, 0);
     put_u16(&mut image, 62, 0);
@@ -100,6 +100,17 @@ pub fn build(
     put_u64(&mut image, ph2 + 32, rw_filesz); // p_filesz
     put_u64(&mut image, ph2 + 40, rw_memsz); // p_memsz
     put_u64(&mut image, ph2 + 48, PAGE); // p_align
+
+    // GNU_STACK: RW, explicitly non-executable stack.
+    let ph3 = ELF_HEADER_SIZE + 2 * PROGRAM_HEADER_SIZE;
+    put_u32(&mut image, ph3, 0x6474_e551); // PT_GNU_STACK
+    put_u32(&mut image, ph3 + 4, 6); // PF_R | PF_W
+    put_u64(&mut image, ph3 + 8, 0);
+    put_u64(&mut image, ph3 + 16, 0);
+    put_u64(&mut image, ph3 + 24, 0);
+    put_u64(&mut image, ph3 + 32, 0);
+    put_u64(&mut image, ph3 + 40, 0);
+    put_u64(&mut image, ph3 + 48, 16);
 
     image.extend_from_slice(&code.code);
     image.resize(rw_file_off as usize, 0);

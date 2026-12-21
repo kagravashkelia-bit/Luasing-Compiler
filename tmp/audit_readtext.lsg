@@ -1,0 +1,6 @@
+fn main()
+    text a = read_text("/tmp/read1m")
+    println(len(a))
+    text b = read_text("/tmp/read1m1")
+    println(len(b))
+end

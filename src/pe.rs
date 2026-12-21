@@ -145,8 +145,8 @@ pub fn build(
     // 12 bytes (one page header + one entry + one terminator entry),
     // placed at an 8-aligned offset and followed by 4 pad bytes so the
     // gap between initialized data and `.bss` is 8-aligned (16 bytes).
-const RELOC_BLOCK_LEN: usize = 12;
-const RELOC_GAP: usize = 16;
+    const RELOC_BLOCK_LEN: usize = 12;
+    const RELOC_GAP: usize = 16;
     let reloc_off_in_data = align_up(data.data.len(), 8);
     let initialized_len = reloc_off_in_data + RELOC_GAP;
 

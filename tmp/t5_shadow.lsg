@@ -1,0 +1,7 @@
+fn main()
+    const integer i = 99
+    for i in 0..3
+        println(i)
+    end
+    println(i)
+end

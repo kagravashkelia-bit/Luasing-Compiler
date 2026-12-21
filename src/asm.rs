@@ -31,6 +31,7 @@ impl Reg {
 pub enum Cond {
     E,
     Ne,
+    O,
     L,
     Ge,
     Le,
@@ -166,7 +167,9 @@ impl Asm {
                 if disp < -128 || disp > 127 {
                     return Err("short jump out of range".to_string());
                 }
-                if fix.at + 1 > self.code.len() { return Err("code patch out of range".to_string()); }
+                if fix.at + 1 > self.code.len() {
+                    return Err("code patch out of range".to_string());
+                }
                 self.code[fix.at] = disp as i8 as u8;
                 continue;
             }
@@ -215,8 +218,8 @@ impl Asm {
             Rm::Mem(Mem::Base(base, disp)) => {
                 // [rbp]/[r13] with mod=00 means "no base": disp8 form is only
                 // valid with a non-zero displacement for those bases.
-                let disp8_ok = (-128..=127).contains(&disp)
-                    && !((base.num() & 7) == 5 && disp == 0);
+                let disp8_ok =
+                    (-128..=127).contains(&disp) && !((base.num() & 7) == 5 && disp == 0);
                 if disp8_ok {
                     // mod=01, disp8: 3 bytes shorter than disp32.
                     self.code.push(0x40 | ((reg & 7) << 3) | (base.num() & 7));
@@ -255,9 +258,13 @@ impl Asm {
             Rm::Mem(Mem::Rip(label)) => {
                 self.code.push(((reg & 7) << 3) | 5);
                 let at = self.code.len();
-                self.fixups.push(Fixup { at, target: label, size: 4 });
+                self.fixups.push(Fixup {
+                    at,
+                    target: label,
+                    size: 4,
+                });
                 self.code.extend_from_slice(&[0, 0, 0, 0]);
-        self.fixup_ends.push(at + 4);
+                self.fixup_ends.push(at + 4);
             }
         }
     }
@@ -268,9 +275,8 @@ impl Asm {
 
     fn alu_ri(&mut self, ext: u8, dst: Reg, imm: i64) {
         if imm < i32::MIN as i64 || imm > i32::MAX as i64 {
-            self.errors.push(format!(
-                "64-bit immediate not supported in ALU: {imm}"
-            ));
+            self.errors
+                .push(format!("64-bit immediate not supported in ALU: {imm}"));
             return;
         }
         self.emit_rm(&[], &[0x81], true, ext, Rm::Reg(dst), false);
@@ -307,7 +313,9 @@ impl Asm {
         // instead of 10 for every non-negative value that fits in u32.
         if (0..=u32::MAX as i64).contains(&value) {
             let r = dst.num();
-            if r >= 8 { self.code.push(0x41); }
+            if r >= 8 {
+                self.code.push(0x41);
+            }
             self.code.push(0xB8 | (r & 7));
             self.code.extend_from_slice(&(value as u32).to_le_bytes());
             return;
@@ -402,7 +410,9 @@ impl Asm {
         self.alu_ri(4, dst, imm);
     }
     /// `and dst, imm8` (sign-extended): used for the shift-count mask (63).
-    pub fn and_ri8(&mut self, dst: Reg, imm: i64) { self.alu_ri8(4, dst, imm); }
+    pub fn and_ri8(&mut self, dst: Reg, imm: i64) {
+        self.alu_ri8(4, dst, imm);
+    }
     pub fn sub_ri(&mut self, dst: Reg, imm: i64) {
         self.alu_ri(5, dst, imm);
     }
@@ -416,7 +426,8 @@ impl Asm {
     /// without clobbering the operand (for example `x % 2 == 0`).
     pub fn test_ri(&mut self, dst: Reg, imm: i64) {
         if imm < i32::MIN as i64 || imm > i32::MAX as i64 {
-            self.errors.push(format!("64-bit immediate not supported in TEST: {imm}"));
+            self.errors
+                .push(format!("64-bit immediate not supported in TEST: {imm}"));
             return;
         }
         self.emit_rm(&[], &[0xF7], true, 0, Rm::Reg(dst), false);
@@ -430,16 +441,24 @@ impl Asm {
         self.emit_rm(&[], &[0x83], true, ext, Rm::Reg(dst), false);
         self.code.push(imm as i8 as u8);
     }
-    pub fn add_ri8(&mut self, dst: Reg, imm: i64) { self.alu_ri8(0, dst, imm); }
-    pub fn sub_ri8(&mut self, dst: Reg, imm: i64) { self.alu_ri8(5, dst, imm); }
-    pub fn cmp_ri8(&mut self, dst: Reg, imm: i64) { self.alu_ri8(7, dst, imm); }
+    pub fn add_ri8(&mut self, dst: Reg, imm: i64) {
+        self.alu_ri8(0, dst, imm);
+    }
+    pub fn sub_ri8(&mut self, dst: Reg, imm: i64) {
+        self.alu_ri8(5, dst, imm);
+    }
+    pub fn cmp_ri8(&mut self, dst: Reg, imm: i64) {
+        self.alu_ri8(7, dst, imm);
+    }
 
     /// `mov reg32, imm32` zero-extends into the 64-bit register: 5 bytes
     /// instead of the 10-byte `mov reg64, imm64` for values that fit.
     pub fn mov_ri_short(&mut self, dst: Reg, value: i64) {
         if (0..=u32::MAX as i64).contains(&value) && value > i8::MAX as i64 {
             let r = dst.num();
-            if r >= 8 { self.code.push(0x41); }
+            if r >= 8 {
+                self.code.push(0x41);
+            }
             self.code.push(0xB8 | (r & 7));
             self.code.extend_from_slice(&(value as u32).to_le_bytes());
         } else {
@@ -589,7 +608,11 @@ impl Asm {
     pub fn jmp_short_back(&mut self, target: &str) {
         self.code.push(0xEB);
         let at = self.code.len();
-        self.fixups.push(Fixup { at, target: target.to_string(), size: 1 });
+        self.fixups.push(Fixup {
+            at,
+            target: target.to_string(),
+            size: 1,
+        });
         self.fixup_ends.push(at + 1);
         self.code.extend_from_slice(&[0]);
     }
@@ -598,6 +621,7 @@ impl Asm {
         let cc = match cond {
             Cond::E => 0x84,
             Cond::Ne => 0x85,
+            Cond::O => 0x80,
             Cond::L => 0x8C,
             Cond::Ge => 0x8D,
             Cond::Le => 0x8E,
@@ -631,6 +655,7 @@ impl Asm {
         let cc = match cond {
             Cond::E => 0x94,
             Cond::Ne => 0x95,
+            Cond::O => 0x90,
             Cond::L => 0x9C,
             Cond::Ge => 0x9D,
             Cond::Le => 0x9E,
@@ -663,7 +688,8 @@ impl Asm {
 
     /// `movsd xmm, xmm`: copy.
     pub fn movsd_xmm_xmm(&mut self, dst: u8, src: u8) {
-        self.code.extend_from_slice(&[0xF2, 0x0F, 0x10, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
+        self.code
+            .extend_from_slice(&[0xF2, 0x0F, 0x10, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
     }
 
     /// `movq xmm, r64` (zero-extends into the low lane).
@@ -677,14 +703,24 @@ impl Asm {
     }
 
     fn sse2_arith(&mut self, opcode: u8, dst: u8, src: u8) {
-        self.code.extend_from_slice(&[0xF2, 0x0F, opcode, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
+        self.code
+            .extend_from_slice(&[0xF2, 0x0F, opcode, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
     }
-    pub fn addsd(&mut self, dst: u8, src: u8) { self.sse2_arith(0x58, dst, src); }
-    pub fn subsd(&mut self, dst: u8, src: u8) { self.sse2_arith(0x5C, dst, src); }
-    pub fn mulsd(&mut self, dst: u8, src: u8) { self.sse2_arith(0x59, dst, src); }
-    pub fn divsd(&mut self, dst: u8, src: u8) { self.sse2_arith(0x5E, dst, src); }
+    pub fn addsd(&mut self, dst: u8, src: u8) {
+        self.sse2_arith(0x58, dst, src);
+    }
+    pub fn subsd(&mut self, dst: u8, src: u8) {
+        self.sse2_arith(0x5C, dst, src);
+    }
+    pub fn mulsd(&mut self, dst: u8, src: u8) {
+        self.sse2_arith(0x59, dst, src);
+    }
+    pub fn divsd(&mut self, dst: u8, src: u8) {
+        self.sse2_arith(0x5E, dst, src);
+    }
     pub fn ucomisd(&mut self, a: u8, b: u8) {
-        self.code.extend_from_slice(&[0x66, 0x0F, 0x2E, 0xC0 | ((a & 7) << 3) | (b & 7)]);
+        self.code
+            .extend_from_slice(&[0x66, 0x0F, 0x2E, 0xC0 | ((a & 7) << 3) | (b & 7)]);
     }
     /// `cvtsi2sd xmm, r64`: signed integer to double.
     pub fn cvtsi2sd(&mut self, xmm: u8, src: Reg) {
@@ -694,9 +730,7 @@ impl Asm {
     /// ModRM.reg is the destination GPR and r/m is the source XMM register,
     /// which `emit_rm` cannot express (it only models GPR/memory r/m).
     pub fn cvttsd2si(&mut self, dst: Reg, xmm: u8) {
-        let rex = 0x48
-            | (((dst.num() >> 3) & 1) << 2)
-            | ((xmm >> 3) & 1);
+        let rex = 0x48 | (((dst.num() >> 3) & 1) << 2) | ((xmm >> 3) & 1);
         self.code.extend_from_slice(&[
             0xF2,
             rex,
@@ -709,7 +743,6 @@ impl Asm {
     pub fn cvtsi2sd_mem(&mut self, xmm: u8, mem: Mem) {
         self.emit_rm(&[0xF2], &[0x0F, 0x2A], false, xmm, Rm::Mem(mem), false);
     }
-
 
     pub fn sub_rsp(&mut self, amount: i32) {
         self.alu_ri(5, Reg::Rsp, amount as i64);
@@ -825,7 +858,14 @@ impl Asm {
 
     /// `mov [dst], reg` with a byte operand and no REX prefix (low registers).
     pub fn mov_mr_byte_plain(&mut self, dst: Mem, src: Reg) {
-        self.emit_rm(&[], &[0x88], false, src.num(), Rm::Mem(dst), src.num() >= 4 && src.num() < 8);
+        self.emit_rm(
+            &[],
+            &[0x88],
+            false,
+            src.num(),
+            Rm::Mem(dst),
+            src.num() >= 4 && src.num() < 8,
+        );
     }
 
     /// `inc reg32` (FF /0 without REX.W): shorter than the 64-bit form.

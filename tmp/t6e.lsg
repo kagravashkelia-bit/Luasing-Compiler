@@ -1,0 +1,8 @@
+fn main()
+    text d = "tmp/lsdir"
+    text l = list_dir(d)
+    println(len(l))
+    println(len("x" + "y"))
+    println(d + "/a")
+    println(len(list_dir("tmp/lsdir/a")))
+end

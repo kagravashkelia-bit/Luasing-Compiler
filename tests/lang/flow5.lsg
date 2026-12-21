@@ -1,0 +1,150 @@
+# Phase 5: `for name in start..end` and `match` on integer.
+
+fn classify(x: integer) -> text
+    match x
+    case 0
+        return "zero"
+    case 1, 2
+        return "small"
+    case -3
+        return "neg"
+    else
+        return "other"
+    end
+end
+
+# Counts how many times it is called, to check bounds are evaluated once.
+fn next_bound(mut calls: integer) -> integer
+    calls = calls + 1
+    return 5
+end
+
+fn main()
+    # Exclusive upper bound: 0+1+2+3+4 = 10.
+    integer sum = 0
+    for i in 0..5
+        sum = sum + i
+    end
+    println(sum)             # 10
+
+    # Continue still increments the loop variable: skip 2 -> 0+1+3+4 = 8.
+    integer skip = 0
+    for i in 0..5
+        if i == 2
+            continue
+        end
+        skip = skip + i
+    end
+    println(skip)            # 8
+
+    # Break stops the loop: 0+1+2 = 3.
+    integer stop = 0
+    for i in 0..10
+        if i == 3
+            break
+        end
+        stop = stop + i
+    end
+    println(stop)            # 3
+
+    # Empty range when start >= end.
+    integer none = 0
+    for i in 5..5
+        none = none + 1
+    end
+    for i in 9..3
+        none = none + 1
+    end
+    println(none)            # 0
+
+    # Negative bounds and nested loops.
+    integer pairs = 0
+    for a in -1..2
+        for b in 0..3
+            pairs = pairs + 1
+        end
+    end
+    println(pairs)           # 9
+
+    # Bounds are evaluated once.
+    integer calls = 0
+    integer total = 0
+    for i in 0..next_bound(calls)
+        total = total + i
+    end
+    println(calls)           # 1
+    println(total)           # 10
+
+    # The loop variable is scoped to the loop; the outer `i` survives.
+    integer i = 99
+    for i in 0..3
+        println(i)           # 0, 1, 2
+    end
+    println(i)               # 99
+
+    # Assigning to the loop variable changes the next iteration.
+    integer changed = 0
+    for i in 0..10
+        changed = changed + 1
+        if i == 0
+            i = 4
+        end
+    end
+    println(changed)         # 6
+
+    # match: literal arms, multiple literals, negative literal, else.
+    println(classify(0))     # zero
+    println(classify(2))     # small
+    println(classify(-3))    # neg
+    println(classify(7))     # other
+
+    # match value is evaluated once.
+    integer mcalls = 0
+    text verdict = ""
+    match next_bound(mcalls) + 1
+    case 6
+        verdict = "six"
+    case 7
+        verdict = "seven"
+    else
+        verdict = "none"
+    end
+    println(mcalls)          # 1
+    println(verdict)         # six
+
+    # No match and no else: nothing runs.
+    integer touched = 0
+    match 4
+    case 1
+        touched = 1
+    case 2, 3
+        touched = 2
+    end
+    println(touched)         # 0
+
+    # Literals outside the 32-bit immediate range still compare correctly.
+    integer big = 0
+    match 4545454545
+    case 1
+        big = 1
+    case 4545454545
+        big = 2
+    else
+        big = 3
+    end
+    println(big)             # 2
+
+    # break and continue inside a match inside a for loop.
+    integer kept = 0
+    for k in 0..7
+        match k
+        case 1, 2
+            continue
+        case 6
+            break
+        else
+            kept = kept + k
+        end
+    end
+    println(kept)            # 12
+end

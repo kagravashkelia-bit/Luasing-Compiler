@@ -1,0 +1,5 @@
+fn main()
+    integer k = 7
+    println(list_dir("tmp/f1"))
+    println(k)
+end

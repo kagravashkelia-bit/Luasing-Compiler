@@ -1,0 +1,14 @@
+fn main()
+    integer n = 0
+    for i in 0..3
+        integer j = 0
+        while j < 3
+            j = j + 1
+            if j == 2
+                continue
+            end
+            n = n + 1
+        end
+    end
+    println(n)
+end

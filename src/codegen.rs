@@ -11,7 +11,7 @@ const MAX_FRAME: usize = 1024 * 1024;
 
 /// Callee-saved registers a function can pin scalar variables to, in order.
 /// Saved in the prologue (before `mov rbp, rsp`) only when actually used.
-const PINNED_POOL: [Reg; 6] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rsi];
+const PINNED_POOL: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
 
 /// How many pool registers this function will pin: one per scalar variable
 /// (parameters included), capped at the pool size. Counting here lets the
@@ -21,22 +21,42 @@ fn count_pinnable_scalars(f: &Function) -> usize {
         for s in &b.statements {
             match s {
                 Stmt::Let { ty, value, .. } => {
-                    let is_array = ty.as_ref().is_some_and(|t| t.is_array())
-                        || array_shape(value).is_some();
+                    let is_array =
+                        ty.as_ref().is_some_and(|t| t.is_array()) || array_shape(value).is_some();
                     if !is_array {
                         *n += 1;
                     }
                 }
-                Stmt::If { then_block, else_block, .. } => {
+                Stmt::If {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
                     count_block(then_block, n);
-                    if let Some(e) = else_block { count_block(e, n); }
+                    if let Some(e) = else_block {
+                        count_block(e, n);
+                    }
                 }
                 Stmt::While { body, .. } | Stmt::Loop { body, .. } => count_block(body, n),
+                Stmt::Match {
+                    arms, else_block, ..
+                } => {
+                    for arm in arms {
+                        count_block(&arm.body, n);
+                    }
+                    if let Some(e) = else_block {
+                        count_block(e, n);
+                    }
+                }
                 _ => {}
             }
         }
     }
-    let mut n = f.params.iter().filter(|p| !p.ty.is_array()).count();
+    let mut n = f
+        .params
+        .iter()
+        .filter(|p| !p.ty.is_array() && !p.mutable)
+        .count();
     count_block(&f.body, &mut n);
     n.min(PINNED_POOL.len())
 }
@@ -84,7 +104,12 @@ fn magic_signed(d: i64) -> Option<(u64, u8)> {
     None
 }
 
-pub fn compile(program: Program, source: &str, target: Target, triton: bool) -> Result<Vec<u8>, String> {
+pub fn compile(
+    program: Program,
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<Vec<u8>, String> {
     compile_inner(program, source, target, triton).map(|(image, _)| image)
 }
 
@@ -113,23 +138,36 @@ fn compile_inner(
             return Err(format_error(
                 source,
                 f.span,
-                &format!(
-                    "the name {} is reserved for a built-in function",
-                    f.name
-                ),
+                &format!("the name {} is reserved for a built-in function", f.name),
             ));
         }
         if f.ret.is_array() {
-            return Err(format_error(source, f.span, "a function cannot return an array; return an 'integer' or use a 'mutable' buffer"));
+            return Err(format_error(
+                source,
+                f.span,
+                "a function cannot return an array; return an 'integer' or use a 'mutable' buffer",
+            ));
         }
         let sig = FnSig {
             params: f.params.iter().map(|p| p.ty.clone()).collect(),
+            mut_params: f.params.iter().map(|p| p.mutable).collect(),
             ret: f.ret.clone(),
             label: format!("__fn_{i}"),
             span: f.span,
         };
         funcs.insert(f.name.clone(), sig.clone());
         order.push(sig);
+    }
+    let mut consts: HashMap<String, ConstItem> = HashMap::new();
+    for k in program.consts.iter() {
+        if Builtin::from_name(&k.name).is_some() {
+            return Err(format_error(
+                source,
+                k.span,
+                &format!("the name {} is reserved for a built-in function", k.name),
+            ));
+        }
+        consts.insert(k.name.clone(), k.clone());
     }
     let main_sig = funcs
         .get("main")
@@ -156,13 +194,17 @@ fn compile_inner(
         asm: Asm::new(),
         data: DataSection::new(),
         funcs,
+        consts,
+        const_arrays: HashMap::new(),
         strings: HashMap::new(),
         string_count: 0,
         label_count: 0,
         used: BTreeSet::new(),
-        traps: BTreeSet::new(), has_expr_temps: false,
+        traps: BTreeSet::new(),
+        has_expr_temps: false,
         warnings: Vec::new(),
     };
+    c.data.add_bss("__rt_call_depth", 8, 8)?;
     for (i, f) in program.functions.iter().enumerate() {
         let sig = order[i].clone();
         let is_main = f.name == "main";
@@ -196,6 +238,9 @@ fn compile_inner(
 #[derive(Clone)]
 struct FnSig {
     params: Vec<Type>,
+    /// Parallel to `params`: a `mut` scalar is an out-parameter, and a `mut`
+    /// array is written in place.
+    mut_params: Vec<bool>,
     ret: Type,
     label: String,
     span: Span,
@@ -208,6 +253,11 @@ struct Compiler<'a> {
     asm: Asm,
     data: DataSection,
     funcs: HashMap<String, FnSig>,
+    /// Top-level constants, by name. Each is folded into every use, so nothing
+    /// is emitted for a constant that is never read. An integer-array constant
+    /// additionally gets a label in `const_arrays` the first time it is used.
+    consts: HashMap<String, ConstItem>,
+    const_arrays: HashMap<String, String>,
     strings: HashMap<String, String>,
     string_count: usize,
     label_count: usize,
@@ -273,10 +323,19 @@ struct VarInfo {
     offset: usize,
     mutable: bool,
     param_array: bool,
+    /// A scalar `mut` parameter: the stack slot holds a pointer to the
+    /// caller's occurrence, and every read and write goes through it. This is
+    /// the same indirection the caller already does cheaply against its own
+    /// frame, so it never forces the caller to allocate.
+    param_out: bool,
     /// A callee-saved register holding this scalar for the whole function
     /// (None = the authoritative copy lives in the stack slot). Registers
     /// survive calls, so hot loop variables never touch memory.
     reg: Option<Reg>,
+    /// Set for a top-level integer-array constant: the data lives in a
+    /// read-only section under this label instead of in the frame, so
+    /// `array_base` loads its address rather than taking a frame offset.
+    const_label: Option<String>,
 }
 
 fn compile_function(
@@ -319,6 +378,7 @@ fn make_fc<'a, 'b>(
         is_main,
         literal_lets: HashMap::new(),
         alias_lets: HashMap::new(),
+        cache_saves: Vec::new(),
         reg_vars: Vec::new(),
         pin_temps: false,
     }
@@ -354,7 +414,14 @@ fn compile_function_body(
     fc.compile_block(&f.body)?;
     fc.finish(&f.body)?;
     let frame = frame_for(pins, fc.stack_used);
-    Ok((pins, temp_save_at, body_start, epilogue, frame, fc.stack_used))
+    Ok((
+        pins,
+        temp_save_at,
+        body_start,
+        epilogue,
+        frame,
+        fc.stack_used,
+    ))
 }
 
 /// Compile one function in place: final prologue (with the known frame
@@ -395,6 +462,23 @@ fn emit_function_prologue(c: &mut Compiler, pins: usize, frame_size: usize) {
         c.asm.push_r(r);
     }
     c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+    c.asm.mov_rm(Reg::Rax, Mem::rip("__rt_call_depth"));
+    c.asm.inc_r(Reg::Rax);
+    c.asm.mov_mr(Mem::rip("__rt_call_depth"), Reg::Rax);
+    c.asm.cmp_ri(Reg::Rax, 512);
+    let depth_ok = c.next_label("call_depth_ok");
+    c.asm.jcc(Cond::Be, &depth_ok);
+    c.traps.insert(TrapKind::Stack);
+    c.asm.mov_ri(Reg::Rcx, runtime::trap_code(TrapKind::Stack));
+    c.asm
+        .lea(Reg::Rdx, Mem::rip(runtime::trap_message(TrapKind::Stack)));
+    // Align the stack and reserve shadow space: this trap call bypasses
+    // call_label, and the runtime helpers expect the normal ABI alignment.
+    c.asm.and_ri(Reg::Rsp, -16);
+    c.asm.sub_rsp(32);
+    c.asm.call_label("__rt_trap");
+    c.asm.ud2();
+    c.asm.label(&depth_ok);
     if frame_size < 4096 {
         c.asm.sub_rsp(frame_size as i32);
         return;
@@ -411,7 +495,7 @@ fn emit_function_prologue(c: &mut Compiler, pins: usize, frame_size: usize) {
     probe.extend_from_slice(&[0x41, 0x81, 0xFA]); // cmp r10d, 4096
     probe.extend_from_slice(&4096u32.to_le_bytes());
     probe.extend_from_slice(&[0x72, 30]); // jb done
-    // loop: (offset 15)
+                                          // loop: (offset 15)
     probe.extend_from_slice(&[0x48, 0x81, 0xEC]); // sub rsp, 4096
     probe.extend_from_slice(&4096u32.to_le_bytes());
     probe.extend_from_slice(&[0xC7, 0x04, 0x24, 0, 0, 0, 0]); // mov dword [rsp], 0
@@ -423,10 +507,22 @@ fn emit_function_prologue(c: &mut Compiler, pins: usize, frame_size: usize) {
     probe.extend_from_slice(&[0x4C, 0x29, 0xD4]); // sub rsp, r10
     c.asm.raw(&probe);
 }
+/// Fold/range cache entries for one name, saved when a variable of that
+/// name is declared in a nested scope and restored when the scope ends.
+struct CacheSave {
+    name: String,
+    literal: Option<i64>,
+    alias: Option<String>,
+    nonneg: bool,
+}
+
 struct FnCompiler<'a, 'b> {
     c: &'b mut Compiler<'a>,
     sig: FnSig,
     scopes: Vec<HashMap<String, VarInfo>>,
+    /// Parallel to `scopes`: cache entries shadowed by declarations in
+    /// each scope, restored by `pop_scope`.
+    cache_saves: Vec<Vec<CacheSave>>,
     stack_used: usize,
     epilogue: String,
     loops: Vec<LoopCtx>,
@@ -463,6 +559,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         let ep = self.epilogue.clone();
         self.c.asm.label(&ep);
+        self.c.asm.mov_rr(Reg::R10, Reg::Rax);
+        self.c.asm.mov_rm(Reg::Rax, Mem::rip("__rt_call_depth"));
+        self.c.asm.dec_r(Reg::Rax);
+        self.c.asm.mov_mr(Mem::rip("__rt_call_depth"), Reg::Rax);
+        self.c.asm.mov_rr(Reg::Rax, Reg::R10);
         // rbp points at the last saved expression temporary (callee-saved):
         // pop them in reverse push order, then the pinned registers, then
         // the saved rbp.
@@ -486,25 +587,34 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             let offset = self.alloc_scalar(p.span)?;
             let reg = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9][i];
-            let is_arr = p.ty.is_array();
-            let pinned = if is_arr { None } else { self.next_pinned_reg() };
+            let is_array = p.ty.is_array();
+            // An array parameter holds a pointer to the caller's storage, and
+            // so does a scalar `mut` parameter; both must stay in the slot.
+            let param_out = p.mutable && !is_array;
+            let pinned = if is_array || param_out {
+                None
+            } else {
+                self.next_pinned_reg()
+            };
             match pinned {
                 Some(pr) => self.c.asm.mov_rr(pr, reg),
                 None => self.store_slot(offset, reg),
             }
-            let is_array = p.ty.is_array();
             scope.insert(
                 p.name.clone(),
                 VarInfo {
                     ty: p.ty.clone(),
                     offset,
-                    mutable: is_array && p.mutable,
+                    mutable: is_array && p.mutable || param_out,
                     param_array: is_array,
+                    param_out,
                     reg: pinned,
+                    const_label: None,
                 },
             );
         }
         self.scopes.push(scope);
+        self.cache_saves.push(Vec::new());
         Ok(())
     }
 
@@ -514,9 +624,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             .checked_add(8)
             .ok_or_else(|| self.c.err(span, "stack frame too large"))?;
         if self.stack_used > MAX_FRAME {
-            return Err(self
-                .c
-                .err(span, "the function stack frame exceeds 1 MiB"));
+            return Err(self.c.err(span, "the function stack frame exceeds 1 MiB"));
         }
         Ok(self.stack_used)
     }
@@ -528,18 +636,56 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             .ok_or_else(|| self.c.err(span, "stack frame too large"))?;
         self.stack_used = align_up(total, 16);
         if self.stack_used > MAX_FRAME {
-            return Err(self
-                .c
-                .err(span, "the function stack frame exceeds 1 MiB"));
+            return Err(self.c.err(span, "the function stack frame exceeds 1 MiB"));
         }
         Ok(self.stack_used)
     }
 
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.cache_saves.push(Vec::new());
     }
     fn pop_scope(&mut self) {
         self.scopes.pop();
+        if let Some(saves) = self.cache_saves.pop() {
+            for save in saves.into_iter().rev() {
+                match save.literal {
+                    Some(v) => {
+                        self.literal_lets.insert(save.name.clone(), v);
+                    }
+                    None => {
+                        self.literal_lets.remove(&save.name);
+                    }
+                }
+                match save.alias {
+                    Some(v) => {
+                        self.alias_lets.insert(save.name.clone(), v);
+                    }
+                    None => {
+                        self.alias_lets.remove(&save.name);
+                    }
+                }
+                if save.nonneg {
+                    self.nonneg_vars.insert(save.name.clone());
+                } else {
+                    self.nonneg_vars.remove(&save.name);
+                }
+            }
+        }
+    }
+
+    /// Remember the current cache entries for `name` in the innermost scope
+    /// before a declaration overwrites them; `pop_scope` restores them.
+    fn save_name_cache(&mut self, name: &str) {
+        let save = CacheSave {
+            name: name.to_string(),
+            literal: self.literal_lets.get(name).copied(),
+            alias: self.alias_lets.get(name).cloned(),
+            nonneg: self.nonneg_vars.contains(name),
+        };
+        if let Some(top) = self.cache_saves.last_mut() {
+            top.push(save);
+        }
     }
 
     fn declare(&mut self, name: &str, var: VarInfo, span: Span) -> Result<(), String> {
@@ -549,10 +695,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             .map(|s| s.contains_key(name))
             .unwrap_or(false)
         {
-            return Err(self.c.err(
-                span,
-                &format!("duplicate variable in this block: {}", name),
-            ));
+            return Err(self
+                .c
+                .err(span, &format!("duplicate variable in this block: {}", name)));
         }
         let scope = self
             .scopes
@@ -571,12 +716,60 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         None
     }
 
+    /// The declared type of a top-level constant, if `name` is one. Locals and
+    /// parameters shadow constants, so this is consulted only after `lookup`
+    /// fails.
+    fn const_ty(&self, name: &str) -> Option<Type> {
+        self.c.consts.get(name).map(|k| k.ty.clone())
+    }
+
+    /// Emit (once) and return the read-only label backing an integer-array
+    /// constant.
+    fn const_array_label(&mut self, name: &str) -> Option<String> {
+        if let Some(label) = self.c.const_arrays.get(name) {
+            return Some(label.clone());
+        }
+        let items = match self.c.consts.get(name)?.value.clone() {
+            ConstValue::IntArray(items) => items,
+            _ => return None,
+        };
+        let label = self.c.next_label("karr");
+        let mut bytes = Vec::with_capacity(items.len() * 8);
+        for v in items {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        self.c.data.add_rdata(&label, &bytes, 8).ok()?;
+        self.c.const_arrays.insert(name.to_string(), label.clone());
+        Some(label)
+    }
+
+    /// A synthetic `VarInfo` standing in for an integer-array constant, so all
+    /// the indexing code paths work unchanged.
+    fn const_array_var(&mut self, name: &str) -> Option<VarInfo> {
+        let ty = self.const_ty(name)?;
+        let n = match ty {
+            Type::IntArray(n) => n,
+            _ => return None,
+        };
+        let label = self.const_array_label(name)?;
+        Some(VarInfo {
+            ty: Type::IntArray(n),
+            offset: 0,
+            mutable: false,
+            param_array: false,
+            param_out: false,
+            reg: None,
+            const_label: Some(label),
+        })
+    }
+
     /// Callee-saved registers available to pin hot scalars. Caller-saved
     /// registers (rax/rcx/rdx/r8-r11) are clobbered by every expression and
     /// call; these survive, which is exactly the C -O2 register effect.
     /// The runtime only borrows R12-R14 inside one self-contained routine
     /// that saves/restores them, so pinning is safe across built-ins too.
-    /// (Rsi is callee-saved on Windows x64; Rdi is too but kept free.)
+    /// Every pool register is callee-saved on both Windows x64 and SysV
+    /// (Rsi is caller-saved on Linux, so it is not pinned).
     fn next_pinned_reg(&mut self) -> Option<Reg> {
         for r in PINNED_POOL {
             if !self.reg_vars.contains(&r) {
@@ -585,6 +778,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
         }
         None
+    }
+
+    /// `mov [ptr], reg` for a `mut` (out) parameter: the slot holds the
+    /// caller's pointer. `reg` survives, which callers rely on (it usually
+    /// holds the value being assigned).
+    fn store_through_ptr(&mut self, var: &VarInfo, reg: Reg) {
+        if reg == Reg::R8 {
+            // R8 is both the value and the pointer scratch: park the value
+            // in R9, load the pointer, then write through it.
+            self.c.asm.mov_rr(Reg::R9, Reg::R8);
+            self.load_slot(var.offset, Reg::R8);
+            self.c.asm.mov_mr(Mem::base(Reg::R8, 0), Reg::R9);
+        } else {
+            self.load_slot(var.offset, Reg::R8);
+            self.c.asm.mov_mr(Mem::base(Reg::R8, 0), reg);
+        }
     }
 
     fn store_slot(&mut self, offset: usize, reg: Reg) {
@@ -615,6 +824,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// (one mov, no memory traffic); everything else from its stack slot.
     /// `folded` literal reads are handled by the caller before this.
     fn load_var(&mut self, var: &VarInfo, reg: Reg) {
+        if var.param_out {
+            // The slot holds the pointer the caller passed: read through it.
+            // R8 holds the pointer: it is scratch here and, unlike the
+            // expression temporaries, never carries a value in flight.
+            self.load_slot(var.offset, Reg::R8);
+            self.c.asm.mov_rm(reg, Mem::base(Reg::R8, 0));
+            return;
+        }
         match var.reg {
             Some(r) if r != reg => self.c.asm.mov_rr(reg, r),
             Some(_) => {}
@@ -625,6 +842,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// Write `reg` to a variable: pinned variables live only in their
     /// register; stack variables go to their slot.
     fn store_var(&mut self, var: &VarInfo, reg: Reg) {
+        if var.param_out {
+            // Write through the caller's pointer. R13 holds the pointer so
+            // that `reg` survives: callers store from Rax, which must keep
+            // the assigned value.
+            self.store_through_ptr(var, reg);
+            return;
+        }
         match var.reg {
             Some(r) if r != reg => self.c.asm.mov_rr(r, reg),
             Some(_) => {}
@@ -632,7 +856,46 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
+    /// Read a scalar `real` variable into `xmm`, following the pointer for a
+    /// `mut` (out) parameter instead of reading the slot directly.
+    fn load_real_var(&mut self, var: &VarInfo, xmm: u8) {
+        if var.param_out {
+            self.load_slot(var.offset, Reg::R8);
+            self.c.asm.movsd_xmm_mem(xmm, Mem::base(Reg::R8, 0));
+        } else {
+            match var.reg {
+                Some(pr) => self.c.asm.movq_xmm_r(xmm, pr),
+                None => self
+                    .c
+                    .asm
+                    .movsd_xmm_mem(xmm, Mem::base(Reg::Rbp, -(var.offset as i32))),
+            }
+        }
+    }
+
+    /// Store `xmm` into a scalar `real` variable, through the pointer when it
+    /// is a `mut` parameter.
+    fn store_real_var(&mut self, var: &VarInfo, xmm: u8) {
+        if var.param_out {
+            self.load_slot(var.offset, Reg::R8);
+            self.c.asm.movsd_mem_xmm(Mem::base(Reg::R8, 0), xmm);
+        } else {
+            match var.reg {
+                Some(pr) => self.c.asm.movq_r_xmm(pr, xmm),
+                None => self
+                    .c
+                    .asm
+                    .movsd_mem_xmm(Mem::base(Reg::Rbp, -(var.offset as i32)), xmm),
+            }
+        }
+    }
+
     fn array_base(&mut self, var: &VarInfo, reg: Reg) {
+        if let Some(label) = &var.const_label {
+            let label = label.clone();
+            self.c.asm.lea(reg, Mem::rip(&label));
+            return;
+        }
         let mem = Mem::base(Reg::Rbp, -(var.offset as i32));
         if var.param_array {
             self.c.asm.mov_rm(reg, mem);
@@ -645,9 +908,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.c.asm.push_r(reg);
         self.depth += 1;
         if self.depth > MAX_STACK_DEPTH {
-            return Err(self
-                .c
-                .err(span, "expression too deep for the stack"));
+            return Err(self.c.err(span, "expression too deep for the stack"));
         }
         Ok(())
     }
@@ -685,17 +946,23 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.c.asm.ud2();
     }
 
+    fn emit_overflow_check(&mut self) {
+        let overflow = self.c.next_label("overflow");
+        let done = self.c.next_label("overflow_done");
+        self.c.asm.jcc(Cond::O, &overflow);
+        self.c.asm.jmp_label(&done);
+        self.c.asm.label(&overflow);
+        self.emit_trap(TrapKind::Overflow);
+        self.c.asm.label(&done);
+    }
+
     /// Emit code that jumps to `target` when `cond` is false, returning true
     /// when it handled the branch (direct comparison, no boolean materialized
     /// in RAX). Returns false (having emitted nothing) when the condition is
     /// not a simple side-effect-topology comparison / `and` / `or` / `not`,
     /// in which case the caller evaluates it as a value and tests RAX.
     /// Type errors are still reported here for the handled shapes.
-    fn compile_cond_jump_if_false(
-        &mut self,
-        cond: &Expr,
-        target: &str,
-    ) -> Result<bool, String> {
+    fn compile_cond_jump_if_false(&mut self, cond: &Expr, target: &str) -> Result<bool, String> {
         match cond {
             Expr::Binary { op, lhs, rhs, span } if matches!(op, BinOp::And | BinOp::Or) => {
                 // `a and b` is false when either is false; jump out on the
@@ -750,7 +1017,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.c.asm.label(&after);
                 Ok(true)
             }
-            Expr::Unary { op: UnOp::Not, expr, .. } => {
+            Expr::Unary {
+                op: UnOp::Not,
+                expr,
+                ..
+            } => {
                 // `not c` is false exactly when c is true.
                 if self.compile_cond_jump_if_true(expr, target)? {
                     return Ok(true);
@@ -764,7 +1035,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(true)
             }
             Expr::Binary { op, lhs, rhs, span }
-                if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::NotEq) =>
+                if matches!(
+                    op,
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::NotEq
+                ) =>
             {
                 self.compile_compare_jump_if_false(*op, lhs, rhs, *span, target)
             }
@@ -775,7 +1049,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     fn compile_cond_jump_if_true(&mut self, cond: &Expr, target: &str) -> Result<bool, String> {
         match cond {
             Expr::Binary { op, lhs, rhs, span }
-                if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::NotEq) =>
+                if matches!(
+                    op,
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::NotEq
+                ) =>
             {
                 // Invert the comparison and reuse the false-jump: jump when NOT(cond).
                 let inv = match op {
@@ -788,8 +1065,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 };
                 self.compile_compare_jump_if_false(inv, lhs, rhs, *span, target)
             }
-            Expr::Unary { op: UnOp::Not, expr, .. } => self.compile_cond_jump_if_false(expr, target),
-            Expr::Binary { op: BinOp::Or, lhs, rhs, .. } => {
+            Expr::Unary {
+                op: UnOp::Not,
+                expr,
+                ..
+            } => self.compile_cond_jump_if_false(expr, target),
+            Expr::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
                 let a = self.compile_cond_jump_if_true(lhs, target)?;
                 if !a {
                     let t = self.compile_expr(lhs)?;
@@ -809,7 +1095,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 Ok(true)
             }
-            Expr::Binary { op: BinOp::And, lhs, rhs, .. } => {
+            Expr::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
                 // True only when both true: if lhs false jump over rhs test.
                 let done = self.c.next_label("and_skip");
                 if !self.compile_cond_jump_if_false(lhs, &done)? {
@@ -820,7 +1111,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.test_rr(Reg::Rax, Reg::Rax);
                     self.c.asm.jcc(Cond::E, &done);
                 }
-                let r = if self.compile_cond_jump_if_true(rhs, target)? { true } else {
+                let r = if self.compile_cond_jump_if_true(rhs, target)? {
+                    true
+                } else {
                     let t = self.compile_expr(rhs)?;
                     if t != Type::Bool {
                         return Err(self.c.err(rhs.span(), "the condition must be 'boolean'"));
@@ -862,13 +1155,23 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         // Fast path: both sides are plain variables (possibly pinned) or one
         // side is an immediate and the other a plain variable. No calls, no
         // side effects, evaluation order irrelevant.
-        let lhs_var = match lhs { Expr::Var(n, _) => self.lookup(n), _ => None };
-        let rhs_var = match rhs { Expr::Var(n, _) => self.lookup(n), _ => None };
+        let lhs_var = match lhs {
+            Expr::Var(n, _) => self.lookup(n),
+            _ => None,
+        };
+        let rhs_var = match rhs {
+            Expr::Var(n, _) => self.lookup(n),
+            _ => None,
+        };
         // A variable that folds to a compile-time literal (e.g. a `constant`)
         // is an immediate here too ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â pinned reads of it would be wrong if the
         // literal shadowed the register, so treat folded vars as immediates.
-        let lhs_imm = self.imm_operand(lhs).or_else(|| self.const_int_checked(lhs));
-        let rhs_imm = self.imm_operand(rhs).or_else(|| self.const_int_checked(rhs));
+        let lhs_imm = self
+            .imm_operand(lhs)
+            .or_else(|| self.const_int_checked(lhs));
+        let rhs_imm = self
+            .imm_operand(rhs)
+            .or_else(|| self.const_int_checked(rhs));
         let (lhs_var, rhs_var) = (
             if lhs_imm.is_some() { None } else { lhs_var },
             if rhs_imm.is_some() { None } else { rhs_var },
@@ -877,11 +1180,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             // Scalar Int/Bool only: text/array operands keep the general
             // path, which handles equality via __rt_streq and reports
             // mixed-type comparisons correctly.
-            (v.is_some()
-                && matches!(
-                    v.as_ref().unwrap().ty,
-                    Type::Int | Type::Bool
-                ))
+            (v.is_some() && matches!(v.as_ref().unwrap().ty, Type::Int | Type::Bool))
                 || imm.is_some()
                 || matches!(e, Expr::Int(..) | Expr::Bool(..))
         };
@@ -959,24 +1258,57 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let mut lhs_reg: Option<Reg> = None;
         let mut rhs_reg: Option<Reg> = None;
         if let (Some(var), None) = (&lhs_var, lhs_imm) {
-            if let Some(pr) = var.reg { lhs_reg = Some(pr); } else { self.load_var(var, Reg::Rcx); lhs_reg = Some(Reg::Rcx); }
+            if let Some(pr) = var.reg {
+                lhs_reg = Some(pr);
+            } else {
+                self.load_var(var, Reg::Rcx);
+                lhs_reg = Some(Reg::Rcx);
+            }
         }
         if let (Some(var), None) = (&rhs_var, rhs_imm) {
-            if let Some(pr) = var.reg { rhs_reg = Some(if Some(pr) == lhs_reg { Reg::R8 } else { pr }); if Some(pr) == lhs_reg { self.c.asm.mov_rr(Reg::R8, pr); } } else { self.load_var(var, if lhs_reg == Some(Reg::Rcx) { Reg::R8 } else { Reg::Rcx }); rhs_reg = Some(if lhs_reg == Some(Reg::Rcx) { Reg::R8 } else { Reg::Rcx }); }
+            if let Some(pr) = var.reg {
+                rhs_reg = Some(if Some(pr) == lhs_reg { Reg::R8 } else { pr });
+                if Some(pr) == lhs_reg {
+                    self.c.asm.mov_rr(Reg::R8, pr);
+                }
+            } else {
+                self.load_var(
+                    var,
+                    if lhs_reg == Some(Reg::Rcx) {
+                        Reg::R8
+                    } else {
+                        Reg::Rcx
+                    },
+                );
+                rhs_reg = Some(if lhs_reg == Some(Reg::Rcx) {
+                    Reg::R8
+                } else {
+                    Reg::Rcx
+                });
+            }
         }
         match (lhs_reg, rhs_reg, lhs_imm, rhs_imm) {
             (Some(a), Some(b), _, _) => {
-                if is_cmp && (self.var_ty(&lhs_var) != Some(Type::Int) || self.var_ty(&rhs_var) != Some(Type::Int)) {
-                    return Err(self.c.err(span, "ordering comparisons only accept 'integer'"));
+                if is_cmp
+                    && (self.var_ty(&lhs_var) != Some(Type::Int)
+                        || self.var_ty(&rhs_var) != Some(Type::Int))
+                {
+                    return Err(self
+                        .c
+                        .err(span, "ordering comparisons only accept 'integer'"));
                 }
                 if !is_cmp {
-                    let l = self.var_ty(&lhs_var); let r = self.var_ty(&rhs_var);
+                    let l = self.var_ty(&lhs_var);
+                    let r = self.var_ty(&rhs_var);
                     if l != r {
                         // bool vs int is still accepted, with a warning.
                         let mixed = (l == Some(Type::Bool) && r == Some(Type::Int))
                             || (l == Some(Type::Int) && r == Some(Type::Bool));
                         if !mixed {
-                            return Err(self.c.err(span, "both sides of the comparison must have the same type"));
+                            return Err(self.c.err(
+                                span,
+                                "both sides of the comparison must have the same type",
+                            ));
                         }
                         self.c.warn_deprecated(
                             span,
@@ -988,7 +1320,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.c.asm.jcc(cond_false, target);
             }
             (Some(a), None, _, Some(k)) => {
-                if is_cmp && self.var_ty(&lhs_var) != Some(Type::Int) { return Err(self.c.err(span, "ordering comparisons only accept 'integer'")); }
+                if is_cmp && self.var_ty(&lhs_var) != Some(Type::Int) {
+                    return Err(self
+                        .c
+                        .err(span, "ordering comparisons only accept 'integer'"));
+                }
                 if !is_cmp {
                     // Comparing a boolean with an integer is deprecated (it
                     // used to be the only way: `file_exists(p) == 1`).
@@ -1003,16 +1339,40 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         );
                     }
                 }
-                if (-128..=127).contains(&k) { self.c.asm.cmp_ri8(a, k); } else { self.c.asm.cmp_ri(a, k); }
+                if (-128..=127).contains(&k) {
+                    self.c.asm.cmp_ri8(a, k);
+                } else {
+                    self.c.asm.cmp_ri(a, k);
+                }
                 self.c.asm.jcc(cond_false, target);
             }
             (None, Some(b), Some(k), _) => {
                 // k <op> rhs  ==  rhs <inv-op> k ; jump-if-false on inverted op.
-                let inv_false = match op { BinOp::Lt => Cond::G, BinOp::Le => Cond::A, BinOp::Gt => Cond::Be, BinOp::Ge => Cond::B, BinOp::Eq => Cond::Ne, BinOp::NotEq => Cond::E, _ => Cond::E };
+                let inv_false = match op {
+                    BinOp::Lt => Cond::G,
+                    BinOp::Le => Cond::A,
+                    BinOp::Gt => Cond::Be,
+                    BinOp::Ge => Cond::B,
+                    BinOp::Eq => Cond::Ne,
+                    BinOp::NotEq => Cond::E,
+                    _ => Cond::E,
+                };
                 // cmp rhs, k sets flags for rhs vs k. Original false-cond on (k op rhs):
                 // k<rhs false <=> k>=rhs <=> rhs<=k <=> cmp rhs,k -> Le. Use direct:
-                let jf = match op { BinOp::Lt => Cond::Le, BinOp::Le => Cond::L, BinOp::Gt => Cond::Ge, BinOp::Ge => Cond::G, BinOp::Eq => Cond::Ne, BinOp::NotEq => Cond::E, _ => inv_false };
-                if is_cmp && self.var_ty(&rhs_var) != Some(Type::Int) { return Err(self.c.err(span, "ordering comparisons only accept 'integer'")); }
+                let jf = match op {
+                    BinOp::Lt => Cond::Le,
+                    BinOp::Le => Cond::L,
+                    BinOp::Gt => Cond::Ge,
+                    BinOp::Ge => Cond::G,
+                    BinOp::Eq => Cond::Ne,
+                    BinOp::NotEq => Cond::E,
+                    _ => inv_false,
+                };
+                if is_cmp && self.var_ty(&rhs_var) != Some(Type::Int) {
+                    return Err(self
+                        .c
+                        .err(span, "ordering comparisons only accept 'integer'"));
+                }
                 if !is_cmp {
                     // k <op> boolean variable: also deprecated for int/bool.
                     let k_ty = self.static_ty(lhs).unwrap_or(Type::Int);
@@ -1026,10 +1386,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         );
                     }
                 }
-                if (-128..=127).contains(&k) { self.c.asm.cmp_ri8(b, k); } else { self.c.asm.cmp_ri(b, k); }
+                if (-128..=127).contains(&k) {
+                    self.c.asm.cmp_ri8(b, k);
+                } else {
+                    self.c.asm.cmp_ri(b, k);
+                }
                 self.c.asm.jcc(jf, target);
             }
-            (Some(a), None, _, None) => { let _ = a; return Ok(false); }
+            (Some(a), None, _, None) => {
+                let _ = a;
+                return Ok(false);
+            }
             (None, Some(_), None, _) => return Ok(false),
             _ => return Ok(false),
         }
@@ -1049,7 +1416,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if !matches!(op, BinOp::Eq | BinOp::NotEq) {
             return Ok(false);
         }
-        let is_zero = |e: &Expr| self.const_int_checked(e) == Some(0) && self.static_ty(e) == Some(Type::Int);
+        let is_zero =
+            |e: &Expr| self.const_int_checked(e) == Some(0) && self.static_ty(e) == Some(Type::Int);
         let mod_expr = if is_zero(rhs) {
             lhs
         } else if is_zero(lhs) {
@@ -1066,8 +1434,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             } => (lhs.as_ref(), rhs.as_ref()),
             _ => return Ok(false),
         };
-        if self.static_ty(dividend) != Some(Type::Int)
-            || self.static_ty(divisor) != Some(Type::Int)
+        if self.static_ty(dividend) != Some(Type::Int) || self.static_ty(divisor) != Some(Type::Int)
         {
             return Ok(false);
         }
@@ -1204,10 +1571,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 if !self.compile_cond_jump_if_false(cond, &end)? {
                     let t = self.compile_expr(cond)?;
                     if t != Type::Bool {
-                        return Err(self.c.err(
-                            cond.span(),
-                            "the 'while' condition must be 'boolean'",
-                        ));
+                        return Err(self
+                            .c
+                            .err(cond.span(), "the 'while' condition must be 'boolean'"));
                     }
                     self.c.asm.test_rr(Reg::Rax, Reg::Rax);
                     self.c.asm.jcc(Cond::E, &end);
@@ -1240,15 +1606,54 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.c.asm.label(&end);
                 Ok(())
             }
+            Stmt::Match {
+                value,
+                arms,
+                else_block,
+                span,
+            } => {
+                let t = self.compile_expr(value)?;
+                if t != Type::Int {
+                    return Err(self
+                        .c
+                        .err(value.span(), "the 'match' value must be 'integer'"));
+                }
+                // The value is compared against every arm; evaluate it once
+                // into a hidden stack slot.
+                let slot = self.alloc_scalar(*span)?;
+                self.store_slot(slot, Reg::Rax);
+                let end_label = self.c.next_label("endmatch");
+                for arm in arms {
+                    let body_label = self.c.next_label("matcharm");
+                    let next_label = self.c.next_label("nextarm");
+                    self.load_slot(slot, Reg::Rax);
+                    for &lit in &arm.values {
+                        if (i32::MIN as i64..=i32::MAX as i64).contains(&lit) {
+                            self.c.asm.cmp_ri(Reg::Rax, lit);
+                        } else {
+                            self.c.asm.mov_ri(Reg::R10, lit);
+                            self.c.asm.cmp_rr(Reg::Rax, Reg::R10);
+                        }
+                        self.c.asm.jcc(Cond::E, &body_label);
+                    }
+                    self.c.asm.jmp_label(&next_label);
+                    self.c.asm.label(&body_label);
+                    self.compile_block(&arm.body)?;
+                    self.c.asm.jmp_label(&end_label);
+                    self.c.asm.label(&next_label);
+                }
+                if let Some(eb) = else_block {
+                    self.compile_block(eb)?;
+                }
+                self.c.asm.label(&end_label);
+                Ok(())
+            }
             Stmt::Break(span) => {
                 let label = self
                     .loops
                     .last()
                     .map(|l| l.break_label.clone())
-                    .ok_or_else(|| {
-                        self.c
-                            .err(*span, "'break' can only be used inside a loop")
-                    })?;
+                    .ok_or_else(|| self.c.err(*span, "'break' can only be used inside a loop"))?;
                 self.c.asm.jmp_label(&label);
                 Ok(())
             }
@@ -1298,6 +1703,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if let Some(Type::Void) = ty {
             return Err(self.c.err(span, "a variable cannot have type 'nothing'"));
         }
+        self.save_name_cache(name);
         if let Some(t) = ty {
             if t.is_array() {
                 let n = match t {
@@ -1313,7 +1719,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 if got != n {
                     return Err(self.c.err(
                         value.span(),
-                        &format!("the array has size {} but {} elements were declared", got, n),
+                        &format!(
+                            "the array has size {} but {} elements were declared",
+                            got, n
+                        ),
                     ));
                 }
                 let elem = if *t == Type::IntArray(n) { 8 } else { 1 };
@@ -1326,7 +1735,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         offset: off,
                         mutable,
                         param_array: false,
+                        param_out: false,
                         reg: None,
+                        const_label: None,
                     },
                     span,
                 )?;
@@ -1344,7 +1755,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         offset: off,
                         mutable,
                         param_array: false,
+                        param_out: false,
                         reg: None,
+                        const_label: None,
                     },
                     span,
                 )?;
@@ -1384,7 +1797,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     }
                 }
                 None => {
-                    self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rbp, -(off as i32)), 0);
+                    self.c
+                        .asm
+                        .movsd_mem_xmm(Mem::base(Reg::Rbp, -(off as i32)), 0);
                 }
             }
             self.declare(
@@ -1394,7 +1809,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     offset: off,
                     mutable,
                     param_array: false,
+                    param_out: false,
                     reg: pinned,
+                    const_label: None,
                 },
                 span,
             )?;
@@ -1435,7 +1852,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 offset: off,
                 mutable,
                 param_array: false,
+                param_out: false,
                 reg: pinned,
+                const_label: None,
             },
             span,
         )?;
@@ -1499,9 +1918,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.c.asm.label(&done);
                 Ok(())
             }
-            _ => Err(self
-                .c
-                .err(value.span(), "expected an array literal")),
+            _ => Err(self.c.err(value.span(), "expected an array literal")),
         }
     }
 
@@ -1555,12 +1972,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
 
     fn imm_op_supported(op: BinOp, k: i64) -> bool {
         match op {
-            BinOp::Add
-            | BinOp::Sub
-            | BinOp::Mul
-            | BinOp::BitAnd
-            | BinOp::BitOr
-            | BinOp::BitXor => true,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                true
+            }
             BinOp::Div | BinOp::Rem => k != 0 && k != -1,
             BinOp::Shl | BinOp::Shr => (0..64).contains(&k),
             _ => false,
@@ -1580,9 +1994,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         match e {
             Expr::Int(..) => true,
-            Expr::Var(name, _) => self
-                .lookup(name)
-                .is_some_and(|v| v.ty == Type::Int),
+            Expr::Var(name, _) => self.lookup(name).is_some_and(|v| v.ty == Type::Int),
             Expr::Unary {
                 op: UnOp::Neg,
                 expr,
@@ -1605,13 +2017,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     return false;
                 }
                 if let Some(k) = self.const_int_checked(rhs) {
-                    return Self::imm_op_supported(*op, k)
-                        && self.int_expr_into_supported(lhs);
+                    return Self::imm_op_supported(*op, k) && self.int_expr_into_supported(lhs);
                 }
                 if Self::is_commutative_bin(*op) {
                     if let Some(k) = self.const_int_checked(lhs) {
-                        return Self::imm_op_supported(*op, k)
-                            && self.int_expr_into_supported(rhs);
+                        return Self::imm_op_supported(*op, k) && self.int_expr_into_supported(rhs);
                     }
                 }
                 false
@@ -1637,10 +2047,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(dst, k);
                     return Ok(());
                 }
-                let var = self.lookup(name).ok_or_else(|| {
-                    self.c
-                        .err(*span, &format!("undeclared variable: {}", name))
-                })?;
+                let var = match self.lookup(name) {
+                    Some(v) => v,
+                    None => {
+                        self.load_const_into(name, *span, dst)?;
+                        return Ok(());
+                    }
+                };
                 self.load_var(&var, dst);
                 Ok(())
             }
@@ -1686,6 +2099,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(Reg::R10, k);
                     self.c.asm.add_rr(dst, Reg::R10);
                 }
+                self.emit_overflow_check();
             }
             BinOp::Sub => {
                 if fits32 {
@@ -1694,6 +2108,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(Reg::R10, k);
                     self.c.asm.sub_rr(dst, Reg::R10);
                 }
+                self.emit_overflow_check();
             }
             BinOp::Mul => {
                 if fits32 {
@@ -1702,6 +2117,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(Reg::R10, k);
                     self.c.asm.imul_rr(dst, Reg::R10);
                 }
+                self.emit_overflow_check();
             }
             BinOp::BitAnd => {
                 if fits32 {
@@ -1812,14 +2228,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         span: Span,
     ) -> Result<(), String> {
         let var = self.lookup(name).ok_or_else(|| {
-            self.c
-                .err(span, &format!("undeclared variable: {}", name))
+            self.c.err(span, &format!("cannot assign to a constant: {}", name))
         })?;
         if var.ty.is_array() {
-            return Err(self.c.err(
-                span,
-                "a whole array cannot be reassigned; assign an index",
-            ));
+            return Err(self
+                .c
+                .err(span, "a whole array cannot be reassigned; assign an index"));
         }
         if !var.mutable {
             return Err(self.c.err(
@@ -1830,18 +2244,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ),
             ));
         }
-                if op == AssignOp::Set {
+        if op == AssignOp::Set {
             let t = self.compile_expr(value)?;
             let t = self.coerce_int_to_real(t, &var.ty);
             self.expect_type(&t, &var.ty, value.span(), "assignment")?;
             if var.ty == Type::Real {
-                match var.reg {
-                    Some(pr) => self.c.asm.movq_r_xmm(pr, 0),
-                    None => self
-                        .c
-                        .asm
-                        .movsd_mem_xmm(Mem::base(Reg::Rbp, -(var.offset as i32)), 0),
-                }
+                self.store_real_var(&var, 0);
                 return Ok(());
             }
             self.store_var(&var, Reg::Rax);
@@ -1879,13 +2287,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ));
             }
             // lhs into xmm1
-            match var.reg {
-                Some(pr) => self.c.asm.movq_xmm_r(1, pr),
-                None => {
-                    let mem = Mem::base(Reg::Rbp, -(var.offset as i32));
-                    self.c.asm.movsd_xmm_mem(1, mem);
-                }
-            }
+            self.load_real_var(&var, 1);
             match op {
                 AssignOp::Add => self.c.asm.addsd(1, 0),
                 AssignOp::Sub => self.c.asm.subsd(1, 0),
@@ -1895,13 +2297,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             // result back in xmm0
             self.c.asm.movsd_xmm_xmm(0, 1);
-            match var.reg {
-                Some(pr) => self.c.asm.movq_r_xmm(pr, 0),
-                None => {
-                    let mem = Mem::base(Reg::Rbp, -(var.offset as i32));
-                    self.c.asm.movsd_mem_xmm(mem, 0);
-                }
-            }
+            self.store_real_var(&var, 0);
             return Ok(());
         }
         if var.ty != Type::Int {
@@ -1922,7 +2318,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.nonneg_vars.remove(name);
         let t = self.compile_expr(value)?;
         if t != Type::Int {
-            return Err(self.c.err(value.span(), "the right-hand side must be 'integer'"));
+            return Err(self
+                .c
+                .err(value.span(), "the right-hand side must be 'integer'"));
         }
         self.c.asm.mov_rr(Reg::R8, Reg::Rax);
         self.load_var(&var, Reg::Rcx);
@@ -1940,8 +2338,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         span: Span,
     ) -> Result<(), String> {
         let var = self.lookup(name).ok_or_else(|| {
-            self.c
-                .err(span, &format!("undeclared variable: {}", name))
+            self.c.err(
+                span,
+                &format!("cannot assign to a constant: {} is read-only", name),
+            )
         })?;
         let (len, elem) = match var.ty {
             Type::Array(n) => (n, 1),
@@ -1974,19 +2374,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
             self.array_base(&var, Reg::Rdx);
-            let const_in_range = self.const_int_checked(index).is_some_and(|v| v >= 0 && (v as usize) < len);
-            let triton_skip = self.c.triton && !const_in_range && (|| {
-                if let &Expr::Binary { op: BinOp::Rem, ref lhs, ref rhs, .. } = &*index {
-                    if let &Expr::Int(k, _) = &**rhs {
-                        if k as usize == len {
-                            if let &Expr::Var(ref name, _) = &**lhs {
-                                return self.nonneg_vars.contains(name);
-                            }
-                        }
-                    }
-                }
-                false
-            })();
+            let const_in_range = self
+                .const_int_checked(index)
+                .is_some_and(|v| v >= 0 && (v as usize) < len);
+            // Bounds checks are never elided by --triton. Proving an
+            // expression non-negative is not sufficient because integer
+            // overflow can invalidate that proof.
+            let triton_skip = false;
             if !const_in_range && !triton_skip {
                 self.bounds_check(len);
             }
@@ -2008,19 +2402,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
         self.array_base(&var, Reg::Rdx);
-        let const_in_range2 = self.const_int_checked(index).is_some_and(|v| v >= 0 && (v as usize) < len);
-        let triton_skip2 = self.c.triton && !const_in_range2 && (|| {
-            if let &Expr::Binary { op: BinOp::Rem, ref lhs, ref rhs, .. } = &*index {
-                if let &Expr::Int(k, _) = &**rhs {
-                    if k as usize == len {
-                        if let &Expr::Var(ref name, _) = &**lhs {
-                            return self.nonneg_vars.contains(name);
-                        }
-                    }
-                }
-            }
-            false
-        })();
+        let const_in_range2 = self
+            .const_int_checked(index)
+            .is_some_and(|v| v >= 0 && (v as usize) < len);
+        // --triton must not elide bounds checks: overflow can invalidate
+        // otherwise plausible non-negativity proofs.
+        let triton_skip2 = false;
         if !const_in_range2 && !triton_skip2 {
             self.bounds_check(len);
         }
@@ -2126,6 +2513,65 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             ),
         ))
     }
+    /// Read a top-level constant as an expression. Scalars are folded to an
+    /// immediate; text becomes a pointer to an interned literal; an integer
+    /// array becomes the address of its read-only data.
+    /// Load a top-level constant into `dst`, for the register-oriented paths
+    /// that cannot simply fall through to `compile_const_value`.
+    fn load_const_into(&mut self, name: &str, span: Span, dst: Reg) -> Result<(), String> {
+        match self.c.consts.get(name).map(|k| k.value.clone()) {
+            Some(ConstValue::Integer(v)) => {
+                self.c.asm.mov_ri(dst, v);
+                Ok(())
+            }
+            Some(ConstValue::Boolean(b)) => {
+                self.c.asm.mov_ri(dst, if b { 1 } else { 0 });
+                Ok(())
+            }
+            Some(ConstValue::Text(t)) => {
+                let label = self.c.intern(&t)?;
+                self.c.asm.lea(dst, Mem::rip(&label));
+                Ok(())
+            }
+            Some(ConstValue::IntArray(_)) => {
+                let var = self
+                    .const_array_var(name)
+                    .ok_or_else(|| self.c.err(span, "internal error: bad array constant"))?;
+                self.array_base(&var, dst);
+                Ok(())
+            }
+            None => Err(self.c.err(span, &format!("undeclared variable: {}", name))),
+        }
+    }
+
+    fn compile_const_value(&mut self, name: &str, span: Span) -> Result<Type, String> {
+        let Some(item) = self.c.consts.get(name).cloned() else {
+            return Err(self.c.err(span, &format!("undeclared variable: {}", name)));
+        };
+        match item.value {
+            ConstValue::Integer(v) => {
+                self.c.asm.mov_ri(Reg::Rax, v);
+                Ok(Type::Int)
+            }
+            ConstValue::Boolean(b) => {
+                self.c.asm.mov_ri(Reg::Rax, if b { 1 } else { 0 });
+                Ok(Type::Bool)
+            }
+            ConstValue::Text(t) => {
+                let label = self.c.intern(&t)?;
+                self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                Ok(Type::Str)
+            }
+            ConstValue::IntArray(_) => {
+                let var = self
+                    .const_array_var(name)
+                    .ok_or_else(|| self.c.err(span, "internal error: bad array constant"))?;
+                self.array_base(&var, Reg::Rax);
+                Ok(var.ty)
+            }
+        }
+    }
+
     fn compile_expr(&mut self, expr: &Expr) -> Result<Type, String> {
         match expr {
             Expr::Assign {
@@ -2169,10 +2615,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(Type::Str)
             }
             Expr::Var(name, span) => {
-                let var = self.lookup(name).ok_or_else(|| {
-                    self.c
-                        .err(*span, &format!("undeclared variable: {}", name))
-                })?;
+                let Some(var) = self.lookup(name) else {
+                    return self.compile_const_value(name, *span);
+                };
                 if var.ty.is_array() {
                     let ty = var.ty.clone();
                     self.array_base(&var, Reg::Rax);
@@ -2181,13 +2626,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(Reg::Rax, k);
                     Ok(var.ty.clone())
                 } else if var.ty == Type::Real {
-                    match var.reg {
-                        Some(pr) => self.c.asm.movq_xmm_r(0, pr),
-                        None => {
-                            let mem = Mem::base(Reg::Rbp, -(var.offset as i32));
-                            self.c.asm.movsd_xmm_mem(0, mem);
-                        }
-                    }
+                    self.load_real_var(&var, 0);
                     Ok(var.ty.clone())
                 } else {
                     self.load_var(&var, Reg::Rax);
@@ -2233,10 +2672,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Expr::Binary { op, lhs, rhs, span } => self.compile_binary(*op, lhs, rhs, *span),
             Expr::Call { name, args, span } => self.compile_call(name, args, *span),
             Expr::Index { name, index, span } => {
-                let var = self.lookup(name).ok_or_else(|| {
-                    self.c
-                        .err(*span, &format!("undeclared variable: {}", name))
-                })?;
+                let var = match self.lookup(name) {
+                    Some(v) => v,
+                    None => match self.const_array_var(name) {
+                        Some(v) => v,
+                        None => {
+                            return Err(
+                                self.c.err(*span, &format!("undeclared variable: {}", name))
+                            )
+                        }
+                    },
+                };
                 let (len, elem) = match var.ty {
                     Type::Array(n) => (n, 1),
                     Type::IntArray(n) => (n, 8),
@@ -2280,18 +2726,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 // --triton: when the index is `loop_counter % k` with k == len
                 // and the counter is provably non-negative, the remainder is in
                 // [0, len) by construction, so the bounds check is redundant.
-                let triton_skip = self.c.triton && !in_range && (|| {
-                    if let &Expr::Binary { op: BinOp::Rem, ref lhs, ref rhs, .. } = &**index {
-                        if let &Expr::Int(k, _) = &**rhs {
-                            if k as usize == len {
-                                if let &Expr::Var(ref name, _) = &**lhs {
-                                    return self.nonneg_vars.contains(name);
-                                }
-                            }
-                        }
-                    }
-                    false
-                })();
+                // Keep bounds checks even under --triton; overflow makes
+                // remainder/non-negativity proofs unsafe.
+                let triton_skip = false;
                 if !in_range && !triton_skip {
                     self.bounds_check(len);
                 }
@@ -2336,14 +2773,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     return Ok(Type::Real);
                 }
                 if t != Type::Int {
-                    return Err(self.c.err(span, "the '-' operator only accepts 'integer' or 'real'"));
+                    return Err(self
+                        .c
+                        .err(span, "the '-' operator only accepts 'integer' or 'real'"));
                 }
                 self.c.asm.neg_r(Reg::Rax);
                 Ok(Type::Int)
             }
             UnOp::Not => {
                 if t != Type::Bool {
-                    return Err(self.c.err(span, "the 'not' operator only accepts 'boolean'"));
+                    return Err(self
+                        .c
+                        .err(span, "the 'not' operator only accepts 'boolean'"));
                 }
                 self.c.asm.xor_ri(Reg::Rax, 1);
                 Ok(Type::Bool)
@@ -2443,19 +2884,24 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                             None
                         }
                     }
-                    BinOp::Rem | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
-                        (a == Type::Int && b == Type::Int).then_some(Type::Int)
-                    }
+                    BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr => (a == Type::Int && b == Type::Int).then_some(Type::Int),
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        if (a == Type::Real && b == Type::Real) || (a == Type::Int && b == Type::Int) {
+                        if (a == Type::Real && b == Type::Real)
+                            || (a == Type::Int && b == Type::Int)
+                        {
                             Some(Type::Bool)
                         } else {
                             None
                         }
                     }
-                    BinOp::Eq | BinOp::NotEq => {
-                        (a == b && matches!(a, Type::Int | Type::Bool | Type::Real)).then_some(Type::Bool)
-                    }
+                    BinOp::Eq | BinOp::NotEq => (a == b
+                        && matches!(a, Type::Int | Type::Bool | Type::Real))
+                    .then_some(Type::Bool),
                     BinOp::And | BinOp::Or => {
                         (a == Type::Bool && b == Type::Bool).then_some(Type::Bool)
                     }
@@ -2618,10 +3064,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.c.asm.movsd_xmm_mem(0, Mem::base(Reg::Rsp, 0)); // xmm0 = lhs
         self.c.asm.add_rsp(8);
         match op {
-            BinOp::Add => { self.c.asm.addsd(0, 1); Ok(Type::Real) }
-            BinOp::Sub => { self.c.asm.subsd(0, 1); Ok(Type::Real) }
-            BinOp::Mul => { self.c.asm.mulsd(0, 1); Ok(Type::Real) }
-            BinOp::Div => { self.c.asm.divsd(0, 1); Ok(Type::Real) }
+            BinOp::Add => {
+                self.c.asm.addsd(0, 1);
+                Ok(Type::Real)
+            }
+            BinOp::Sub => {
+                self.c.asm.subsd(0, 1);
+                Ok(Type::Real)
+            }
+            BinOp::Mul => {
+                self.c.asm.mulsd(0, 1);
+                Ok(Type::Real)
+            }
+            BinOp::Div => {
+                self.c.asm.divsd(0, 1);
+                Ok(Type::Real)
+            }
             BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 self.c.asm.ucomisd(0, 1);
                 // ucomisd sets CF/ZF/PF like an unsigned compare: below ->
@@ -2666,7 +3124,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         // accumulator: evaluate lhs into XMM0, save it, evaluate rhs into
         // XMM0, restore lhs into XMM1 and operate.
         if (self.static_ty(lhs) == Some(Type::Real) || self.static_ty(rhs) == Some(Type::Real))
-            && !matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::Rem)
+            && !matches!(
+                op,
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::Rem
+            )
         {
             return self.compile_real_binary(op, lhs, rhs, span);
         }
@@ -2715,9 +3176,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             // checked via static_ty first so no invalid tree gets through.
             if matches!(
                 op,
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-                    | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
-                    | BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+                    | BinOp::Eq
+                    | BinOp::NotEq
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
             ) && self.expr_pure_regs(lhs)
                 && self.expr_pure_regs(rhs)
                 && self.static_ty(lhs) == Some(Type::Int)
@@ -2756,11 +3230,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 // General pure tree: lhs -> Rcx, rhs -> R8.
                 let _ = self.compile_expr(lhs)?;
-                self.c.asm.mov_rr(Reg::R10, Reg::Rax);
+                // Save the left value on the stack: compiling the right
+                // operand can itself use R10/R11 (register fast path,
+                // eval_tree_reg), so a scratch register here would be
+                // clobbered by nested expressions.
+                self.push_rax(span)?;
                 let _ = self.compile_expr(rhs)?;
                 self.c.asm.mov_rr(Reg::R8, Reg::Rax);
-                self.c.asm.mov_rr(Reg::Rcx, Reg::R10);
-                if matches!(op, BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                self.pop_reg(Reg::Rcx, span)?;
+                if matches!(
+                    op,
+                    BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) {
                     self.c.asm.cmp_rr(Reg::Rcx, Reg::R8);
                     let cond = match op {
                         BinOp::Lt => Cond::L,
@@ -2782,20 +3263,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         // Para operadores conmutativos o comparaciones, evalua primero el lado
         // mas caro y deja el literal a la derecha (menos instrucciones).
         let text_add = op == BinOp::Add
-            && (self.static_ty(lhs) == Some(Type::Str)
-                || self.static_ty(rhs) == Some(Type::Str));
+            && (self.static_ty(lhs) == Some(Type::Str) || self.static_ty(rhs) == Some(Type::Str));
         let (op, lhs, rhs) = match swap_operands(op) {
-            Some(inv)
-                if !text_add && self.expr_cost(rhs) < self.expr_cost(lhs) =>
-            {
-                (inv, rhs, lhs)
-            }
+            Some(inv) if !text_add && self.expr_cost(rhs) < self.expr_cost(lhs) => (inv, rhs, lhs),
             _ => (op, lhs, rhs),
         };
         if op == BinOp::And || op == BinOp::Or {
             let lt = self.compile_expr(lhs)?;
             if lt != Type::Bool {
-                return Err(self.c.err(lhs.span(), "'and' and 'or' only accept 'boolean'"));
+                return Err(self
+                    .c
+                    .err(lhs.span(), "'and' and 'or' only accept 'boolean'"));
             }
             let end = self.c.next_label("logic_end");
             let short = self.c.next_label("logic_short");
@@ -2807,7 +3285,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             let rt = self.compile_expr(rhs)?;
             if rt != Type::Bool {
-                return Err(self.c.err(rhs.span(), "'and' and 'or' only accept 'boolean'"));
+                return Err(self
+                    .c
+                    .err(rhs.span(), "'and' and 'or' only accept 'boolean'"));
             }
             self.c.asm.test_rr(Reg::Rax, Reg::Rax);
             if op == BinOp::And {
@@ -2829,24 +3309,19 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
 
         let lt = self.compile_expr(lhs)?;
         if lt == Type::Void || lt.is_array() {
-            return Err(self
-                .c
-                .err(lhs.span(), "invalid type in a binary operation"));
+            return Err(self.c.err(lhs.span(), "invalid type in a binary operation"));
         }
         self.push_rax(span)?;
         let rt = self.compile_expr(rhs)?;
         if rt == Type::Void || rt.is_array() {
-            return Err(self
-                .c
-                .err(rhs.span(), "invalid type in a binary operation"));
+            return Err(self.c.err(rhs.span(), "invalid type in a binary operation"));
         }
         match op {
             BinOp::Eq | BinOp::NotEq => {
                 if lt != rt {
-                    return Err(self.c.err(
-                        span,
-                        "both sides of the comparison must have the same type",
-                    ));
+                    return Err(self
+                        .c
+                        .err(span, "both sides of the comparison must have the same type"));
                 }
                 if lt == Type::Str {
                     self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
@@ -2859,9 +3334,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     return Ok(Type::Bool);
                 }
                 if !matches!(lt, Type::Int | Type::Bool) {
-                    return Err(self
-                        .c
-                        .err(span, "use 'str_eq' to compare text"));
+                    return Err(self.c.err(span, "use 'str_eq' to compare text"));
                 }
                 if let Some(k) = self.imm_operand(rhs) {
                     self.pop_reg(Reg::Rcx, span)?;
@@ -2911,10 +3384,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             _ => {
                 if lt != Type::Int || rt != Type::Int {
-                    return Err(self.c.err(
-                        span,
-                        "arithmetic and bit operations only accept 'integer'",
-                    ));
+                    return Err(self
+                        .c
+                        .err(span, "arithmetic and bit operations only accept 'integer'"));
                 }
                 let aop =
                     bin_to_assign(op).ok_or_else(|| self.c.err(span, "unsupported operator"))?;
@@ -2980,9 +3452,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Expr(&'e Expr),
         }
         fn classify<'e>(fc: &FnCompiler, e: &'e Expr) -> Opnd<'e> {
-            let imm = fc
-                .imm_operand(e)
-                .or_else(|| fc.const_int_checked(e));
+            let imm = fc.imm_operand(e).or_else(|| fc.const_int_checked(e));
             if let Some(k) = imm {
                 return Opnd::Imm(k);
             }
@@ -3017,10 +3487,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let is_eq = matches!(op, BinOp::Eq | BinOp::NotEq);
         let arg_ty = |e: &Expr| -> Option<Type> {
             match e {
-                Expr::Var(n, _) => self
-                    .lookup(n)
-                    .map(|v| v.ty)
-                    .filter(|t| !t.is_array()),
+                Expr::Var(n, _) => self.lookup(n).map(|v| v.ty).filter(|t| !t.is_array()),
                 _ => self.static_ty(e),
             }
         };
@@ -3055,12 +3522,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if !is_cmp && !is_eq {
             let plain = matches!(
                 op,
-                BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
             ) && !matches!(lhs, Expr::Unary { op: UnOp::Neg, .. })
                 && !matches!(rhs, Expr::Unary { op: UnOp::Neg, .. });
             if !plain {
@@ -3074,23 +3536,23 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             let lt = arg_ty(lhs);
             let rt = arg_ty(rhs);
             if is_cmp && (lt == Some(Type::Bool) || rt == Some(Type::Bool)) {
-                return Err(self.c.err(span, "ordering comparisons only accept 'integer'"));
+                return Err(self
+                    .c
+                    .err(span, "ordering comparisons only accept 'integer'"));
             }
             if is_eq {
                 if let (Opnd::Var(_), Opnd::Var(_)) = (&lhs_o, &rhs_o) {
                     if lt != rt {
-                        return Err(self.c.err(
-                            span,
-                            "both sides of the comparison must have the same type",
-                        ));
+                        return Err(self
+                            .c
+                            .err(span, "both sides of the comparison must have the same type"));
                     }
                 }
             }
         } else if arg_ty(lhs) == Some(Type::Bool) || arg_ty(rhs) == Some(Type::Bool) {
-            return Err(
-                self.c
-                    .err(span, "arithmetic and bit operations only accept 'integer'")
-            );
+            return Err(self
+                .c
+                .err(span, "arithmetic and bit operations only accept 'integer'"));
         }
         let cond = match op {
             BinOp::Lt => Cond::L,
@@ -3257,10 +3719,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(r, k);
                     return Ok(r);
                 }
-                let var = self.lookup(name).ok_or_else(|| {
-                    self.c
-                        .err(*span, &format!("undeclared variable: {}", name))
-                })?;
+                if self.lookup(name).is_none() {
+                    let r = self.expr_reg(slot);
+                    self.load_const_into(name, *span, r)?;
+                    return Ok(r);
+                }
+                let var = self.lookup(name).unwrap();
                 let r = self.expr_reg(slot);
                 self.load_var(&var, r);
                 Ok(r)
@@ -3307,9 +3771,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// and bitwise). `dst` and `src` must differ.
     fn apply_int_reg_into(&mut self, dst: Reg, op: BinOp, src: Reg) {
         match op {
-            BinOp::Add => self.c.asm.add_rr(dst, src),
-            BinOp::Sub => self.c.asm.sub_rr(dst, src),
-            BinOp::Mul => self.c.asm.imul_rr(dst, src),
+            BinOp::Add => {
+                self.c.asm.add_rr(dst, src);
+                self.emit_overflow_check();
+            }
+            BinOp::Sub => {
+                self.c.asm.sub_rr(dst, src);
+                self.emit_overflow_check();
+            }
+            BinOp::Mul => {
+                self.c.asm.imul_rr(dst, src);
+                self.emit_overflow_check();
+            }
             BinOp::BitAnd => self.c.asm.and_rr(dst, src),
             BinOp::BitOr => self.c.asm.or_rr(dst, src),
             BinOp::BitXor => self.c.asm.xor_rr(dst, src),
@@ -3363,6 +3836,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(Reg::R8, k);
                     self.c.asm.add_rr(Reg::Rcx, Reg::R8);
                 }
+                self.emit_overflow_check();
                 self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
             }
             AssignOp::Sub => {
@@ -3372,6 +3846,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(Reg::R8, k);
                     self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
                 }
+                self.emit_overflow_check();
                 self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
             }
             AssignOp::Mul => {
@@ -3381,6 +3856,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(Reg::R8, k);
                     self.c.asm.imul_rr(Reg::Rcx, Reg::R8);
                 }
+                self.emit_overflow_check();
                 self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
             }
             AssignOp::BitAnd => {
@@ -3487,14 +3963,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         match op {
             AssignOp::Add => {
                 self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+                self.emit_overflow_check();
                 self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
             }
             AssignOp::Sub => {
                 self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+                self.emit_overflow_check();
                 self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
             }
             AssignOp::Mul => {
                 self.c.asm.imul_rr(Reg::Rcx, Reg::R8);
+                self.emit_overflow_check();
                 self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
             }
             AssignOp::BitAnd => {
@@ -3549,12 +4028,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         Ok(())
     }
 
-    fn compile_print(
-        &mut self,
-        name: &str,
-        args: &[Expr],
-        span: Span,
-    ) -> Result<Type, String> {
+    fn compile_print(&mut self, name: &str, args: &[Expr], span: Span) -> Result<Type, String> {
         let (newline, err) = match name {
             "print" => (false, false),
             "println" => (true, false),
@@ -3575,9 +4049,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         for (i, arg) in args.iter().enumerate() {
             let t = self.compile_expr(arg)?;
             if t == Type::Void {
-                return Err(self
-                    .c
-                    .err(arg.span(), "an argument cannot be 'nothing'"));
+                return Err(self.c.err(arg.span(), "an argument cannot be 'nothing'"));
             }
             let is_last = i + 1 == args.len();
             let this_newline = newline && is_last;
@@ -3671,10 +4143,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if !b.available(self.c.target) {
                 return Err(self.c.err(
                     span,
-                    &format!(
-                        "function {} is not available for the selected target",
-                        name
-                    ),
+                    &format!("function {} is not available for the selected target", name),
                 ));
             }
             let spec = b.spec();
@@ -3742,7 +4211,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             self.c.used.insert(b);
             if matches!(
                 b,
-                Builtin::Concat | Builtin::ToString | Builtin::Substr | Builtin::ToHex | Builtin::ToBin
+                Builtin::Concat
+                    | Builtin::ToString
+                    | Builtin::Substr
+                    | Builtin::ToHex
+                    | Builtin::ToBin
+                    | Builtin::ListDir
+                    | Builtin::GetEnv
             ) {
                 self.c.traps.insert(TrapKind::Arena);
             }
@@ -3750,34 +4225,29 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Ok(spec.ret.clone());
         }
 
-        let sig = self
-            .c
-            .funcs
-            .get(name)
-            .cloned()
-            .ok_or_else(|| {
-                let hint = match name {
-                    "write" => Some("use 'print'"),
-                    "write_line" => Some("use 'println'"),
-                    "write_error" => Some("use 'eprint' or 'eprintln'"),
-                    "write_integer" => Some("use 'print' or 'println'"),
-                    "write_integer_line" => Some("use 'println'"),
-                    "length" => Some("use 'len'"),
-                    "texts_equal" => Some("use 'str_eq'"),
-                    "bytes_to_text" => Some("use 'to_text'"),
-                    "argument_count" => Some("use 'argc'"),
-                    "argument" => Some("use 'arg'"),
-                    "absolute" => Some("use 'abs'"),
-                    "minimum" => Some("use 'min'"),
-                    "maximum" => Some("use 'max'"),
-                    _ => None,
-                };
-                let msg = match hint {
-                    Some(h) => format!("unknown function: {name} ({h})"),
-                    None => format!("unknown function: {name}"),
-                };
-                self.c.err(span, &msg)
-            })?;
+        let sig = self.c.funcs.get(name).cloned().ok_or_else(|| {
+            let hint = match name {
+                "write" => Some("use 'print'"),
+                "write_line" => Some("use 'println'"),
+                "write_error" => Some("use 'eprint' or 'eprintln'"),
+                "write_integer" => Some("use 'print' or 'println'"),
+                "write_integer_line" => Some("use 'println'"),
+                "length" => Some("use 'len'"),
+                "texts_equal" => Some("use 'str_eq'"),
+                "bytes_to_text" => Some("use 'to_text'"),
+                "argument_count" => Some("use 'argc'"),
+                "argument" => Some("use 'arg'"),
+                "absolute" => Some("use 'abs'"),
+                "minimum" => Some("use 'min'"),
+                "maximum" => Some("use 'max'"),
+                _ => None,
+            };
+            let msg = match hint {
+                Some(h) => format!("unknown function: {name} ({h})"),
+                None => format!("unknown function: {name}"),
+            };
+            self.c.err(span, &msg)
+        })?;
         if args.len() != sig.params.len() {
             return Err(self.c.err(
                 span,
@@ -3790,6 +4260,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             ));
         }
         for (i, a) in args.iter().enumerate() {
+            let wants_out = sig.mut_params[i] && !sig.params[i].is_array();
+            if wants_out {
+                self.compile_out_arg(a, &sig.params[i], i)?;
+                self.push_rax(a.span())?;
+                continue;
+            }
             let t = self.compile_expr(a)?;
             let t = self.coerce_int_to_real(t, &sig.params[i]);
             if t != sig.params[i] {
@@ -3816,17 +4292,152 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             self.pop_reg(regs[i], span)?;
         }
         self.call_label(&sig.label);
+        // A `mut` scalar parameter is written through the address we passed,
+        // but a pinned variable keeps its value only in its register, so the
+        // register would still hold the pre-call value. Reload it from its
+        // slot, which is where the callee wrote.
+        for i in 0..args.len() {
+            if !(sig.mut_params[i] && !sig.params[i].is_array()) {
+                continue;
+            }
+            if let Expr::Var(name, _) = &args[i] {
+                if let Some(var) = self.lookup(name) {
+                    if let (Some(r), false) = (var.reg, var.param_out) {
+                        let off = -(var.offset as i32);
+                        self.c.asm.mov_rm(r, Mem::base(Reg::Rbp, off));
+                    }
+                }
+            }
+        }
         Ok(sig.ret.clone())
+    }
+
+    /// Make a variable's stack slot the authoritative copy of its value.
+    ///
+    /// A local declared from a literal is folded: the value is never stored
+    /// and readers substitute the constant. A pinned variable keeps its value
+    /// only in a register. Either way the slot may be stale or untouched, and
+    /// a `mut` argument hands that slot's address to the callee, so the live
+    /// value is written back and the folding entries are dropped.
+    fn materialize_for_out(&mut self, name: &str, var: &VarInfo) {
+        self.literal_lets.remove(name);
+        self.alias_lets.remove(name);
+        self.nonneg_vars.remove(name);
+        if let Some(r) = var.reg {
+            // Pinned: the register holds the live copy, so spill it.
+            self.store_slot(var.offset, r);
+        }
+    }
+
+    /// Load the *address* of the storage behind argument `i` for a scalar
+    /// `mut` parameter, leaving it in RAX.
+    ///
+    /// The argument must be addressable: a variable, `a[i]`, or another `mut`
+    /// parameter (whose slot already holds an address to the original). A
+    /// literal or an arbitrary expression would leave nothing to write back
+    /// into, so those are rejected with a message that says why.
+    fn compile_out_arg(&mut self, a: &Expr, want: &Type, i: usize) -> Result<(), String> {
+        let check = |t: Type, span: Span| -> Result<(), String> {
+            if t != *want {
+                return Err(self.c.err(
+                    span,
+                    &format!(
+                        "argument {}: expected {} but got {}",
+                        i + 1,
+                        want.name(),
+                        t.name()
+                    ),
+                ));
+            }
+            Ok(())
+        };
+        match a {
+            Expr::Var(name, span) => {
+                let var = self.lookup(name).ok_or_else(|| {
+                    if self.const_ty(name).is_some() {
+                        self.c.err(
+                            *span,
+                            &format!("cannot write back to the constant '{name}'"),
+                        )
+                    } else {
+                        self.c.err(*span, &format!("undeclared variable: {name}"))
+                    }
+                })?;
+                let ty = var.ty.clone();
+                check(ty.clone(), *span)?;
+                if ty.is_array() {
+                    return Err(self.c.err(
+                        *span,
+                        "an array is already passed by reference; write its name without 'mut'",
+                    ));
+                }
+                if !var.mutable {
+                    return Err(self.c.err(
+                        *span,
+                        &format!(
+                            "cannot write back to '{name}': it is not a mutable variable"
+                        ),
+                    ));
+                }
+                if var.param_out {
+                    // The slot holds a pointer to the caller further up the
+                    // chain: forward the same pointer instead of its address.
+                    self.load_slot(var.offset, Reg::Rax);
+                } else {
+                    // Taking the address means the caller will write to the
+                    // slot, so any constant folding or register-only copy has
+                    // to be undone first: the slot must hold the live value.
+                    self.materialize_for_out(name, &var);
+                    self.c
+                        .asm
+                        .lea(Reg::Rax, Mem::base(Reg::Rbp, -(var.offset as i32)));
+                }
+                Ok(())
+            }
+            Expr::Index {
+                name,
+                index,
+                span,
+                ..
+            } => {
+                let var = self
+                    .lookup(name)
+                    .ok_or_else(|| self.c.err(*span, &format!("undeclared variable: {name}")))?;
+                if !var.ty.is_array() {
+                    return Err(self.c.err(*span, &format!("{name} is not an array")));
+                }
+                let elem = match var.ty {
+                    Type::IntArray(_) => Type::Int,
+                    _ => return Err(self.c.err(*span, "only 'integer[N]' elements can be passed to a 'mut' parameter")),
+                };
+                check(elem, *span)?;
+                if !var.mutable {
+                    return Err(self.c.err(
+                        *span,
+                        &format!("{name} is not mutable; declare the array with a variable type"),
+                    ));
+                }
+                self.compile_expr(index)?;
+                self.bounds_check(match var.ty {
+                    Type::IntArray(n) | Type::Array(n) => n,
+                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str => unreachable!(),
+                });
+                self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                self.array_base(&var, Reg::Rax);
+                self.c.asm.lea(Reg::Rax, Mem::index(Reg::Rax, Reg::Rcx, 8, 0));
+                Ok(())
+            }
+            other => Err(self.c.err(
+                other.span(),
+                "a 'mut' parameter needs somewhere to write back to: pass a variable or an array element",
+            )),
+        }
     }
 
     fn require_mut_array(&self, arg: &Expr, what: &str) -> Result<(), String> {
         let name = match arg {
             Expr::Var(n, _) => n,
-            _ => {
-                return Err(self
-                    .c
-                    .err(arg.span(), "an array variable is required"))
-            }
+            _ => return Err(self.c.err(arg.span(), "an array variable is required")),
         };
         let var = self
             .lookup(name)
@@ -3835,10 +4446,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Err(self.c.err(arg.span(), "an array is required"));
         }
         if !var.mutable {
-            return Err(self.c.err(
-                arg.span(),
-                &format!("{} requires a mutable array", what),
-            ));
+            return Err(self
+                .c
+                .err(arg.span(), &format!("{} requires a mutable array", what)));
         }
         Ok(())
     }
@@ -3913,6 +4523,15 @@ fn stmt_guarantees_return(stmt: &Stmt) -> bool {
             else_block: Some(eb),
             ..
         } => block_guarantees_return(then_block) && block_guarantees_return(eb),
+        Stmt::Match {
+            arms,
+            else_block: Some(eb),
+            ..
+        } => {
+            !arms.is_empty()
+                && arms.iter().all(|a| block_guarantees_return(&a.body))
+                && block_guarantees_return(eb)
+        }
         _ => false,
     }
 }
@@ -3930,17 +4549,21 @@ mod codegen_unit_tests {
             asm: Asm::new(),
             data: crate::pe::DataSection::new(),
             funcs: HashMap::new(),
+            consts: HashMap::new(),
+            const_arrays: HashMap::new(),
             strings: HashMap::new(),
             string_count: 0,
             label_count: 0,
             used: BTreeSet::new(),
-            traps: BTreeSet::new(), has_expr_temps: false,
+            traps: BTreeSet::new(),
+            has_expr_temps: false,
             triton: false,
             warnings: Vec::new(),
         };
         let f = &program.functions[0];
         let sig = FnSig {
             params: vec![],
+            mut_params: vec![],
             ret: Type::Void,
             label: "__fn_0".to_string(),
             span: f.span,
@@ -3957,6 +4580,7 @@ mod codegen_unit_tests {
             is_main: false,
             literal_lets: HashMap::new(),
             alias_lets: HashMap::new(),
+            cache_saves: Vec::new(),
             reg_vars: Vec::new(),
             pin_temps: true,
         };

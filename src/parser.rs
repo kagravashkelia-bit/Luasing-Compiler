@@ -8,15 +8,63 @@ const MAX_ARRAY: usize = 1024 * 1024;
 const MAX_INT_ARRAY: usize = (1024 * 1024) / 8;
 const MAX_PARAMS: usize = 4;
 const RESERVED_BUILTINS: &[&str] = &[
-    "print", "println", "eprint", "eprintln", "len", "str_eq", "to_text", "argc", "arg",
-    "exit", "read_line", "read_password", "read_file", "write_file", "file_exists",
-    "create_vault", "enter_vault", "sleep", "abs", "min", "max", "write", "write_line",
-    "write_error", "length", "texts_equal", "bytes_to_text", "argument_count", "argument",
-    "absolute", "minimum", "maximum",
-    "trim", "trim_start", "trim_end", "chomp", "replace", "upper", "lower",
-    "split", "split_lines", "slice", "read_text", "write_text_file",
-    "append_text", "parse_int", "split_into", "len_bytes", "str_cmp",
-    "to_hex", "to_bin",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "len",
+    "str_eq",
+    "to_text",
+    "argc",
+    "arg",
+    "exit",
+    "read_line",
+    "read_password",
+    "read_file",
+    "write_file",
+    "file_exists",
+    "create_vault",
+    "enter_vault",
+    "sleep",
+    "abs",
+    "min",
+    "max",
+    "write",
+    "write_line",
+    "write_error",
+    "length",
+    "texts_equal",
+    "bytes_to_text",
+    "argument_count",
+    "argument",
+    "absolute",
+    "minimum",
+    "maximum",
+    "trim",
+    "trim_start",
+    "trim_end",
+    "chomp",
+    "replace",
+    "upper",
+    "lower",
+    "split",
+    "split_lines",
+    "slice",
+    "read_text",
+    "write_text_file",
+    "append_text",
+    "parse_int",
+    "split_into",
+    "len_bytes",
+    "str_cmp",
+    "to_hex",
+    "to_bin",
+    "list_dir",
+    "mkdir",
+    "remove",
+    "getenv",
+    "random_integer",
+    "time_ms",
 ];
 
 pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
@@ -30,11 +78,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
     let mut program = p.program()?;
     // Function names may not be repeated, but a prelude helper is only added
     // when the user did not define it, so checking the names is enough.
-    let user_names: std::collections::HashSet<String> = program
-        .functions
-        .iter()
-        .map(|f| f.name.clone())
-        .collect();
+    let user_names: std::collections::HashSet<String> =
+        program.functions.iter().map(|f| f.name.clone()).collect();
     if let Some(prelude) = prelude() {
         let mut ptoks = crate::lexer::lex(prelude)?;
         // Keep the spans of the prelude inside the caller's source so that a
@@ -234,10 +279,7 @@ impl<'a> Parser<'a> {
             Ok(self.advance())
         } else {
             let found = describe(&self.peek().kind);
-            Err(self.err(
-                self.peek().span,
-                &format!("expected {what}, found {found}"),
-            ))
+            Err(self.err(self.peek().span, &format!("expected {what}, found {found}")))
         }
     }
 
@@ -248,10 +290,7 @@ impl<'a> Parser<'a> {
     fn enter(&mut self, span: Span) -> Result<(), String> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return Err(self.err(
-                span,
-                "nesting too deep (compiler limit: 96)",
-            ));
+            return Err(self.err(span, "nesting too deep (compiler limit: 96)"));
         }
         Ok(())
     }
@@ -284,7 +323,9 @@ impl<'a> Parser<'a> {
 
     fn program(&mut self) -> Result<Program, String> {
         let mut functions = Vec::new();
+        let mut consts = Vec::new();
         let mut names = std::collections::HashSet::new();
+        let mut const_names = std::collections::HashSet::new();
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::Eof) {
@@ -296,16 +337,39 @@ impl<'a> Parser<'a> {
                     "the 'function' keyword was removed; use 'fn'",
                 ));
             }
+            if self.is(&TokenKind::Const) {
+                let k = self.const_item()?;
+                if !const_names.insert(k.name.clone()) {
+                    return Err(self.err(
+                        k.span,
+                        &format!("duplicate constant '{}'", k.name),
+                    ));
+                }
+                if names.contains(&k.name) {
+                    return Err(self.err(
+                        k.span,
+                        &format!("'{}' is already the name of a function", k.name),
+                    ));
+                }
+                consts.push(k);
+                continue;
+            }
             if !self.is(&TokenKind::Fn) {
                 let t = self.peek();
                 return Err(self.err(
                     t.span,
-                    "only functions are allowed at the top level: write 'fn name(...)'",
+                    "only functions and 'const' declarations are allowed at the top level: write 'fn name(...)' or 'const NAME: type = literal'",
                 ));
             }
             let f = self.function()?;
             if !names.insert(f.name.clone()) {
                 return Err(self.err(f.span, &format!("duplicate function '{}'", f.name)));
+            }
+            if const_names.contains(&f.name) {
+                return Err(self.err(
+                    f.span,
+                    &format!("'{}' is already the name of a constant", f.name),
+                ));
             }
             functions.push(f);
         }
@@ -315,17 +379,156 @@ impl<'a> Parser<'a> {
                 "the program has no functions (missing 'fn main')",
             ));
         }
-        Ok(Program { functions })
+        Ok(Program { functions, consts })
+    }
+
+    /// `const NAME: type = literal` at the top level.
+    ///
+    /// The value has to be a literal: a constant is folded into every use, so
+    /// it can never depend on another constant, on a function or on anything
+    /// that happens at run time.
+    fn const_item(&mut self) -> Result<ConstItem, String> {
+        let start = self.expect(TokenKind::Const, "'const'")?.span;
+        let (name, nspan) = self.take_ident("a constant name")?;
+        self.expect(TokenKind::Colon, "':' and a type after the constant name")?;
+        let ty = self.ty()?;
+        if ty == Type::Void {
+            return Err(self.err(start, "a constant cannot have type 'nothing'"));
+        }
+        self.expect(TokenKind::Assign, "'=' and a literal value")?;
+        let tok = self.peek().clone();
+        let value = match (&ty, &tok.kind) {
+            (Type::Int, TokenKind::Int(v)) => {
+                self.advance();
+                ConstValue::Integer(*v)
+            }
+            (Type::Int, TokenKind::Minus) => {
+                self.advance();
+                let num = self.peek().clone();
+                match num.kind {
+                    TokenKind::Int(v) => {
+                        self.advance();
+                        match v.checked_neg() {
+                            Some(n) => ConstValue::Integer(n),
+                            None => {
+                                return Err(self.err(
+                                    num.span,
+                                    "this integer literal does not fit in 64 bits",
+                                ))
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(self.err(
+                            num.span,
+                            "expected an integer literal after '-'",
+                        ))
+                    }
+                }
+            }
+            (Type::Bool, TokenKind::True) => {
+                self.advance();
+                ConstValue::Boolean(true)
+            }
+            (Type::Bool, TokenKind::False) => {
+                self.advance();
+                ConstValue::Boolean(false)
+            }
+            (Type::Str, TokenKind::Str(s)) => {
+                let s = s.clone();
+                self.advance();
+                ConstValue::Text(s)
+            }
+            (Type::IntArray(n), TokenKind::LBracket) => {
+                self.advance();
+                let mut items = Vec::new();
+                if !self.is(&TokenKind::RBracket) {
+                    loop {
+                        let it = self.peek().clone();
+                        let neg = self.eat(TokenKind::Minus);
+                        let v = match self.peek().kind {
+                            TokenKind::Int(v) => v,
+                            _ => {
+                                return Err(self.err(
+                                    self.peek().span,
+                                    "expected an integer literal in the constant array",
+                                ))
+                            }
+                        };
+                        let vspan = self.peek().span;
+                        self.advance();
+                        let v = if neg {
+                            match v.checked_neg() {
+                                Some(n) => n,
+                                None => {
+                                    return Err(self.err(
+                                        it.span,
+                                        "this integer literal does not fit in 64 bits",
+                                    ))
+                                }
+                            }
+                        } else {
+                            v
+                        };
+                        let _ = vspan;
+                        items.push(v);
+                        if !self.eat(TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(TokenKind::RBracket, "']' after the constant array")?;
+                if items.len() != *n {
+                    return Err(self.err(
+                        tok.span,
+                        &format!(
+                            "'{}' has {} element(s) but the type says {}",
+                            name,
+                            items.len(),
+                            n
+                        ),
+                    ));
+                }
+                ConstValue::IntArray(items)
+            }
+            (Type::Array(_), _) => {
+                return Err(self.err(
+                    tok.span,
+                    "a 'bytes[N]' constant is not supported; use an integer array or a text constant",
+                ))
+            }
+            (Type::Real, _) => {
+                return Err(self.err(
+                    tok.span,
+                    "a 'real' constant is not supported; use an integer, boolean, text or integer array constant",
+                ))
+            }
+            _ => {
+                return Err(self.err(
+                    tok.span,
+                    &format!(
+                        "the value of a '{}' constant must be a {} literal",
+                        ty.name(),
+                        ty.name()
+                    ),
+                ))
+            }
+        };
+        let end = self.tokens[self.pos.saturating_sub(1).min(self.tokens.len() - 1)].span;
+        self.line_end("after the constant")?;
+        Ok(ConstItem {
+            name,
+            ty,
+            value,
+            span: start.join(end).join(nspan),
+        })
     }
 
     fn function(&mut self) -> Result<Function, String> {
         let start = self.expect(TokenKind::Fn, "'fn'")?.span;
         let (name, nspan) = self.take_ident("a function name")?;
         if !self.prelude && RESERVED_BUILTINS.contains(&name.as_str()) {
-            return Err(self.err(
-                nspan,
-                &format!("'{}' is a reserved builtin name", name),
-            ));
+            return Err(self.err(nspan, &format!("'{}' is a reserved builtin name", name)));
         }
         self.expect(TokenKind::LParen, "'(' after the function name")?;
         let mut params = Vec::new();
@@ -338,10 +541,11 @@ impl<'a> Parser<'a> {
                 if ty == Type::Void {
                     return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
                 }
-                if mutable && !ty.is_array() {
+                if mutable && ty == Type::Str {
                     return Err(self.err(
                         pspan,
-                        "'mut' only makes sense on 'bytes[N]' or 'integer[N]' parameters",
+                        "'mut' text parameters are not supported; \
+                         use a 'bytes[N]' buffer to write text back",
                     ));
                 }
                 params.push(Param {
@@ -371,7 +575,9 @@ impl<'a> Parser<'a> {
         }
         self.line_end("after the function header")?;
         let body = self.block_until(&[TokenKind::End])?;
-        let end = self.expect(TokenKind::End, "'end' to close the function")?.span;
+        let end = self
+            .expect(TokenKind::End, "'end' to close the function")?
+            .span;
         Ok(Function {
             name,
             params,
@@ -389,10 +595,9 @@ impl<'a> Parser<'a> {
                 let count = match count_tok.kind {
                     TokenKind::Int(v) if v > 0 => v as usize,
                     TokenKind::Int(_) => {
-                        return Err(self.err(
-                            count_tok.span,
-                            "the array size must be greater than zero",
-                        ))
+                        return Err(
+                            self.err(count_tok.span, "the array size must be greater than zero")
+                        )
                     }
                     _ => {
                         return Err(self.err(
@@ -435,10 +640,7 @@ impl<'a> Parser<'a> {
             let count = match count_tok.kind {
                 TokenKind::Int(v) if v > 0 => v as usize,
                 TokenKind::Int(_) => {
-                    return Err(self.err(
-                        count_tok.span,
-                        "the array size must be greater than zero",
-                    ))
+                    return Err(self.err(count_tok.span, "the array size must be greater than zero"))
                 }
                 _ => {
                     return Err(self.err(
@@ -449,10 +651,7 @@ impl<'a> Parser<'a> {
             };
             self.expect(TokenKind::RBracket, "']' after the array size")?;
             if count > MAX_ARRAY {
-                return Err(self.err(
-                    count_tok.span,
-                    "array too large (maximum 1 MiB of bytes)",
-                ));
+                return Err(self.err(count_tok.span, "array too large (maximum 1 MiB of bytes)"));
             }
             return Ok(Type::Array(count));
         }
@@ -476,10 +675,7 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::Eof) {
-                return Err(self.err(
-                    self.peek().span,
-                    "missing an 'end' to close this block",
-                ));
+                return Err(self.err(self.peek().span, "missing an 'end' to close this block"));
             }
             if stops.iter().any(|k| self.is(k)) {
                 break;
@@ -498,12 +694,6 @@ impl<'a> Parser<'a> {
         let start = self.peek().span;
         if self.is(&TokenKind::Variable) {
             return Err(self.err(start, "the 'variable' keyword was removed; use 'var'"));
-        }
-        if self.is(&TokenKind::Constant) {
-            return Err(self.err(start, "the 'constant' keyword was removed; use 'const'"));
-        }
-        if self.is(&TokenKind::Mutable) {
-            return Err(self.err(start, "the 'mutable' keyword was removed; use 'mut' only on array parameters"));
         }
         if self.is(&TokenKind::Returns) {
             return Err(self.err(start, "the 'returns' keyword was removed; use 'return' for a return statement or '->' for the return type"));
@@ -568,11 +758,7 @@ impl<'a> Parser<'a> {
                         ))
                     }
                 };
-                Expr::ArrayRepeat(
-                    Box::new(Expr::Int(0, zero_span)),
-                    n,
-                    start.join(zero_span),
-                )
+                Expr::ArrayRepeat(Box::new(Expr::Int(0, zero_span)), n, start.join(zero_span))
             } else {
                 self.expr()?
             };
@@ -595,12 +781,78 @@ impl<'a> Parser<'a> {
             let cond = self.expr()?;
             self.line_end("after the 'while' condition")?;
             let body = self.block_until(&[TokenKind::End])?;
-            let end = self.expect(TokenKind::End, "'end' to close the 'while'")?.span;
+            let end = self
+                .expect(TokenKind::End, "'end' to close the 'while'")?
+                .span;
             return Ok(Stmt::While {
                 cond,
                 body,
                 span: start.join(end),
             });
+        }
+        if self.is(&TokenKind::For) {
+            self.advance();
+            let (var, vspan) = self.take_ident("a loop variable name")?;
+            self.expect(TokenKind::In, "'in' after the loop variable")?;
+            let start_expr = self.expr()?;
+            self.expect(TokenKind::DotDot, "'..' between the range bounds")?;
+            let end_expr = self.expr()?;
+            self.line_end("after the 'for' range")?;
+            let body = self.block_until(&[TokenKind::End])?;
+            let end = self
+                .expect(TokenKind::End, "'end' to close the 'for'")?
+                .span;
+            let span = start.join(end);
+            let start_sp = start_expr.span();
+            let end_sp = end_expr.span();
+            // Desugar to existing AST nodes: an `if true` wrapper supplies a
+            // lexical scope (there is no standalone block statement), two
+            // `integer` lets hold the exclusive bound and the loop variable,
+            // and the body runs in a `while` with the increment appended.
+            // The `$` in the hidden name cannot be written in source code.
+            let hidden_end = "$for_end".to_string();
+            let hidden_end_let = Stmt::Let {
+                name: hidden_end.clone(),
+                ty: Some(Type::Int),
+                mutable: true,
+                value: end_expr,
+                span: end_sp,
+            };
+            let var_let = Stmt::Let {
+                name: var.clone(),
+                ty: Some(Type::Int),
+                mutable: true,
+                value: start_expr,
+                span: vspan.join(start_sp),
+            };
+            let cond = Expr::Binary {
+                op: BinOp::Lt,
+                lhs: Box::new(Expr::Var(var.clone(), vspan)),
+                rhs: Box::new(Expr::Var(hidden_end, end_sp)),
+                span,
+            };
+            let mut body = rewrite_for_continues(&body, &var);
+            body.statements.push(Stmt::Assign {
+                name: var.clone(),
+                op: AssignOp::Add,
+                value: Expr::Int(1, end_sp),
+                span: end_sp,
+            });
+            let while_stmt = Stmt::While { cond, body, span };
+            let wrapper = Block {
+                statements: vec![hidden_end_let, var_let, while_stmt],
+                span,
+            };
+            return Ok(Stmt::If {
+                cond: Expr::Bool(true, start),
+                then_block: wrapper,
+                else_block: None,
+                span,
+            });
+        }
+        if self.is(&TokenKind::Match) {
+            self.advance();
+            return self.match_stmt(start);
         }
         if self.is(&TokenKind::Loop) {
             self.advance();
@@ -749,6 +1001,108 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `match VALUE` followed by `case LITERAL[, LITERAL...]` arms, an
+    /// optional `else`, and `end`. Arms are integer literals only.
+    fn match_stmt(&mut self, start: Span) -> Result<Stmt, String> {
+        let value = self.expr()?;
+        self.line_end("after the 'match' value")?;
+        let mut arms = Vec::new();
+        let mut else_block = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            self.skip_newlines();
+            if self.is(&TokenKind::Case) {
+                let case_start = self.peek().span;
+                self.advance();
+                let mut values = Vec::new();
+                loop {
+                    let neg = self.eat(TokenKind::Minus);
+                    let tok = self.advance();
+                    let v = match tok.kind {
+                        TokenKind::Int(v) => v,
+                        _ => {
+                            return Err(self.err(
+                                tok.span,
+                                "expected an integer literal after 'case'",
+                            ))
+                        }
+                    };
+                    let v = if neg {
+                        match v.checked_neg() {
+                            Some(n) => n,
+                            None => {
+                                return Err(self.err(
+                                    tok.span,
+                                    "this integer literal does not fit in 64 bits",
+                                ))
+                            }
+                        }
+                    } else {
+                        v
+                    };
+                    if !seen.insert(v) {
+                        return Err(self.err(
+                            tok.span,
+                            &format!("'{v}' is already handled by another 'case'"),
+                        ));
+                    }
+                    values.push(v);
+                    if !self.eat(TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.line_end("after a 'case' label")?;
+                let body = self.block_until(&[
+                    TokenKind::Case,
+                    TokenKind::Else,
+                    TokenKind::End,
+                ])?;
+                let span = case_start.join(body.span);
+                arms.push(MatchArm {
+                    values,
+                    body,
+                    span,
+                });
+                continue;
+            }
+            if self.is(&TokenKind::Else) {
+                self.advance();
+                self.line_end("after 'else'")?;
+                let body = self.block_until(&[
+                    TokenKind::Case,
+                    TokenKind::Else,
+                    TokenKind::End,
+                ])?;
+                if !self.is(&TokenKind::End) {
+                    return Err(self
+                        .err(self.peek().span, "'else' must be the last arm in a 'match'"));
+                }
+                else_block = Some(body);
+                break;
+            }
+            if self.is(&TokenKind::End) {
+                break;
+            }
+            let found = describe(&self.peek().kind);
+            return Err(self.err(
+                self.peek().span,
+                &format!("expected 'case', 'else' or 'end' in a 'match', found {found}"),
+            ));
+        }
+        if arms.is_empty() {
+            return Err(self.err(start, "a 'match' needs at least one 'case' arm"));
+        }
+        let end = self
+            .expect(TokenKind::End, "'end' to close the 'match'")?
+            .span;
+        Ok(Stmt::Match {
+            value,
+            arms,
+            else_block,
+            span: start.join(end),
+        })
+    }
+
     /// Expand a `"""..."""` literal: plain text becomes a text literal and
     /// each `{expr}` is parsed as an expression; the parts are joined with
     /// text concatenation (`+`).
@@ -762,7 +1116,10 @@ impl<'a> Parser<'a> {
         for part in parts {
             match part {
                 TemplatePart::Text(t) => out.push(Expr::Str(t, span)),
-                TemplatePart::Expr { source, span: espan } => {
+                TemplatePart::Expr {
+                    source,
+                    span: espan,
+                } => {
                     let mut tokens = crate::lexer::lex(&source)?;
                     for t in &mut tokens {
                         t.span = Span::new(t.span.start + espan.start, t.span.end + espan.start);
@@ -1174,11 +1531,7 @@ impl<'a> Parser<'a> {
                     TokenKind::Of | TokenKind::All => {
                         " the old 'of'/'all' syntax was removed; use 'bytes[N]' and 'zero'"
                     }
-                    TokenKind::Mutable => {
-                        " the 'mutable' keyword was removed; use 'mut' only on array parameters"
-                    }
                     TokenKind::Variable => " the 'variable' keyword was removed; use 'var'",
-                    TokenKind::Constant => " the 'constant' keyword was removed; use 'const'",
                     TokenKind::Function => " the 'function' keyword was removed; use 'fn'",
                     TokenKind::Returns => {
                         " the 'returns' keyword was removed; use 'return' or '->'"
@@ -1196,6 +1549,61 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Rewrite `continue` statements that belong to a desugared `for` loop into
+/// `var += 1` followed by `continue`, so every iteration still advances the
+/// loop variable. Nested loops are left alone: their `continue` belongs to
+/// the inner loop.
+fn rewrite_for_continues(block: &Block, var: &str) -> Block {
+    let mut statements = Vec::new();
+    for stmt in &block.statements {
+        match stmt {
+            Stmt::Continue(span) => {
+                statements.push(Stmt::Assign {
+                    name: var.to_string(),
+                    op: AssignOp::Add,
+                    value: Expr::Int(1, *span),
+                    span: *span,
+                });
+                statements.push(stmt.clone());
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                span,
+            } => statements.push(Stmt::If {
+                cond: cond.clone(),
+                then_block: rewrite_for_continues(then_block, var),
+                else_block: else_block.as_ref().map(|b| rewrite_for_continues(b, var)),
+                span: *span,
+            }),
+            Stmt::Match {
+                value,
+                arms,
+                else_block,
+                span,
+            } => statements.push(Stmt::Match {
+                value: value.clone(),
+                arms: arms
+                    .iter()
+                    .map(|arm| MatchArm {
+                        values: arm.values.clone(),
+                        body: rewrite_for_continues(&arm.body, var),
+                        span: arm.span,
+                    })
+                    .collect(),
+                else_block: else_block.as_ref().map(|b| rewrite_for_continues(b, var)),
+                span: *span,
+            }),
+            _ => statements.push(stmt.clone()),
+        }
+    }
+    Block {
+        statements,
+        span: block.span,
+    }
+}
+
 fn describe(kind: &TokenKind) -> String {
     match kind {
         TokenKind::Ident(name) => format!("'{name}'"),
@@ -1210,10 +1618,8 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::End => "'end'".into(),
         TokenKind::Variable => "'variable'".into(),
         TokenKind::Var => "'var'".into(),
-        TokenKind::Constant => "'constant'".into(),
         TokenKind::Const => "'const'".into(),
         TokenKind::As => "'as'".into(),
-        TokenKind::Mutable => "'mutable'".into(),
         TokenKind::Mut => "'mut'".into(),
         TokenKind::If => "'if'".into(),
         TokenKind::Otherwise => "'otherwise'".into(),
@@ -1221,6 +1627,11 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::While => "'while'".into(),
         TokenKind::Repeat => "'repeat'".into(),
         TokenKind::Loop => "'loop'".into(),
+        TokenKind::For => "'for'".into(),
+        TokenKind::In => "'in'".into(),
+        TokenKind::Match => "'match'".into(),
+        TokenKind::Case => "'case'".into(),
+        TokenKind::DotDot => "'..'".into(),
         TokenKind::Break => "'break'".into(),
         TokenKind::Continue => "'continue'".into(),
         TokenKind::Not => "'!'".into(),

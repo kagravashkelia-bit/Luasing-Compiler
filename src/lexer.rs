@@ -27,10 +27,8 @@ pub enum TokenKind {
     End,
     Variable,
     Var,
-    Constant,
     Const,
     As,
-    Mutable,
     Mut,
     If,
     Otherwise,
@@ -38,6 +36,11 @@ pub enum TokenKind {
     While,
     Repeat,
     Loop,
+    For,
+    In,
+    Match,
+    Case,
+    DotDot,
     Break,
     Continue,
     Not,
@@ -157,10 +160,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 "end" => TokenKind::End,
                 "variable" => TokenKind::Variable,
                 "var" => TokenKind::Var,
-                "constant" => TokenKind::Constant,
                 "const" => TokenKind::Const,
                 "as" => TokenKind::As,
-                "mutable" => TokenKind::Mutable,
                 "mut" => TokenKind::Mut,
                 "if" => TokenKind::If,
                 "otherwise" => TokenKind::Otherwise,
@@ -168,6 +169,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 "while" => TokenKind::While,
                 "repeat" => TokenKind::Repeat,
                 "loop" => TokenKind::Loop,
+                "for" => TokenKind::For,
+                "in" => TokenKind::In,
+                "match" => TokenKind::Match,
+                "case" => TokenKind::Case,
                 "break" => TokenKind::Break,
                 "continue" => TokenKind::Continue,
                 "not" => TokenKind::NotWord,
@@ -194,16 +199,58 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 "and" => TokenKind::And,
                 "or" => TokenKind::Or,
 
-                "let" => return Err(keyword_hint(source, start, i, "use 'var' to declare a variable")),
-                "i64" | "u64" | "i32" | "u32" | "u8" | "usize" => {
-                    return Err(keyword_hint(source, start, i, "use 'integer' as the type name"))
+                "let" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "use 'var' to declare a variable",
+                    ))
                 }
-                "bool" => return Err(keyword_hint(source, start, i, "use 'boolean' as the type name")),
-                "str" => return Err(keyword_hint(source, start, i, "use 'text' as the type name")),
-                "void" => return Err(keyword_hint(source, start, i, "use 'nothing' as the return type")),
+                "i64" | "u64" | "i32" | "u32" | "u8" | "usize" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "use 'integer' as the type name",
+                    ))
+                }
+                "bool" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "use 'boolean' as the type name",
+                    ))
+                }
+                "str" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "use 'text' as the type name",
+                    ))
+                }
+                "void" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "use 'nothing' as the return type",
+                    ))
+                }
 
-                "funcion" => return Err(keyword_hint(source, start, i, "the syntax is English: use 'fn'")),
-                "devuelve" | "devolver" => return Err(keyword_hint(source, start, i, "use 'return'")),
+                "funcion" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "the syntax is English: use 'fn'",
+                    ))
+                }
+                "devuelve" | "devolver" => {
+                    return Err(keyword_hint(source, start, i, "use 'return'"))
+                }
                 "fin" => return Err(keyword_hint(source, start, i, "use 'end'")),
                 "constante" => return Err(keyword_hint(source, start, i, "use 'const'")),
                 "como" => return Err(keyword_hint(source, start, i, "use ':' to declare a type")),
@@ -218,7 +265,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 "es" => return Err(keyword_hint(source, start, i, "use '==' to compare")),
                 "menor" => return Err(keyword_hint(source, start, i, "use '<'")),
                 "mayor" => return Err(keyword_hint(source, start, i, "use '>'")),
-                "todos" => return Err(keyword_hint(source, start, i, "use 'zero' to fill an array")),
+                "todos" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "use 'zero' to fill an array",
+                    ))
+                }
                 "entero" => return Err(keyword_hint(source, start, i, "use 'integer'")),
                 "booleano" => return Err(keyword_hint(source, start, i, "use 'boolean'")),
                 "texto" => return Err(keyword_hint(source, start, i, "use 'text'")),
@@ -285,7 +339,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 unreachable!();
             }
             // Float literal: if a '.' or exponent follows, parse as real.
-            let is_float = i < bytes.len() && (bytes[i] == b'.' || bytes[i] == b'e' || bytes[i] == b'E');
+            // `..` starts a range, so `0..10` is two integers around DotDot,
+            // not a malformed real literal.
+            let dotdot = i < bytes.len()
+                && bytes[i] == b'.'
+                && bytes.get(i + 1) == Some(&b'.');
+            let is_float = i < bytes.len()
+                && !dotdot
+                && (bytes[i] == b'.' || bytes[i] == b'e' || bytes[i] == b'E');
             if is_float && radix == 10 {
                 // Scan the fractional part and an optional exponent. A sign
                 // is only part of the literal right after 'e'/'E', so
@@ -311,9 +372,17 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                         _ => break,
                     }
                 }
-                let text: String = (start..k).map(|x| bytes[x] as char).filter(|c| *c != '_').collect();
-                let val: f64 = text.parse().map_err(|_| format_error(source, Span::new(start, k), "malformed real literal"))?;
-                tokens.push(Token { kind: TokenKind::RealLit(val), span: Span::new(start, k) });
+                let text: String = (start..k)
+                    .map(|x| bytes[x] as char)
+                    .filter(|c| *c != '_')
+                    .collect();
+                let val: f64 = text.parse().map_err(|_| {
+                    format_error(source, Span::new(start, k), "malformed real literal")
+                })?;
+                tokens.push(Token {
+                    kind: TokenKind::RealLit(val),
+                    span: Span::new(start, k),
+                });
                 i = k;
                 continue;
             }
@@ -358,32 +427,92 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                         'n' => value.push('\n'),
                         'r' => value.push('\r'),
                         't' => value.push('\t'),
-                        '0' => return Err(format_error(source, Span::new(i - 2, i), "NUL cannot appear in text; use 'bytes of N' for binary data")),
+                        '0' => {
+                            return Err(format_error(
+                                source,
+                                Span::new(i - 2, i),
+                                "NUL cannot appear in text; use 'bytes of N' for binary data",
+                            ))
+                        }
                         '\\' => value.push('\\'),
                         '"' => value.push('"'),
                         'x' => {
-                            if i + 2 > bytes.len() { return Err(format_error(source, Span::new(i - 2, bytes.len()), "incomplete \\x escape")); }
+                            if i + 2 > bytes.len() {
+                                return Err(format_error(
+                                    source,
+                                    Span::new(i - 2, bytes.len()),
+                                    "incomplete \\x escape",
+                                ));
+                            }
                             let hex = &source[i..i + 2];
-                            let v = u8::from_str_radix(hex, 16).map_err(|_| format_error(source, Span::new(i - 2, i + 2), "invalid \\xNN escape"))?;
-                            if v == 0 { return Err(format_error(source, Span::new(i - 2, i + 2), "NUL cannot appear in text")); }
-                            if v >= 0x80 { return Err(format_error(source, Span::new(i - 2, i + 2), "\\x above 0x7F is not valid UTF-8; write the character directly")); }
+                            let v = u8::from_str_radix(hex, 16).map_err(|_| {
+                                format_error(
+                                    source,
+                                    Span::new(i - 2, i + 2),
+                                    "invalid \\xNN escape",
+                                )
+                            })?;
+                            if v == 0 {
+                                return Err(format_error(
+                                    source,
+                                    Span::new(i - 2, i + 2),
+                                    "NUL cannot appear in text",
+                                ));
+                            }
+                            if v >= 0x80 {
+                                return Err(format_error(source, Span::new(i - 2, i + 2), "\\x above 0x7F is not valid UTF-8; write the character directly"));
+                            }
                             value.push(v as char);
                             i += 2;
                         }
                         'u' => {
-                            if i >= bytes.len() || bytes[i] != b'{' { return Err(format_error(source, Span::new(i - 2, i), "expected \\u{XXXX}")); }
+                            if i >= bytes.len() || bytes[i] != b'{' {
+                                return Err(format_error(
+                                    source,
+                                    Span::new(i - 2, i),
+                                    "expected \\u{XXXX}",
+                                ));
+                            }
                             i += 1;
                             let hstart = i;
-                            while i < bytes.len() && bytes[i] != b'}' { i += 1; }
-                            if i >= bytes.len() { return Err(format_error(source, Span::new(hstart - 2, bytes.len()), "unclosed \\u escape")); }
+                            while i < bytes.len() && bytes[i] != b'}' {
+                                i += 1;
+                            }
+                            if i >= bytes.len() {
+                                return Err(format_error(
+                                    source,
+                                    Span::new(hstart - 2, bytes.len()),
+                                    "unclosed \\u escape",
+                                ));
+                            }
                             let hex = &source[hstart..i];
-                            let cp = u32::from_str_radix(hex, 16).map_err(|_| format_error(source, Span::new(hstart, i), "invalid unicode escape"))?;
-                            if cp == 0 { return Err(format_error(source, Span::new(hstart, i), "NUL cannot appear in text")); }
-                            let cc = char::from_u32(cp).ok_or_else(|| format_error(source, Span::new(hstart, i), "invalid Unicode code point"))?;
+                            let cp = u32::from_str_radix(hex, 16).map_err(|_| {
+                                format_error(source, Span::new(hstart, i), "invalid unicode escape")
+                            })?;
+                            if cp == 0 {
+                                return Err(format_error(
+                                    source,
+                                    Span::new(hstart, i),
+                                    "NUL cannot appear in text",
+                                ));
+                            }
+                            let cc = char::from_u32(cp).ok_or_else(|| {
+                                format_error(
+                                    source,
+                                    Span::new(hstart, i),
+                                    "invalid Unicode code point",
+                                )
+                            })?;
                             value.push(cc);
                             i += 1;
                         }
-                        other => return Err(format_error(source, Span::new(i - 2, i), &format!("unknown escape \\{other}"))),
+                        other => {
+                            return Err(format_error(
+                                source,
+                                Span::new(i - 2, i),
+                                &format!("unknown escape \\{other}"),
+                            ))
+                        }
                     }
                     continue;
                 }
@@ -424,6 +553,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
             (b'|', Some(b'='), _) => (TokenKind::AssignBitOr, 2),
             (b'^', Some(b'='), _) => (TokenKind::AssignBitXor, 2),
             (b'-', Some(b'>'), _) => (TokenKind::Arrow, 2),
+            (b'.', Some(b'.'), _) => (TokenKind::DotDot, 2),
             (b'<', Some(b'<'), _) => (TokenKind::Shl, 2),
             (b'>', Some(b'>'), _) => (TokenKind::Shr, 2),
             (b'=', _, _) => (TokenKind::Assign, 1),
@@ -581,7 +711,11 @@ fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize
         if c == '\\' {
             i += 1;
             if i >= bytes.len() {
-                return Err(format_error(source, Span::new(start, i), "unclosed text literal"));
+                return Err(format_error(
+                    source,
+                    Span::new(start, i),
+                    "unclosed text literal",
+                ));
             }
             let esc = source[i..].chars().next().unwrap();
             i += esc.len_utf8();
@@ -604,7 +738,11 @@ fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize
         i += c.len_utf8();
     }
     if !closed {
-        return Err(format_error(source, Span::new(start, i), "unclosed text literal"));
+        return Err(format_error(
+            source,
+            Span::new(start, i),
+            "unclosed text literal",
+        ));
     }
     if !buf.is_empty() {
         parts.push(TemplatePart::Text(buf));
@@ -615,4 +753,3 @@ fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize
 fn keyword_hint(source: &str, start: usize, end: usize, message: &str) -> String {
     format_error(source, Span::new(start, end), message)
 }
-

@@ -1,0 +1,11 @@
+fn dbl(mut x: integer)
+    integer t = x
+    println(t)
+    x = t * 2
+end
+
+fn main()
+    integer n = 21
+    dbl(n)
+    println(n)
+end

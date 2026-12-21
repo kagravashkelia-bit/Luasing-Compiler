@@ -1,0 +1,8 @@
+fn main()
+    text d = "tmp/f1"
+    println(len(d))
+    text l = list_dir(d)
+    println(l)
+    println("after")
+    println(d)
+end

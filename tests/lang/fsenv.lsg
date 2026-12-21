@@ -1,0 +1,41 @@
+# Filesystem, environment, randomness and monotonic time builtins.
+# Run from the repository root with an empty target directory as argument 1
+# and with LSGTEST=hello.
+fn main()
+    text d = arg(1)
+    println(mkdir(d))                          # 0
+    println(write_text_file(d + "/a", "1"))    # true
+    println(write_text_file(d + "/b", "2"))    # true
+    println(write_text_file(d + "/c", "3"))    # true
+    text l = list_dir(d)
+    println(len(l))                            # 5: "a\nb\nc"
+    println(contains(l, "a"))                  # true
+    println(contains(l, "b"))                  # true
+    println(contains(l, "c"))                  # true
+    println(list_dir(d + "_missing") == "")   # true
+    println(len(list_dir(d + "/a")))           # 0: not a directory
+    println(remove(d + "/a"))                  # 0
+    println(file_exists(d + "/a"))             # false
+    println(remove(d + "/a") < 0)              # true
+    println(getenv("LSGTEST"))                 # hello
+    println(len(getenv("LSG_NO_SUCH_VAR_XYZ")))  # 0
+    integer i = 0
+    boolean ok = true
+    while i < 20
+        integer r = random_integer(-3, 3)
+        if r < -3 || r > 3
+            ok = false
+        end
+        i = i + 1
+    end
+    println(ok)                                # true
+    println(random_integer(5, 5))              # 5
+    println(random_integer(10, 1) >= 1 && random_integer(10, 1) <= 10)  # true
+    integer t1 = time_ms()
+    integer k = 0
+    while k < 100000
+        k = k + 1
+    end
+    integer t2 = time_ms()
+    println(t1 >= 0 && t2 >= t1)               # true
+end

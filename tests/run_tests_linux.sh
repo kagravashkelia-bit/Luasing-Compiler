@@ -18,8 +18,10 @@ fail=0
 failed=()
 
 if [ -z "${LSGC:-}" ]; then
-    for candidate in "$root/lsgc" "$root/lsgc.exe" "$root/target/release/lsgc" \
-        "$root/target/x86_64-pc-windows-gnu/release/lsgc.exe"; do
+    for candidate in "$root/target/debug/lsgc" "$root/target/debug/lsgc.exe" \
+        "$root/target/release/lsgc" "$root/target/release/lsgc.exe" \
+        "$root/target/x86_64-pc-windows-gnu/release/lsgc.exe" \
+        "$root/lsgc" "$root/lsgc.exe"; do
         if [ -x "$candidate" ]; then LSGC="$candidate"; break; fi
     done
 fi
@@ -66,7 +68,9 @@ compile() { # src dst -> 0 on success
 # ---- language execution (expected output, one line per test) ----
 declare -A expected=(
     [flow]='19|5|medium'
+    [flow5]='10|8|3|0|9|1|10|0|1|2|99|6|zero|small|neg|other|1|six|0|2|12'
     [arith]='3|-3|1|-1|1048576|-4|15|9|-4|3'
+    [nested_arith]='-126|100|363'
     [arrays]='6|112|7'
     [strs]='11|equal|AB'
     [assignexpr]='7|42'
@@ -81,6 +85,8 @@ declare -A expected=(
     [compare]='true|true|false|true|true|true|true|true|true|true|true|true|if ok'
     [intarrays]='10|-20|40|406|107|7|499500'
     [reals]='3.5|3|0.5|0.5|-1.5|1.5|true|true|150|1234.5|0.3'
+    [mutscalar]='42|43|2.5|true|false|30|2|1|10|12|105'
+    [consts]='42|luasing|true|7|7|8|9'
 )
 echo '== language execution (linux-x64) =='
 for name in "${!expected[@]}"; do
@@ -102,7 +108,7 @@ declare -A traps=(
     [sec_min_div]=71 [sec_const_oob]=70 [sec_const_oob_neg]=70
     [sec_idx_overflow]=70 [sec_compound_div0]=71 [sec_compound_shift]=72
     [sec_index_text]=70
-    [sec_int_oob]=70 [sec_int_oob_neg]=70 [sec_int_store_oob]=70
+    [sec_int_oob]=70 [sec_int_oob_neg]=70 [sec_int_store_oob]=70 [sec_overflow]=74 [sec_stack]=75
 )
 for name in "${!traps[@]}"; do
     if ! compile "$tests/security/$name.lsg" "$out/$name"; then
@@ -119,17 +125,17 @@ done
 echo '== file and text API (linux-x64) =='
 cat >"$out/api.lsg" <<'LSG'
 fn main()
-    var path: text = "tests/out/linux/api.txt"
+    text path = "tests/out/linux/api.txt"
     println(write_text_file(path, "hola mundo"))
     println(file_exists(path))
-    var t: text = read_text(path)
+    text t = read_text(path)
     println(t)
     println(len(t))
     println(append_text(path, "!"))
     println(read_text(path))
     println(len(read_text("tests/out/linux/api_missing.txt")))
-    var buf: bytes[32] = zero
-    var n: integer = read_file(path, buf)
+    bytes[32] buf = zero
+    integer n = read_file(path, buf)
     println(n)
     println(to_text(buf))
     println(file_exists("tests/out/linux/api_missing.txt"))
@@ -142,6 +148,15 @@ else
     check "file/text API compiles" ok "error: $(head -1 "$out/api.log")"
 fi
 
+# ---- filesystem, environment and time ----
+echo '== filesystem, environment and time (linux-x64) =='
+if compile "$tests/lang/fsenv.lsg" "$out/fsenv"; then
+    actual="$(cd "$root" && LSGTEST=hello "$out/fsenv" tests/out/linux/fsdir 2>&1 | tr '\n' '|' | sed 's/|$//')"
+    check "filesystem/env/time" '0|true|true|true|5|true|true|true|true|0|0|false|true|hello|0|true|5|true|true' "$actual"
+else
+    check "fsenv compiles" ok "error: $(head -1 "$out/fsenv.log")"
+fi
+
 # ---- arguments, system, stdin ----
 echo '== arguments, system and stdin (linux-x64) =='
 cat >"$out/misc.lsg" <<'LSG'
@@ -150,8 +165,8 @@ fn main()
     println(arg(1))
     println(arg(9))
     println(system("exit 3"))
-    var buf: bytes[32] = zero
-    var n: integer = read_line(buf)
+    bytes[32] buf = zero
+    integer n = read_line(buf)
     println(n)
     println(to_text(buf))
 end
@@ -167,7 +182,7 @@ fi
 echo '== text helpers (linux-x64) =='
 cat >"$out/text.lsg" <<'LSG'
 fn main()
-    var u: text = "hola" + " mundo"
+    text u = "hola" + " mundo"
     println(trim("  x  "))
     println(u)
     println(len(u))

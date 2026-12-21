@@ -1,0 +1,16 @@
+fn main()
+    text d = "tmp/lsdir"
+    println(mkdir(d))
+    println(write_text_file(d + "/a", "1"))
+    println(write_text_file(d + "/b", "2"))
+    println(write_text_file(d + "/c", "3"))
+    text l = list_dir(d)
+    println(len(l))
+    println(contains(l, "a"))
+    println(contains(l, "b"))
+    println(contains(l, "c"))
+    println(list_dir("tmp/lsdir_missing") == "")
+    println("before")
+    println(len(list_dir(d + "/a")))
+    println("after")
+end

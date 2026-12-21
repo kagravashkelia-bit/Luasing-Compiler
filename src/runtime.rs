@@ -62,6 +62,12 @@ pub enum Builtin {
     StrCmp,
     ToHex,
     ToBin,
+    ListDir,
+    Mkdir,
+    Remove,
+    GetEnv,
+    RandomInt,
+    TimeMs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +127,12 @@ impl Builtin {
             "str_cmp" => Builtin::StrCmp,
             "to_hex" => Builtin::ToHex,
             "to_bin" => Builtin::ToBin,
+            "list_dir" => Builtin::ListDir,
+            "mkdir" => Builtin::Mkdir,
+            "remove" => Builtin::Remove,
+            "getenv" => Builtin::GetEnv,
+            "random_integer" => Builtin::RandomInt,
+            "time_ms" => Builtin::TimeMs,
             _ => return None,
         })
     }
@@ -175,6 +187,12 @@ impl Builtin {
             Builtin::StrCmp => "str_cmp",
             Builtin::ToHex => "to_hex",
             Builtin::ToBin => "to_bin",
+            Builtin::ListDir => "list_dir",
+            Builtin::Mkdir => "mkdir",
+            Builtin::Remove => "remove",
+            Builtin::GetEnv => "getenv",
+            Builtin::RandomInt => "random_integer",
+            Builtin::TimeMs => "time_ms",
         }
     }
 
@@ -184,10 +202,7 @@ impl Builtin {
 
     pub fn spec(self) -> Spec {
         match self {
-            Builtin::Print
-            | Builtin::Println
-            | Builtin::Eprint
-            | Builtin::Eprintln => Spec {
+            Builtin::Print | Builtin::Println | Builtin::Eprint | Builtin::Eprintln => Spec {
                 params: &[ParamTy::Str],
                 ret: Type::Void,
             },
@@ -326,6 +341,26 @@ impl Builtin {
                 params: &[ParamTy::Int],
                 ret: Type::Str,
             },
+            Builtin::ListDir => Spec {
+                params: &[ParamTy::Str],
+                ret: Type::Str,
+            },
+            Builtin::Mkdir | Builtin::Remove => Spec {
+                params: &[ParamTy::Str],
+                ret: Type::Int,
+            },
+            Builtin::GetEnv => Spec {
+                params: &[ParamTy::Str],
+                ret: Type::Str,
+            },
+            Builtin::RandomInt => Spec {
+                params: &[ParamTy::Int, ParamTy::Int],
+                ret: Type::Int,
+            },
+            Builtin::TimeMs => Spec {
+                params: &[],
+                ret: Type::Int,
+            },
         }
     }
 
@@ -380,6 +415,12 @@ impl Builtin {
                     | Builtin::StrCmp
                     | Builtin::ToHex
                     | Builtin::ToBin
+                    | Builtin::ListDir
+                    | Builtin::Mkdir
+                    | Builtin::Remove
+                    | Builtin::GetEnv
+                    | Builtin::RandomInt
+                    | Builtin::TimeMs
             ),
             Target::UefiX64 => matches!(
                 self,
@@ -425,6 +466,8 @@ pub enum TrapKind {
     Division,
     Shift,
     Arena,
+    Overflow,
+    Stack,
 }
 
 pub fn trap_message(kind: TrapKind) -> &'static str {
@@ -433,6 +476,8 @@ pub fn trap_message(kind: TrapKind) -> &'static str {
         TrapKind::Division => "__rt_msg_division",
         TrapKind::Shift => "__rt_msg_shift",
         TrapKind::Arena => "__rt_msg_arena",
+        TrapKind::Overflow => "__rt_msg_overflow",
+        TrapKind::Stack => "__rt_msg_stack",
     }
 }
 
@@ -442,6 +487,8 @@ pub fn trap_code(kind: TrapKind) -> i64 {
         TrapKind::Division => 71,
         TrapKind::Shift => 72,
         TrapKind::Arena => 73,
+        TrapKind::Overflow => 74,
+        TrapKind::Stack => 75,
     }
 }
 
@@ -469,12 +516,17 @@ pub fn emit(
     };
     g.add_data("__rt_newline", &[0x0A, 0], 1)?;
     g.add_data("__rt_empty", &[0], 1)?;
+    if !req.traps.contains(&TrapKind::Arena) {
+        g.add_data("__rt_msg_arena", b"error: text memory exhausted\n\0", 1)?;
+    }
     for kind in &req.traps {
         let bytes: &[u8] = match kind {
             TrapKind::Bounds => b"error: index out of range\n\0",
             TrapKind::Division => b"error: invalid division\n\0",
             TrapKind::Shift => b"error: invalid shift\n\0",
             TrapKind::Arena => b"error: text memory exhausted\n\0",
+            TrapKind::Overflow => b"error: integer overflow\n\0",
+            TrapKind::Stack => b"error: call stack exhausted\n\0",
         };
         g.add_data(trap_message(*kind), bytes, 1)?;
     }
@@ -656,6 +708,12 @@ impl<'a> RuntimeGen<'a> {
             Builtin::StrCmp => self.emit_str_cmp(&label),
             Builtin::ToHex => self.emit_to_base(&label, 15, 4),
             Builtin::ToBin => self.emit_to_base(&label, 1, 1),
+            Builtin::ListDir => self.emit_list_dir(&label),
+            Builtin::Mkdir => self.emit_mkdir(&label),
+            Builtin::Remove => self.emit_remove(&label),
+            Builtin::GetEnv => self.emit_getenv(&label),
+            Builtin::RandomInt => self.emit_random_int(&label),
+            Builtin::TimeMs => self.emit_time_ms(&label),
         }
     }
 
@@ -747,25 +805,36 @@ impl<'a> RuntimeGen<'a> {
     }
 
     fn emit_bytes_to_str(&mut self, label: &str) -> Result<(), String> {
+        self.ensure("__rt_alloc")?;
         self.asm.label(label);
-        self.asm.xor_eax_eax();
-        self.asm.label("__bi_bytes_to_str_scan");
-        self.asm.cmp_rr(Reg::Rax, Reg::Rdx);
-        self.asm.jcc(Cond::Ae, "__bi_bytes_to_str_no_nul");
-        self.asm
-            .movzx_rm8(Reg::R11, Mem::index(Reg::Rcx, Reg::Rax, 1, 0));
-        self.asm.test_rr(Reg::R11, Reg::R11);
-        self.asm.jcc(Cond::E, "__bi_bytes_to_str_found");
+        self.prologue(64);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx);
+        self.asm.mov_rr(Reg::Rax, Reg::Rdx);
         self.asm.inc_r(Reg::Rax);
-        self.asm.jmp_label("__bi_bytes_to_str_scan");
-        self.asm.label("__bi_bytes_to_str_no_nul");
-        self.asm.mov_rr(Reg::R11, Reg::Rdx);
-        self.asm.dec_r(Reg::R11);
+        self.asm.call_label("__rt_alloc");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax);
+        self.asm.xor_rr(Reg::R8, Reg::R8);
+        self.asm.label("__bi_bytes_to_str_scan");
+        self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -16));
+        self.asm.cmp_rr(Reg::R8, Reg::Rdx);
+        self.asm.jcc(Cond::Ae, "__bi_bytes_to_str_done");
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm
-            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::R11, 1, 0), 0);
-        self.asm.label("__bi_bytes_to_str_found");
-        self.asm.mov_rr(Reg::Rax, Reg::Rcx);
-        self.asm.ret();
+            .movzx_rm8(Reg::R9, Mem::index(Reg::Rcx, Reg::R8, 1, 0));
+        self.asm.test_rr(Reg::R9, Reg::R9);
+        self.asm.jcc(Cond::E, "__bi_bytes_to_str_done");
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -24));
+        self.asm
+            .mov_mr_byte(Mem::index(Reg::R10, Reg::R8, 1, 0), Reg::R9);
+        self.asm.inc_r(Reg::R8);
+        self.asm.jmp_label("__bi_bytes_to_str_scan");
+        self.asm.label("__bi_bytes_to_str_done");
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -24));
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::R10, Reg::R8, 1, 0), 0);
+        self.asm.mov_rr(Reg::Rax, Reg::R10);
+        self.epilogue();
         Ok(())
     }
 
@@ -801,8 +870,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.add_rr(Reg::Rdx, Reg::Rax);
         self.asm.cmp_ri(Reg::Rdx, TEXT_ARENA_SIZE as i64);
         self.asm.jcc(Cond::Be, ok);
-        self.asm
-            .mov_ri(Reg::Rcx, trap_code(TrapKind::Arena));
+        self.asm.mov_ri(Reg::Rcx, trap_code(TrapKind::Arena));
         self.asm
             .lea(Reg::Rdx, Mem::rip(trap_message(TrapKind::Arena)));
         // Keep RSP 16-byte aligned at the call even though this leaf was
@@ -833,7 +901,7 @@ impl<'a> RuntimeGen<'a> {
         self.prologue(96);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // left
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // right
-        // length of left
+                                                             // length of left
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.xor_rr(Reg::Rax, Reg::Rax);
         self.asm.label(&l_len1);
@@ -864,7 +932,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.add_ri(Reg::Rax, 1);
         self.asm.call_label("__rt_alloc");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::Rax); // dst
-        // copy left
+                                                             // copy left
         self.asm.mov_rr(Reg::R8, Reg::Rax);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.mov_rm(Reg::R9, Mem::base(Reg::Rbp, -24));
@@ -901,7 +969,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -24));
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -32));
         self.asm.add_rr(Reg::R10, Reg::R11);
-        self.asm.mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 0);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 0);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
         self.epilogue();
         Ok(())
@@ -1014,8 +1083,7 @@ impl<'a> RuntimeGen<'a> {
         let found = "__rt_index_of_found";
         let notfound = "__rt_index_of_notfound";
         // Empty needle is always found at 0.
-        self.asm
-            .movzx_rm8(Reg::R11, Mem::base(Reg::Rdx, 0));
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::Rdx, 0));
         self.asm.test_rr(Reg::R11, Reg::R11);
         self.asm.jcc(Cond::E, empty);
         self.asm.xor_rr(Reg::R8, Reg::R8); // i
@@ -1166,15 +1234,38 @@ impl<'a> RuntimeGen<'a> {
 
     /// `__rt_f64_to_str`: RCX = IEEE-754 bits of a double, returns RAX =
     /// NUL-terminated decimal text allocated from the text arena. Formats
-    /// with up to six fractional digits, trimming trailing zeros (so 2.0
-    /// prints as "2" and 1.25 as "1.25"). NaN and infinities have no
-    /// meaningful integer part; they fall back to the integer conversion of
-    /// the truncation result and are documented as not printable exactly.
+    /// finite values with up to six fractional digits and prints NaN and
+    /// infinities explicitly.
     fn emit_f64_to_str(&mut self) -> Result<(), String> {
         self.ensure("__rt_alloc")?;
         self.ensure("__rt_i64_to_str")?;
+        self.add_data("__rt_nan", b"NaN\0", 1)?;
+        self.add_data("__rt_inf", b"inf\0", 1)?;
+        self.add_data("__rt_neginf", b"-inf\0", 1)?;
         self.asm.label("__rt_f64_to_str");
         self.prologue(128);
+        // Classify NaN and infinity before converting to an integer.
+        self.asm.mov_rr(Reg::R10, Reg::Rcx);
+        self.asm.shr_ri(Reg::R10, 52);
+        self.asm.and_ri(Reg::R10, 0x7ff);
+        self.asm.cmp_ri(Reg::R10, 0x7ff);
+        self.asm.jcc(Cond::Ne, "__rt_f64_finite");
+        self.asm.mov_rr(Reg::R10, Reg::Rcx);
+        self.asm.mov_ri(Reg::R11, 0x000f_ffff_ffff_ffff);
+        self.asm.and_rr(Reg::R10, Reg::R11);
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::Ne, "__rt_f64_nan");
+        self.asm.test_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.jcc(Cond::Ge, "__rt_f64_posinf");
+        self.asm.lea(Reg::Rax, Mem::rip("__rt_neginf"));
+        self.epilogue();
+        self.asm.label("__rt_f64_posinf");
+        self.asm.lea(Reg::Rax, Mem::rip("__rt_inf"));
+        self.epilogue();
+        self.asm.label("__rt_f64_nan");
+        self.asm.lea(Reg::Rax, Mem::rip("__rt_nan"));
+        self.epilogue();
+        self.asm.label("__rt_f64_finite");
         // xmm0 = the double, r10 = its bits (for the sign test).
         self.asm.movq_xmm_r(0, Reg::Rcx);
         self.asm.movq_r_xmm(Reg::R10, 0);
@@ -1184,10 +1275,6 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_ri(Reg::R8, 1);
         self.asm.mov_ri(Reg::R11, i64::MAX);
         self.asm.and_rr(Reg::R10, Reg::R11);
-        // -0.0 has the sign bit but no magnitude: print it as 0.
-        self.asm.test_rr(Reg::R10, Reg::R10);
-        self.asm.jcc(Cond::Ne, "__rt_f64_keep_sign");
-        self.asm.xor_rr(Reg::R8, Reg::R8);
         self.asm.label("__rt_f64_keep_sign");
         self.asm.movq_xmm_r(0, Reg::R10);
         self.asm.label("__rt_f64_sign_done");
@@ -1420,7 +1507,11 @@ impl<'a> RuntimeGen<'a> {
         } else {
             self.ensure("__rt_write_stdout")?;
         }
-        let write = if err { "__rt_write_stderr" } else { "__rt_write_stdout" };
+        let write = if err {
+            "__rt_write_stderr"
+        } else {
+            "__rt_write_stdout"
+        };
         self.asm.label(label);
         self.prologue(32);
         self.asm.call_label("__rt_f64_to_str");
@@ -1445,7 +1536,11 @@ impl<'a> RuntimeGen<'a> {
         } else {
             self.ensure("__rt_write_stdout")?;
         }
-        let write = if err { "__rt_write_stderr" } else { "__rt_write_stdout" };
+        let write = if err {
+            "__rt_write_stderr"
+        } else {
+            "__rt_write_stdout"
+        };
         self.asm.label(label);
         self.prologue(96);
         self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -32));
@@ -1508,7 +1603,7 @@ impl<'a> RuntimeGen<'a> {
         self.prologue(128);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // path
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // content
-        // CreateFileA
+                                                             // CreateFileA
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.mov_ri(Reg::Rdx, 0x40000000); // GENERIC_WRITE
         self.asm.xor_rr(Reg::R8, Reg::R8);
@@ -1520,7 +1615,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.cmp_ri(Reg::Rax, -1);
         self.asm.jcc(Cond::E, &fail);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // handle
-        // length
+                                                             // length
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
         self.asm.call_label("__rt_strlen");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax);
@@ -1559,12 +1654,12 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // text
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // start
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8); // len
-        // allocate len + 1
+                                                            // allocate len + 1
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
         self.asm.add_ri(Reg::Rax, 1);
         self.asm.call_label("__rt_alloc");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax); // dst
-        // copy
+                                                             // copy
         self.asm.xor_rr(Reg::R10, Reg::R10); // i
         self.asm.label(&loop_l);
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -24)); // len
@@ -1575,17 +1670,20 @@ impl<'a> RuntimeGen<'a> {
         self.asm.add_rr(Reg::Rax, Reg::R10);
         // byte = text[offset]
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
-        self.asm.movzx_rm8(Reg::R9, Mem::index(Reg::Rcx, Reg::Rax, 1, 0));
+        self.asm
+            .movzx_rm8(Reg::R9, Mem::index(Reg::Rcx, Reg::Rax, 1, 0));
         // dst[i] = byte
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
-        self.asm.mov_mr_byte(Mem::index(Reg::Rcx, Reg::R10, 1, 0), Reg::R9);
+        self.asm
+            .mov_mr_byte(Mem::index(Reg::Rcx, Reg::R10, 1, 0), Reg::R9);
         self.asm.inc_r(Reg::R10);
         self.asm.jmp_label(&loop_l);
         self.asm.label(&done);
         // NUL terminate at dst[len]
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
-        self.asm.mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rax, 1, 0), 0);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rax, 1, 0), 0);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
         self.epilogue();
         Ok(())
@@ -1666,7 +1764,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.label(&empty);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -40));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -32));
-        self.asm.mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rdx, 1, 0), 0);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rdx, 1, 0), 0);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
         self.call_import("kernel32.dll", "CloseHandle");
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
@@ -1760,7 +1859,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.cmp_ri(Reg::Rax, -1);
         self.asm.jcc(Cond::E, &fail);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // handle
-        // Seek to the end: FILE_END = 2.
+                                                             // Seek to the end: FILE_END = 2.
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
         self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
         self.asm.xor_rr(Reg::R8, Reg::R8);
@@ -1907,7 +2006,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // separator
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8); // out
         self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::R9); // capacity
-        // Length of the separator.
+                                                            // Length of the separator.
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
         self.asm.xor_rr(Reg::Rax, Reg::Rax);
         self.asm.label(&sep_len_l);
@@ -1936,7 +2035,8 @@ impl<'a> RuntimeGen<'a> {
         // The NUL at the end of the text closes the last piece.
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -48));
-        self.asm.movzx_rm8(Reg::R10, Mem::index(Reg::Rcx, Reg::Rdx, 1, 0));
+        self.asm
+            .movzx_rm8(Reg::R10, Mem::index(Reg::Rcx, Reg::Rdx, 1, 0));
         self.asm.test_rr(Reg::R10, Reg::R10);
         self.asm.jcc(Cond::E, &last);
         // Does the separator start at i?
@@ -1945,11 +2045,13 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -48));
         self.asm.add_rr(Reg::Rdx, Reg::R11);
-        self.asm.movzx_rm8(Reg::R10, Mem::index(Reg::Rcx, Reg::Rdx, 1, 0));
+        self.asm
+            .movzx_rm8(Reg::R10, Mem::index(Reg::Rcx, Reg::Rdx, 1, 0));
         self.asm.test_rr(Reg::R10, Reg::R10);
         self.asm.jcc(Cond::E, &nomatch);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
-        self.asm.movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R11, 1, 0));
+        self.asm
+            .movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R11, 1, 0));
         self.asm.cmp_rr(Reg::R10, Reg::Rax);
         self.asm.jcc(Cond::Ne, &nomatch);
         self.asm.inc_r(Reg::R11);
@@ -1980,13 +2082,17 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -64));
         self.asm.shl_ri(Reg::R10, 3);
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -24));
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 0), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 0), Reg::R11);
         self.asm.shr_ri(Reg::R11, 16);
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 2), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 2), Reg::R11);
         self.asm.shr_ri(Reg::R11, 16);
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 4), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 4), Reg::R11);
         self.asm.shr_ri(Reg::R11, 16);
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 6), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 6), Reg::R11);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -64));
         self.asm.inc_r(Reg::Rax);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -64), Reg::Rax);
@@ -1995,13 +2101,17 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -64));
         self.asm.shl_ri(Reg::R10, 3);
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -24));
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 0), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 0), Reg::R11);
         self.asm.shr_ri(Reg::R11, 16);
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 2), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 2), Reg::R11);
         self.asm.shr_ri(Reg::R11, 16);
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 4), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 4), Reg::R11);
         self.asm.shr_ri(Reg::R11, 16);
-        self.asm.mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 6), Reg::R11);
+        self.asm
+            .mov_mem16_reg(Mem::index(Reg::R8, Reg::R10, 1, 6), Reg::R11);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -64));
         self.asm.inc_r(Reg::Rax);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -64), Reg::Rax);
@@ -2064,7 +2174,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // value
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::R8); // mask
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R9); // shift
-        // 64 digits plus the NUL is the worst case (binary).
+                                                            // 64 digits plus the NUL is the worst case (binary).
         self.asm.mov_ri(Reg::Rax, 65);
         self.asm.call_label("__rt_alloc");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax); // buffer
@@ -2091,7 +2201,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.shr_cl(Reg::Rdx);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rdx);
         self.asm.test_rr(Reg::Rdx, Reg::Rdx);
-        self.asm.jcc(Cond::Ne, &loop_l);        self.asm.jmp_label(&done);
+        self.asm.jcc(Cond::Ne, &loop_l);
+        self.asm.jmp_label(&done);
         self.asm.label(&zero);
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -32));
         self.asm.mov_mem8_imm(Mem::base(Reg::R11, 0), 48);
@@ -2112,7 +2223,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // text
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // start
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8); // end
-        // length of text in R9
+                                                            // length of text in R9
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.xor_rr(Reg::R9, Reg::R9);
         self.asm.label(&loop_l);
@@ -2144,7 +2255,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rr(Reg::R10, Reg::R9);
         self.asm.label(&format!("{label}_end_clamped"));
         self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::R10); // end
-        // allocate end - start + 1
+                                                             // allocate end - start + 1
         self.asm.sub_rr(Reg::R10, Reg::R11);
         self.asm.mov_rr(Reg::Rax, Reg::R10);
         self.asm.add_ri(Reg::Rax, 1);
@@ -2159,14 +2270,17 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::Ae, &format!("{label}_copy_done"));
         self.asm.add_rr(Reg::R9, Reg::R10); // src offset
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
-        self.asm.movzx_rm8(Reg::R8, Mem::index(Reg::Rcx, Reg::R9, 1, 0));
+        self.asm
+            .movzx_rm8(Reg::R8, Mem::index(Reg::Rcx, Reg::R9, 1, 0));
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -48));
-        self.asm.mov_mr_byte(Mem::index(Reg::Rcx, Reg::R10, 1, 0), Reg::R8);
+        self.asm
+            .mov_mr_byte(Mem::index(Reg::Rcx, Reg::R10, 1, 0), Reg::R8);
         self.asm.inc_r(Reg::R10);
         self.asm.jmp_label(&copy);
         self.asm.label(&format!("{label}_copy_done"));
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -48));
-        self.asm.mov_mem8_imm(Mem::index(Reg::Rcx, Reg::R10, 1, 0), 0);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::R10, 1, 0), 0);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -48));
         self.epilogue();
         Ok(())
@@ -3589,8 +3703,10 @@ impl<'a> RuntimeGen<'a> {
     /// `read_text(path) -> text` on Linux: whole file copied into the arena.
     fn emit_linux_read_text(&mut self, label: &str) -> Result<(), String> {
         self.ensure("__rt_alloc")?;
+        self.ensure("__rt_trap")?;
         let fail = format!("{label}_fail");
         let io_fail = format!("{label}_io_fail");
+        let too_large = format!("{label}_too_large");
         let empty = format!("{label}_empty");
         self.asm.label(label);
         self.prologue(192);
@@ -3602,7 +3718,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::L, &fail);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rax); // fd
-        // fstat(fd, &stat) to size the allocation; st_size is at offset 48.
+                                                             // fstat(fd, &stat) to size the allocation; st_size is at offset 48.
         self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -16));
         self.asm.lea(Reg::Rsi, Mem::base(Reg::Rbp, -160));
         self.syscall(5); // fstat
@@ -3613,7 +3729,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::L, &io_fail);
         self.asm.mov_ri(Reg::R10, 1024 * 1024);
         self.asm.cmp_rr(Reg::Rax, Reg::R10);
-        self.asm.jcc(Cond::A, &io_fail); // larger than 1 MiB: error
+        self.asm.jcc(Cond::A, &too_large); // larger than 1 MiB: trap
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // size
         self.asm.add_ri(Reg::Rax, 1);
         self.asm.call_label("__rt_alloc");
@@ -3631,11 +3747,20 @@ impl<'a> RuntimeGen<'a> {
         self.asm.label(&empty);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -24));
-        self.asm.mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rdx, 1, 0), 0);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rdx, 1, 0), 0);
         self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -16));
         self.syscall(3); // close
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
         self.epilogue();
+        self.asm.label(&too_large);
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -16));
+        self.syscall(3); // close
+        self.asm.mov_ri(Reg::Rcx, trap_code(TrapKind::Arena));
+        self.asm
+            .lea(Reg::Rdx, Mem::rip(trap_message(TrapKind::Arena)));
+        self.asm.call_label("__rt_trap");
+        self.asm.ud2();
         self.asm.label(&io_fail);
         self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -16));
         self.syscall(3); // close
@@ -3759,7 +3884,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.dec_r(Reg::Rax);
         self.asm.jmp_label("__rt_console_strip_loop");
         self.asm.label("__rt_console_terminate");
-        self.asm.mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rax, 1, 0), 0);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rax, 1, 0), 0);
         self.epilogue();
         self.asm.label("__rt_console_fail");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
@@ -3815,6 +3941,669 @@ impl<'a> RuntimeGen<'a> {
         self.epilogue();
         self.asm.label("__rt_arg_empty");
         self.asm.lea(Reg::Rax, Mem::rip("__rt_empty"));
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_list_dir(&mut self, label: &str) -> Result<(), String> {
+        if self.target == Target::LinuxX64 {
+            return self.emit_linux_list_dir(label);
+        }
+        self.emit_win_list_dir(label)
+    }
+
+    fn emit_mkdir(&mut self, label: &str) -> Result<(), String> {
+        if self.target == Target::LinuxX64 {
+            return self.emit_linux_mkdir(label);
+        }
+        self.asm.label(label);
+        self.prologue(32);
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.call_import("kernel32.dll", "CreateDirectoryA");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, &format!("{label}_fail"));
+        self.asm.xor_eax_eax();
+        self.epilogue();
+        self.asm.label(&format!("{label}_fail"));
+        self.asm.mov_ri(Reg::Rax, -1);
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_remove(&mut self, label: &str) -> Result<(), String> {
+        if self.target == Target::LinuxX64 {
+            return self.emit_linux_remove(label);
+        }
+        self.asm.label(label);
+        self.prologue(32);
+        self.call_import("kernel32.dll", "DeleteFileA");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, &format!("{label}_fail"));
+        self.asm.xor_eax_eax();
+        self.epilogue();
+        self.asm.label(&format!("{label}_fail"));
+        self.asm.mov_ri(Reg::Rax, -1);
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_getenv(&mut self, label: &str) -> Result<(), String> {
+        if self.target == Target::LinuxX64 {
+            return self.emit_linux_getenv(label);
+        }
+        self.ensure("__rt_alloc")?;
+        let notfound = format!("{label}_notfound");
+        self.asm.label(label);
+        self.prologue(64);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // name
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.asm.xor_rr(Reg::R8, Reg::R8);
+        self.call_import("kernel32.dll", "GetEnvironmentVariableA");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, &notfound);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rax); // size with NUL
+        self.asm.call_label("__rt_alloc");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // buffer
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -24));
+        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -16));
+        self.call_import("kernel32.dll", "GetEnvironmentVariableA");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, &notfound);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
+        self.epilogue();
+        self.asm.label(&notfound);
+        self.asm.lea(Reg::Rax, Mem::rip("__rt_empty"));
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_random_int(&mut self, label: &str) -> Result<(), String> {
+        if self.target == Target::LinuxX64 {
+            return self.emit_linux_random_int(label);
+        }
+        let fail = format!("{label}_fail");
+        let ok = format!("{label}_ok");
+        let full = format!("{label}_full");
+        let done = format!("{label}_done");
+        let ret = format!("{label}_ret");
+        self.asm.label(label);
+        self.prologue(64);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // lo
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // hi
+        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -32));
+        self.asm.mov_ri(Reg::R8, 8);
+        self.asm.mov_ri(Reg::R9, 2);
+        self.call_import("bcrypt.dll", "BCryptGenRandom");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &fail);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -16));
+        self.asm.cmp_rr(Reg::Rax, Reg::R10);
+        self.asm.jcc(Cond::Le, &ok);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::R10);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rax);
+        self.asm.label(&ok);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -16));
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -8));
+        self.asm.sub_rr(Reg::Rax, Reg::R10);
+        self.asm.cmp_ri(Reg::Rax, -1);
+        self.asm.jcc(Cond::E, &full);
+        self.asm.add_ri(Reg::Rax, 1);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // range
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -24));
+        self.asm.div_r(Reg::R10);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
+        self.asm.add_rr(Reg::Rax, Reg::Rdx);
+        self.asm.jmp_label(&ret);
+        self.asm.label(&full);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
+        self.asm.jmp_label(&ret);
+        self.asm.label(&fail);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
+        self.asm.jmp_label(&done);
+        self.asm.label(&ret);
+        self.asm.label(&done);
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_time_ms(&mut self, label: &str) -> Result<(), String> {
+        if self.target == Target::LinuxX64 {
+            return self.emit_linux_time_ms(label);
+        }
+        self.asm.label(label);
+        self.prologue(32);
+        self.call_import("kernel32.dll", "GetTickCount64");
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_linux_mkdir(&mut self, label: &str) -> Result<(), String> {
+        let fail = format!("{label}_fail");
+        let ret = format!("{label}_ret");
+        self.asm.label(label);
+        self.prologue(32);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rsi);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdi);
+        self.asm.mov_rr(Reg::Rdi, Reg::Rcx);
+        self.asm.mov_ri(Reg::Rsi, 0x1ED); // 0755
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.syscall(83); // mkdir
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::L, &fail);
+        self.asm.xor_eax_eax();
+        self.asm.jmp_label(&ret);
+        self.asm.label(&fail);
+        self.asm.mov_ri(Reg::Rax, -1);
+        self.asm.label(&ret);
+        self.asm.mov_rm(Reg::Rsi, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -16));
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_linux_remove(&mut self, label: &str) -> Result<(), String> {
+        let fail = format!("{label}_fail");
+        let ret = format!("{label}_ret");
+        self.asm.label(label);
+        self.prologue(32);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rsi);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdi);
+        self.asm.mov_rr(Reg::Rdi, Reg::Rcx);
+        self.syscall(87); // unlink
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::L, &fail);
+        self.asm.xor_eax_eax();
+        self.asm.jmp_label(&ret);
+        self.asm.label(&fail);
+        self.asm.mov_ri(Reg::Rax, -1);
+        self.asm.label(&ret);
+        self.asm.mov_rm(Reg::Rsi, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -16));
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_linux_getenv(&mut self, label: &str) -> Result<(), String> {
+        self.ensure("__rt_args_init")?;
+        let next = format!("{label}_next");
+        let cmp = format!("{label}_cmp");
+        let name_end = format!("{label}_name_end");
+        let advance = format!("{label}_advance");
+        let notfound = format!("{label}_notfound");
+        let ret = format!("{label}_ret");
+        self.asm.label(label);
+        self.prologue(64);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rsi);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rdi);
+        self.asm.call_label("__rt_args_init");
+        self.asm.mov_rm(Reg::R11, Mem::rip("__rt_argc"));
+        self.asm.inc_r(Reg::R11);
+        self.asm.shl_ri(Reg::R11, 3);
+        self.asm.mov_rm(Reg::R10, Mem::rip("__rt_argv"));
+        self.asm.add_rr(Reg::R11, Reg::R10);
+        self.asm.label(&next);
+        self.asm.mov_rm(Reg::R9, Mem::base(Reg::R11, 0));
+        self.asm.test_rr(Reg::R9, Reg::R9);
+        self.asm.jcc(Cond::E, &notfound);
+        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -8));
+        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.label(&cmp);
+        self.asm
+            .movzx_rm8(Reg::R10, Mem::index(Reg::R8, Reg::Rcx, 1, 0));
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::E, &name_end);
+        self.asm
+            .movzx_rm8(Reg::Rdx, Mem::index(Reg::R9, Reg::Rcx, 1, 0));
+        self.asm.cmp_rr(Reg::R10, Reg::Rdx);
+        self.asm.jcc(Cond::Ne, &advance);
+        self.asm.inc_r(Reg::Rcx);
+        self.asm.jmp_label(&cmp);
+        self.asm.label(&name_end);
+        self.asm
+            .movzx_rm8(Reg::R10, Mem::index(Reg::R9, Reg::Rcx, 1, 0));
+        self.asm.cmp_ri(Reg::R10, 61); // '='
+        self.asm.jcc(Cond::Ne, &advance);
+        self.asm.mov_rr(Reg::Rax, Reg::R9);
+        self.asm.add_rr(Reg::Rax, Reg::Rcx);
+        self.asm.add_ri(Reg::Rax, 1);
+        self.asm.jmp_label(&ret);
+        self.asm.label(&advance);
+        self.asm.add_ri(Reg::R11, 8);
+        self.asm.jmp_label(&next);
+        self.asm.label(&notfound);
+        self.asm.lea(Reg::Rax, Mem::rip("__rt_empty"));
+        self.asm.label(&ret);
+        self.asm.mov_rm(Reg::Rsi, Mem::base(Reg::Rbp, -16));
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -24));
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_linux_random_int(&mut self, label: &str) -> Result<(), String> {
+        let ok = format!("{label}_ok");
+        let full = format!("{label}_full");
+        let done = format!("{label}_done");
+        let ret = format!("{label}_ret");
+        self.asm.label(label);
+        self.prologue(64);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rsi);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rdi);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rdx);
+        self.asm.lea(Reg::Rdi, Mem::base(Reg::Rbp, -40));
+        self.asm.mov_ri(Reg::Rsi, 8);
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.syscall(318); // getrandom
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::L, &done);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -32));
+        self.asm.cmp_rr(Reg::Rax, Reg::R10);
+        self.asm.jcc(Cond::Le, &ok);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::R10);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax);
+        self.asm.label(&ok);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -8));
+        self.asm.sub_rr(Reg::Rax, Reg::R10);
+        self.asm.cmp_ri(Reg::Rax, -1);
+        self.asm.jcc(Cond::E, &full);
+        self.asm.add_ri(Reg::Rax, 1);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::Rax);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -48));
+        self.asm.div_r(Reg::R10);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
+        self.asm.add_rr(Reg::Rax, Reg::Rdx);
+        self.asm.jmp_label(&ret);
+        self.asm.label(&full);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.jmp_label(&ret);
+        self.asm.label(&done);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
+        self.asm.label(&ret);
+        self.asm.mov_rm(Reg::Rsi, Mem::base(Reg::Rbp, -16));
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -24));
+        self.epilogue();
+        Ok(())
+    }
+
+    fn emit_linux_time_ms(&mut self, label: &str) -> Result<(), String> {
+        self.asm.label(label);
+        self.prologue(64);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rsi);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rdi);
+        self.asm.mov_ri(Reg::Rdi, 1); // CLOCK_MONOTONIC
+        self.asm.lea(Reg::Rsi, Mem::base(Reg::Rbp, -48));
+        self.syscall(228); // clock_gettime
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -48));
+        self.asm.imul_ri(Reg::Rax, 1000);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.asm.mov_ri(Reg::R11, 1_000_000);
+        self.asm.div_r(Reg::R11);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -32));
+        self.asm.add_rr(Reg::Rax, Reg::R10);
+        self.asm.mov_rm(Reg::Rsi, Mem::base(Reg::Rbp, -16));
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -24));
+        self.epilogue();
+        Ok(())
+    }
+
+    /// `list_dir(path) -> text` on Windows via FindFirstFileA/FindNextFileA.
+    /// Two passes: the first sums the entry name lengths, the second copies the
+    /// names (separated by '\n') into one arena allocation.
+    fn emit_win_list_dir(&mut self, label: &str) -> Result<(), String> {
+        self.ensure("__rt_strlen")?;
+        self.ensure("__rt_alloc")?;
+        let empty = format!("{label}_empty");
+        let copy_path = format!("{label}_copypath");
+        let copy_done = format!("{label}_copydone");
+        let p1_loop = format!("{label}_p1loop");
+        let p1_count = format!("{label}_p1count");
+        let p1_len = format!("{label}_p1len");
+        let p1_len_done = format!("{label}_p1lendone");
+        let p1_advance = format!("{label}_p1advance");
+        let p2_loop = format!("{label}_p2loop");
+        let p2_copy = format!("{label}_p2copy");
+        let p2_nonewline = format!("{label}_p2nonewline");
+        let p2_len = format!("{label}_p2len");
+        let p2_len_done = format!("{label}_p2lendone");
+        let p2_advance = format!("{label}_p2advance");
+        let done = format!("{label}_done");
+        self.asm.label(label);
+        self.prologue(384);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -56), Reg::Rbx);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // path
+        // pattern = path + "\\*" in the arena
+        self.asm.call_label("__rt_strlen");
+        self.asm.add_ri(Reg::Rax, 3);
+        self.asm.call_label("__rt_alloc");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rax); // pattern
+        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -16));
+        self.asm.mov_rm(Reg::R9, Mem::base(Reg::Rbp, -8));
+        self.asm.xor_rr(Reg::R10, Reg::R10);
+        self.asm.label(&copy_path);
+        self.asm
+            .movzx_rm8(Reg::R11, Mem::index(Reg::R9, Reg::R10, 1, 0));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &copy_done);
+        self.asm
+            .mov_mr_byte(Mem::index(Reg::R8, Reg::R10, 1, 0), Reg::R11);
+        self.asm.inc_r(Reg::R10);
+        self.asm.jmp_label(&copy_path);
+        self.asm.label(&copy_done);
+        self.asm.mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 92); // '\\'
+        self.asm.inc_r(Reg::R10);
+        self.asm.mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 42); // '*'
+        self.asm.inc_r(Reg::R10);
+        self.asm.mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 0);
+        // pass 1: total length (name + '\n' per entry)
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -384));
+        self.call_import("kernel32.dll", "FindFirstFileA");
+        self.asm.cmp_ri(Reg::Rax, -1);
+        self.asm.jcc(Cond::E, &empty);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // handle
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -32), 0); // total
+        self.asm.label(&p1_loop);
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -340)); // cFileName
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::R10, 0));
+        self.asm.cmp_ri(Reg::R11, 46); // '.'
+        self.asm.jcc(Cond::Ne, &p1_count);
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::R10, 1));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &p1_advance);
+        self.asm.cmp_ri(Reg::R11, 46);
+        self.asm.jcc(Cond::Ne, &p1_count);
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::R10, 2));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &p1_advance);
+        self.asm.label(&p1_count);
+        self.asm.xor_rr(Reg::R9, Reg::R9);
+        self.asm.label(&p1_len);
+        self.asm
+            .movzx_rm8(Reg::R11, Mem::index(Reg::R10, Reg::R9, 1, 0));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &p1_len_done);
+        self.asm.inc_r(Reg::R9);
+        self.asm.jmp_label(&p1_len);
+        self.asm.label(&p1_len_done);
+        self.asm.add_ri(Reg::R9, 1);
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -32));
+        self.asm.add_rr(Reg::R11, Reg::R9);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::R11);
+        self.asm.label(&p1_advance);
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -384));
+        self.call_import("kernel32.dll", "FindNextFileA");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &p1_loop);
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
+        self.call_import("kernel32.dll", "FindClose");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, &empty);
+        self.asm.dec_r(Reg::Rax); // drop the last newline
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax);
+        // allocate total + 1
+        self.asm.add_ri(Reg::Rax, 1);
+        self.asm.call_label("__rt_alloc");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::Rax); // base
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::Rax); // out ptr
+        // pass 2: copy names
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -384));
+        self.call_import("kernel32.dll", "FindFirstFileA");
+        self.asm.cmp_ri(Reg::Rax, -1);
+        self.asm.jcc(Cond::E, &empty);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax);
+        self.asm.label(&p2_loop);
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -340));
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::R10, 0));
+        self.asm.cmp_ri(Reg::R11, 46);
+        self.asm.jcc(Cond::Ne, &p2_copy);
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::R10, 1));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &p2_advance);
+        self.asm.cmp_ri(Reg::R11, 46);
+        self.asm.jcc(Cond::Ne, &p2_copy);
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::R10, 2));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &p2_advance);
+        self.asm.label(&p2_copy);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -48));
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -40));
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
+        self.asm.jcc(Cond::E, &p2_nonewline);
+        self.asm.mov_mem8_imm(Mem::base(Reg::Rax, 0), 10);
+        self.asm.inc_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::Rax);
+        self.asm.label(&p2_nonewline);
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -340));
+        self.asm.xor_rr(Reg::R9, Reg::R9);
+        self.asm.label(&p2_len);
+        self.asm
+            .movzx_rm8(Reg::R11, Mem::index(Reg::R10, Reg::R9, 1, 0));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &p2_len_done);
+        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -48));
+        self.asm.mov_mr_byte(Mem::base(Reg::R8, 0), Reg::R11);
+        self.asm.inc_r(Reg::R8);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::R8);
+        self.asm.inc_r(Reg::R9);
+        self.asm.jmp_label(&p2_len);
+        self.asm.label(&p2_len_done);
+        self.asm.label(&p2_advance);
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -384));
+        self.call_import("kernel32.dll", "FindNextFileA");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &p2_loop);
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
+        self.call_import("kernel32.dll", "FindClose");
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -48));
+        self.asm.mov_mem8_imm(Mem::base(Reg::Rcx, 0), 0);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.jmp_label(&done);
+        self.asm.label(&empty);
+        self.asm.lea(Reg::Rax, Mem::rip("__rt_empty"));
+        self.asm.label(&done);
+        self.asm.mov_rm(Reg::Rbx, Mem::base(Reg::Rbp, -56));
+        self.epilogue();
+        Ok(())
+    }
+
+    /// `list_dir(path) -> text` on Linux via open(O_DIRECTORY) + getdents64.
+    /// Two passes rewind the directory: the first sums the entry name lengths,
+    /// the second copies the non-dot names separated by '\n' into the arena.
+    fn emit_linux_list_dir(&mut self, label: &str) -> Result<(), String> {
+        self.ensure("__rt_alloc")?;
+        let empty = format!("{label}_empty");
+        let ret = format!("{label}_ret");
+        let close_empty = format!("{label}_closeempty");
+        let p1_read = format!("{label}_p1read");
+        let p1_read_end = format!("{label}_p1readend");
+        let p1_loop = format!("{label}_p1loop");
+        let p1_count = format!("{label}_p1count");
+        let p1_len = format!("{label}_p1len");
+        let p1_len_done = format!("{label}_p1lendone");
+        let p1_skip = format!("{label}_p1skip");
+        let p2_read = format!("{label}_p2read");
+        let p2_read_end = format!("{label}_p2readend");
+        let p2_loop = format!("{label}_p2loop");
+        let p2_copy = format!("{label}_p2copy");
+        let p2_nonewline = format!("{label}_p2nonewline");
+        let p2_len = format!("{label}_p2len");
+        let p2_len_done = format!("{label}_p2lendone");
+        let p2_skip = format!("{label}_p2skip");
+        self.asm.label(label);
+        self.prologue(4208);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // path
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rsi);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rdi);
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_ri(Reg::Rsi, 0x10000); // O_DIRECTORY
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.syscall(2); // open
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::L, &empty);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax); // fd
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -40), 0); // total
+        self.asm.label(&p1_read);
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -32));
+        self.asm.lea(Reg::Rsi, Mem::base(Reg::Rbp, -4208));
+        self.asm.mov_ri(Reg::Rdx, 4096);
+        self.syscall(217); // getdents64
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Le, &p1_read_end);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::Rax); // n
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -56), 0); // pos
+        self.asm.label(&p1_loop);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -56));
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -48));
+        self.asm.cmp_rr(Reg::Rax, Reg::R10);
+        self.asm.jcc(Cond::Ge, &p1_read);
+        self.asm.lea(Reg::R11, Mem::base(Reg::Rbp, -4208));
+        self.asm.add_rr(Reg::R11, Reg::Rax);
+        self.asm.movzx_rm16(Reg::R10, Mem::base(Reg::R11, 16));
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -64), Reg::R10); // d_reclen
+        self.asm.lea(Reg::R8, Mem::base(Reg::R11, 19)); // d_name
+        self.asm.movzx_rm8(Reg::R9, Mem::base(Reg::R8, 0));
+        self.asm.cmp_ri(Reg::R9, 46);
+        self.asm.jcc(Cond::Ne, &p1_count);
+        self.asm.movzx_rm8(Reg::R9, Mem::base(Reg::R8, 1));
+        self.asm.test_rr(Reg::R9, Reg::R9);
+        self.asm.jcc(Cond::E, &p1_skip);
+        self.asm.cmp_ri(Reg::R9, 46);
+        self.asm.jcc(Cond::Ne, &p1_count);
+        self.asm.movzx_rm8(Reg::R9, Mem::base(Reg::R8, 2));
+        self.asm.test_rr(Reg::R9, Reg::R9);
+        self.asm.jcc(Cond::E, &p1_skip);
+        self.asm.label(&p1_count);
+        self.asm.xor_rr(Reg::R9, Reg::R9);
+        self.asm.label(&p1_len);
+        self.asm
+            .movzx_rm8(Reg::R10, Mem::index(Reg::R8, Reg::R9, 1, 0));
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::E, &p1_len_done);
+        self.asm.inc_r(Reg::R9);
+        self.asm.jmp_label(&p1_len);
+        self.asm.label(&p1_len_done);
+        self.asm.add_ri(Reg::R9, 1);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -40));
+        self.asm.add_rr(Reg::R10, Reg::R9);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::R10);
+        self.asm.label(&p1_skip);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -64));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -56));
+        self.asm.add_rr(Reg::Rax, Reg::R10);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -56), Reg::Rax);
+        self.asm.jmp_label(&p1_loop);
+        self.asm.label(&p1_read_end);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, &close_empty);
+        self.asm.dec_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::Rax);
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -32));
+        self.asm.xor_rr(Reg::Rsi, Reg::Rsi);
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.syscall(8); // lseek to start
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.add_ri(Reg::Rax, 1);
+        self.asm.call_label("__rt_alloc");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -72), Reg::Rax); // base
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -80), Reg::Rax); // out ptr
+        self.asm.label(&p2_read);
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -32));
+        self.asm.lea(Reg::Rsi, Mem::base(Reg::Rbp, -4208));
+        self.asm.mov_ri(Reg::Rdx, 4096);
+        self.syscall(217);
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Le, &p2_read_end);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::Rax);
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -56), 0);
+        self.asm.label(&p2_loop);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -56));
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -48));
+        self.asm.cmp_rr(Reg::Rax, Reg::R10);
+        self.asm.jcc(Cond::Ge, &p2_read);
+        self.asm.lea(Reg::R11, Mem::base(Reg::Rbp, -4208));
+        self.asm.add_rr(Reg::R11, Reg::Rax);
+        self.asm.movzx_rm16(Reg::R10, Mem::base(Reg::R11, 16));
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -64), Reg::R10);
+        self.asm.lea(Reg::R8, Mem::base(Reg::R11, 19));
+        self.asm.movzx_rm8(Reg::R9, Mem::base(Reg::R8, 0));
+        self.asm.cmp_ri(Reg::R9, 46);
+        self.asm.jcc(Cond::Ne, &p2_copy);
+        self.asm.movzx_rm8(Reg::R9, Mem::base(Reg::R8, 1));
+        self.asm.test_rr(Reg::R9, Reg::R9);
+        self.asm.jcc(Cond::E, &p2_skip);
+        self.asm.cmp_ri(Reg::R9, 46);
+        self.asm.jcc(Cond::Ne, &p2_copy);
+        self.asm.movzx_rm8(Reg::R9, Mem::base(Reg::R8, 2));
+        self.asm.test_rr(Reg::R9, Reg::R9);
+        self.asm.jcc(Cond::E, &p2_skip);
+        self.asm.label(&p2_copy);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -80));
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -72));
+        self.asm.cmp_rr(Reg::Rax, Reg::R10);
+        self.asm.jcc(Cond::E, &p2_nonewline);
+        self.asm.mov_mem8_imm(Mem::base(Reg::Rax, 0), 10);
+        self.asm.inc_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -80), Reg::Rax);
+        self.asm.label(&p2_nonewline);
+        self.asm.xor_rr(Reg::R9, Reg::R9);
+        self.asm.label(&p2_len);
+        self.asm
+            .movzx_rm8(Reg::R10, Mem::index(Reg::R8, Reg::R9, 1, 0));
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::E, &p2_len_done);
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -80));
+        self.asm.mov_mr_byte(Mem::base(Reg::R11, 0), Reg::R10);
+        self.asm.inc_r(Reg::R11);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -80), Reg::R11);
+        self.asm.inc_r(Reg::R9);
+        self.asm.jmp_label(&p2_len);
+        self.asm.label(&p2_len_done);
+        self.asm.label(&p2_skip);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -64));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -56));
+        self.asm.add_rr(Reg::Rax, Reg::R10);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -56), Reg::Rax);
+        self.asm.jmp_label(&p2_loop);
+        self.asm.label(&p2_read_end);
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -80));
+        self.asm.mov_mem8_imm(Mem::base(Reg::Rcx, 0), 0);
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -32));
+        self.syscall(3); // close
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -72));
+        self.asm.jmp_label(&ret);
+        self.asm.label(&close_empty);
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -32));
+        self.syscall(3);
+        self.asm.label(&empty);
+        self.asm.lea(Reg::Rax, Mem::rip("__rt_empty"));
+        self.asm.label(&ret);
+        self.asm.mov_rm(Reg::Rsi, Mem::base(Reg::Rbp, -16));
+        self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -24));
         self.epilogue();
         Ok(())
     }
