@@ -224,7 +224,7 @@ impl<'a> RuntimeGen<'a> {
         self.ensure("__rt_utf8_offset")?;
         self.ensure("__rt_utf8_seqlen")?;
         self.asm.label("__rt_text_index");
-        self.prologue(32);
+        self.prologue(64);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
         self.asm.call_label("__rt_utf8_offset");
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -8));
@@ -285,7 +285,7 @@ impl<'a> RuntimeGen<'a> {
         self.ensure("__rt_strlen")?;
         self.ensure("__rt_utf8_offset")?;
         self.asm.label("__rt_utf8_sub");
-        self.prologue(96);
+        self.prologue(128);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // text
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // start
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8); // count
@@ -779,7 +779,7 @@ impl<'a> RuntimeGen<'a> {
         self.add_data("__rt_inf", b"inf\0", 1)?;
         self.add_data("__rt_neginf", b"-inf\0", 1)?;
         self.asm.label("__rt_f64_to_str");
-        self.prologue(128);
+        self.prologue(160);
         // Classify NaN and infinity before converting to an integer.
         self.asm.mov_rr(Reg::R10, Reg::Rcx);
         self.asm.shr_ri(Reg::R10, 52);
@@ -1074,7 +1074,7 @@ impl<'a> RuntimeGen<'a> {
         let bad = format!("{label}_bad");
         let ret = format!("{label}_return");
         self.asm.label(label);
-        self.prologue(32);
+        self.prologue(64);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // text
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -16), 0); // negative flag
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -24), 0); // overflow flag

@@ -210,7 +210,7 @@ impl<'a> RuntimeGen<'a> {
         let p2_close = format!("{label}_p2close");
         let done = format!("{label}_done");
         self.asm.label(label);
-        self.prologue(384);
+        self.prologue(448);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -56), Reg::Rbx);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // path
         // pattern = path + "\\*" in the arena

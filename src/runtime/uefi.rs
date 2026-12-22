@@ -186,7 +186,7 @@ impl<'a> RuntimeGen<'a> {
     pub(crate) fn emit_uefi_console_read(&mut self) -> Result<(), String> {
         self.ensure("__rt_uefi_putc")?;
         self.asm.label("__rt_uefi_console_read");
-        self.prologue(96);
+        self.prologue(128);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -24), 0);
