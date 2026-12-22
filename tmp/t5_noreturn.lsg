@@ -1,9 +1,0 @@
-fn f() -> integer
-    match 1
-    case 1
-        return 7
-    end
-end
-fn main()
-    println(f())
-end

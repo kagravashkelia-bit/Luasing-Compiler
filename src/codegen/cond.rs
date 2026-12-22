@@ -209,7 +209,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             _ => None,
         };
         // A variable that folds to a compile-time literal (e.g. a `constant`)
-        // is an immediate here too ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â pinned reads of it would be wrong if the
+        // is an immediate here too — pinned reads of it would be wrong if the
         // literal shadowed the register, so treat folded vars as immediates.
         let lhs_imm = self
             .imm_operand(lhs)

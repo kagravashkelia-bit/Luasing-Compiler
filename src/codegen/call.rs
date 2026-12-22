@@ -96,13 +96,24 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.used.insert(text_builtin);
                     self.call_label(&text_builtin.label());
                 }
+                Type::Ptr(_) => {
+                    // Print pointers as lowercase hexadecimal addresses
+                    // without a prefix (same convention as to_hex).
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.c.used.insert(Builtin::ToHex);
+                    self.c.traps.insert(TrapKind::Arena);
+                    self.call_label(&Builtin::ToHex.label());
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.c.used.insert(text_builtin);
+                    self.call_label(&text_builtin.label());
+                }
                 Type::Array(_) | Type::IntArray(_) => {
                     return Err(self.c.err(
                         arg.span(),
                         "print/println expects integer, boolean or text; index the array or use 'len'/'to_text'",
                     ));
                 }
-                Type::Void => unreachable!(),
+                Type::Void | Type::Byte => unreachable!(),
             }
         }
         Ok(Type::Void)
@@ -241,7 +252,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             let t = self.compile_expr(a)?;
             let t = self.coerce_int_to_real(t, &sig.params[i]);
-            if t != sig.params[i] {
+            if !Self::assignable(&t, &sig.params[i]) {
                 return Err(self.c.err(
                     a.span(),
                     &format!(
@@ -311,7 +322,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// into, so those are rejected with a message that says why.
     pub(crate) fn compile_out_arg(&mut self, a: &Expr, want: &Type, i: usize) -> Result<(), String> {
         let check = |t: Type, span: Span| -> Result<(), String> {
-            if t != *want {
+            if !Self::assignable(&t, want) {
                 return Err(self.c.err(
                     span,
                     &format!(
@@ -393,7 +404,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.compile_expr(index)?;
                 self.bounds_check(match var.ty {
                     Type::IntArray(n) | Type::Array(n) => n,
-                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str => unreachable!(),
+                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str | Type::Ptr(_) | Type::Byte => unreachable!(),
                 });
                 self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                 self.array_base(&var, Reg::Rax);

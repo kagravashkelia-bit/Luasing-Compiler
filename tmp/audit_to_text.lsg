@@ -1,5 +1,0 @@
-fn main()
-    bytes[4] b = [65, 66, 67, 68]
-    println(to_text(b))
-    println(b[3])
-end

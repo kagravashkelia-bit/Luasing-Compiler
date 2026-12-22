@@ -288,6 +288,19 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
+    /// Force a pinned scalar back to its stack slot for the rest of the
+    /// function. Called after `&name` so writes through the resulting pointer
+    /// are visible to later reads. The caller spills the register first
+    /// (`materialize_for_out`); the register stays reserved but unused.
+    pub(crate) fn demote_pinned(&mut self, name: &str) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(v) = scope.get_mut(name) {
+                v.reg = None;
+                return;
+            }
+        }
+    }
+
     pub(crate) fn var_ty(&self, v: &Option<VarInfo>) -> Option<Type> {
         v.as_ref().map(|x| x.ty.clone())
     }

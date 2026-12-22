@@ -73,6 +73,14 @@ pub enum Builtin {
     GetEnv,
     RandomInt,
     TimeMs,
+    Malloc,
+    Calloc,
+    Realloc,
+    Free,
+    MemCopy,
+    MemSet,
+    PtrToInt,
+    IntToPtr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +89,7 @@ pub enum ParamTy {
     Bool,
     Str,
     Bytes,
+    Ptr,
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +147,14 @@ impl Builtin {
             "getenv" => Builtin::GetEnv,
             "random_integer" => Builtin::RandomInt,
             "time_ms" => Builtin::TimeMs,
+            "malloc" => Builtin::Malloc,
+            "calloc" => Builtin::Calloc,
+            "realloc" => Builtin::Realloc,
+            "free" => Builtin::Free,
+            "mem_copy" => Builtin::MemCopy,
+            "mem_set" => Builtin::MemSet,
+            "pointer_to_integer" => Builtin::PtrToInt,
+            "integer_to_pointer" => Builtin::IntToPtr,
             _ => return None,
         })
     }
@@ -198,6 +215,14 @@ impl Builtin {
             Builtin::GetEnv => "getenv",
             Builtin::RandomInt => "random_integer",
             Builtin::TimeMs => "time_ms",
+            Builtin::Malloc => "malloc",
+            Builtin::Calloc => "calloc",
+            Builtin::Realloc => "realloc",
+            Builtin::Free => "free",
+            Builtin::MemCopy => "mem_copy",
+            Builtin::MemSet => "mem_set",
+            Builtin::PtrToInt => "pointer_to_integer",
+            Builtin::IntToPtr => "integer_to_pointer",
         }
     }
 
@@ -366,6 +391,38 @@ impl Builtin {
                 params: &[],
                 ret: Type::Int,
             },
+            Builtin::Malloc => Spec {
+                params: &[ParamTy::Int],
+                ret: Type::Ptr(Box::new(Type::Byte)),
+            },
+            Builtin::Calloc => Spec {
+                params: &[ParamTy::Int, ParamTy::Int],
+                ret: Type::Ptr(Box::new(Type::Byte)),
+            },
+            Builtin::Realloc => Spec {
+                params: &[ParamTy::Ptr, ParamTy::Int],
+                ret: Type::Ptr(Box::new(Type::Byte)),
+            },
+            Builtin::Free => Spec {
+                params: &[ParamTy::Ptr],
+                ret: Type::Void,
+            },
+            Builtin::MemCopy => Spec {
+                params: &[ParamTy::Ptr, ParamTy::Ptr, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::MemSet => Spec {
+                params: &[ParamTy::Ptr, ParamTy::Int, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::PtrToInt => Spec {
+                params: &[ParamTy::Ptr],
+                ret: Type::Int,
+            },
+            Builtin::IntToPtr => Spec {
+                params: &[ParamTy::Int],
+                ret: Type::Ptr(Box::new(Type::Byte)),
+            },
         }
     }
 
@@ -426,6 +483,14 @@ impl Builtin {
                     | Builtin::GetEnv
                     | Builtin::RandomInt
                     | Builtin::TimeMs
+                    | Builtin::Malloc
+                    | Builtin::Calloc
+                    | Builtin::Realloc
+                    | Builtin::Free
+                    | Builtin::MemCopy
+                    | Builtin::MemSet
+                    | Builtin::PtrToInt
+                    | Builtin::IntToPtr
             ),
             Target::UefiX64 => matches!(
                 self,
@@ -460,6 +525,14 @@ impl Builtin {
                     | Builtin::StrCmp
                     | Builtin::ToHex
                     | Builtin::ToBin
+                    | Builtin::Malloc
+                    | Builtin::Calloc
+                    | Builtin::Realloc
+                    | Builtin::Free
+                    | Builtin::MemCopy
+                    | Builtin::MemSet
+                    | Builtin::PtrToInt
+                    | Builtin::IntToPtr
             ),
         }
     }
@@ -559,6 +632,7 @@ struct RuntimeGen<'a> {
 
 
 mod fs;
+mod heap;
 mod io;
 mod linux;
 mod process;
@@ -634,6 +708,12 @@ impl<'a> RuntimeGen<'a> {
             "__rt_index_of" => self.emit_index_of_helper(),
             "__rt_memzero" => self.emit_memzero(),
             "__rt_memcpy" => self.emit_memcpy(),
+            "__rt_mem_set" => self.emit_mem_set(),
+            "__rt_heap_alloc" => self.emit_heap_alloc(),
+            "__rt_heap_free" => self.emit_heap_free(),
+            "__rt_heap_calloc" => self.emit_heap_calloc(),
+            "__rt_heap_realloc" => self.emit_heap_realloc(),
+            "__rt_ptr_identity" => self.emit_ptr_identity(),
             "__rt_i64_to_str" => self.emit_i64_to_str(),
             "__rt_f64_to_str" => self.emit_f64_to_str(),
             "__rt_to_base" => self.emit_to_base_helper(),
@@ -733,6 +813,13 @@ impl<'a> RuntimeGen<'a> {
             Builtin::GetEnv => self.emit_getenv(&label),
             Builtin::RandomInt => self.emit_random_int(&label),
             Builtin::TimeMs => self.emit_time_ms(&label),
+            Builtin::Malloc => self.emit_heap_alias(&label, "__rt_heap_alloc"),
+            Builtin::Calloc => self.emit_heap_alias(&label, "__rt_heap_calloc"),
+            Builtin::Realloc => self.emit_heap_alias(&label, "__rt_heap_realloc"),
+            Builtin::Free => self.emit_heap_alias(&label, "__rt_heap_free"),
+            Builtin::MemCopy => self.emit_heap_alias(&label, "__rt_memcpy"),
+            Builtin::MemSet => self.emit_heap_alias(&label, "__rt_mem_set"),
+            Builtin::PtrToInt | Builtin::IntToPtr => self.emit_heap_alias(&label, "__rt_ptr_identity"),
         }
     }
 

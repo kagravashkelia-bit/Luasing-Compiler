@@ -1,5 +1,0 @@
-fn main()
-    integer k = 7
-    println(file_exists("tmp/f1"))
-    println(k)
-end

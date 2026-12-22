@@ -1,7 +1,0 @@
-fn main()
-    text d = "tmp/lsdir"
-    text l = list_dir("tmp/lsdir_nope")
-    println(len(l))
-    println(d)
-    println("ok")
-end

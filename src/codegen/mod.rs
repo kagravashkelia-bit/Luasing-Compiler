@@ -598,6 +598,7 @@ struct FnCompiler<'a, 'b> {
 mod call;
 mod cond;
 mod expr;
+mod ptr;
 mod stmt;
 mod vars;
 
@@ -775,6 +776,7 @@ fn builtin_param_ok(actual: &Type, expected: ParamTy) -> bool {
         ParamTy::Bool => *actual == Type::Bool,
         ParamTy::Str => *actual == Type::Str,
         ParamTy::Bytes => matches!(actual, Type::Array(_)),
+        ParamTy::Ptr => actual.is_ptr(),
     }
 }
 
@@ -807,6 +809,10 @@ fn collect_calls_stmt(stmt: &Stmt, out: &mut Vec<String>) {
         Stmt::Assign { value, .. } => collect_calls_expr(value, out),
         Stmt::IndexAssign { index, value, .. } => {
             collect_calls_expr(index, out);
+            collect_calls_expr(value, out);
+        }
+        Stmt::DerefAssign { pointer, value, .. } => {
+            collect_calls_expr(pointer, out);
             collect_calls_expr(value, out);
         }
         Stmt::Expr { expr, .. } => collect_calls_expr(expr, out),
@@ -863,7 +869,10 @@ fn collect_calls_expr(expr: &Expr, out: &mut Vec<String>) {
                 collect_calls_expr(p, out);
             }
         }
-        Expr::ArrayRepeat(e, _, _) | Expr::Unary { expr: e, .. } => collect_calls_expr(e, out),
+        Expr::ArrayRepeat(e, _, _)
+        | Expr::Unary { expr: e, .. }
+        | Expr::Deref(e, _)
+        | Expr::AddrOf(e, _) => collect_calls_expr(e, out),
         Expr::Binary { lhs, rhs, .. } => {
             collect_calls_expr(lhs, out);
             collect_calls_expr(rhs, out);
@@ -878,7 +887,8 @@ fn collect_calls_expr(expr: &Expr, out: &mut Vec<String>) {
         | Expr::Real(..)
         | Expr::Bool(..)
         | Expr::Str(..)
-        | Expr::Var(..) => {}
+        | Expr::Var(..)
+        | Expr::Null(..) => {}
     }
 }
 

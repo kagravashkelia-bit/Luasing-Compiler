@@ -11,6 +11,14 @@ pub enum Type {
     Array(usize),
     /// `integer[N]`: N 64-bit integers on the stack.
     IntArray(usize),
+    /// `pointer` (raw byte pointer) or `pointer[T]` (typed pointer).
+    /// Pointers are 64-bit addresses; the element type gives dereference
+    /// value semantics and pointer-arithmetic scaling.
+    Ptr(Box<Type>),
+    /// A single raw byte (0..255), used as the element type of `pointer`.
+    /// User declarations spell it `pointer` / `pointer[bytes]`; reading a
+    /// byte pointer yields `integer`.
+    Byte,
     Void,
 }
 
@@ -23,6 +31,14 @@ impl Type {
             Type::Str => "text".into(),
             Type::Array(n) => format!("bytes of {n}"),
             Type::IntArray(n) => format!("integer array of {n}"),
+            Type::Byte => "byte".into(),
+            Type::Ptr(inner) => {
+                if **inner == Type::Byte {
+                    "pointer".into()
+                } else {
+                    format!("pointer[{}]", inner.name())
+                }
+            }
             Type::Void => "nothing".into(),
         }
     }
@@ -30,6 +46,41 @@ impl Type {
     /// Any stack array type (bytes or integers).
     pub fn is_array(&self) -> bool {
         matches!(self, Type::Array(_) | Type::IntArray(_))
+    }
+
+    /// Any pointer type, raw (`pointer`) or typed (`pointer[T]`).
+    pub fn is_ptr(&self) -> bool {
+        matches!(self, Type::Ptr(_))
+    }
+
+    /// Byte width of one element when this type is a pointer's target.
+    /// Raw bytes and booleans are 1 byte; integer, real, text and pointer
+    /// targets are 8 bytes.
+    pub fn ptr_elem_size(&self) -> usize {
+        match self {
+            Type::Byte | Type::Bool => 1,
+            _ => 8,
+        }
+    }
+
+    /// The type produced by reading through a pointer to this type.
+    /// `pointer` / `pointer[bytes]` yields `integer` bytes (0..255).
+    pub fn ptr_value_type(&self) -> Type {
+        match self {
+            Type::Byte => Type::Int,
+            other => other.clone(),
+        }
+    }
+
+    /// Byte size of a value of this type in memory, used by `sizeof`.
+    pub fn byte_size(&self) -> Option<usize> {
+        match self {
+            Type::Int | Type::Real | Type::Str | Type::Ptr(_) => Some(8),
+            Type::Bool | Type::Byte => Some(1),
+            Type::Array(n) => Some(*n),
+            Type::IntArray(n) => n.checked_mul(8),
+            Type::Void => None,
+        }
     }
 }
 
@@ -162,6 +213,13 @@ pub enum Stmt {
         value: Option<Expr>,
         span: Span,
     },
+    /// Store through a pointer: `*p = v`, `*p += v`.
+    DerefAssign {
+        pointer: Box<Expr>,
+        op: AssignOp,
+        value: Box<Expr>,
+        span: Span,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +269,12 @@ pub enum Expr {
     /// concatenated left to right (a `"""..."""` literal with `{expr}`).
     Interp(Vec<Expr>, Span),
     Var(String, Span),
+    /// `null`: the null pointer.
+    Null(Span),
+    /// `*p`: read the value a pointer points to.
+    Deref(Box<Expr>, Span),
+    /// `&x` or `&a[i]`: address of an addressable value.
+    AddrOf(Box<Expr>, Span),
     ArrayLit(Vec<Expr>, Span),
     ArrayRepeat(Box<Expr>, usize, Span),
     Binary {
@@ -258,6 +322,9 @@ impl Expr {
             | Expr::Str(_, s)
             | Expr::Interp(_, s)
             | Expr::Var(_, s)
+            | Expr::Null(s)
+            | Expr::Deref(_, s)
+            | Expr::AddrOf(_, s)
             | Expr::ArrayLit(_, s)
             | Expr::ArrayRepeat(_, _, s) => *s,
             Expr::Binary { span, .. }

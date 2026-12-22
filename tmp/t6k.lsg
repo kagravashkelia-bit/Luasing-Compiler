@@ -1,5 +1,0 @@
-fn main()
-    integer k = 7
-    println(len(list_dir("tmp/f0")))
-    println(k)
-end

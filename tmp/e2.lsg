@@ -1,6 +1,0 @@
-fn f(mut x: integer)
-    x = 1
-end
-fn main()
-    f(5)
-end

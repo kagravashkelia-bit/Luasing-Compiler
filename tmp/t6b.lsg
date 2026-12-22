@@ -1,4 +1,0 @@
-fn main()
-    println(len(list_dir("tmp/lsdir/a")))
-    println("after")
-end

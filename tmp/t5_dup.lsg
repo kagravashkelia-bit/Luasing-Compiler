@@ -1,8 +1,0 @@
-fn main()
-    match 1
-    case 2
-        println("a")
-    case 2
-        println("b")
-    end
-end

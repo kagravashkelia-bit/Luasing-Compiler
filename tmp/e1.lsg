@@ -1,7 +1,0 @@
-fn f(mut s: text)
-    s = "x"
-end
-fn main()
-    text t = "a"
-    f(t)
-end

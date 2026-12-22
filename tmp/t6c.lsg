@@ -1,5 +1,0 @@
-fn main()
-    text d = "tmp/lsdir"
-    println(len(list_dir(d + "/a")))
-    println("after")
-end

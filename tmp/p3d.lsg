@@ -1,9 +1,0 @@
-fn set7(mut x: integer)
-    x = 7
-end
-
-fn main()
-    integer n = 41
-    set7(n)
-    println(n)
-end

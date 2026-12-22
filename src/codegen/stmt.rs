@@ -16,6 +16,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Stmt::Let { span, .. }
             | Stmt::Assign { span, .. }
             | Stmt::IndexAssign { span, .. }
+            | Stmt::DerefAssign { span, .. }
             | Stmt::Expr { span, .. }
             | Stmt::If { span, .. }
             | Stmt::While { span, .. }
@@ -49,6 +50,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 value,
                 span,
             } => self.compile_index_assign(name, index, *op, value, *span),
+            Stmt::DerefAssign {
+                pointer,
+                op,
+                value,
+                span,
+            } => self.compile_deref_assign(pointer, *op, value, *span),
             Stmt::Expr { expr, discard, .. } => {
                 let _ = self.compile_expr(expr)?;
                 if *discard {
@@ -206,7 +213,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     let t = self.compile_expr(expr)?;
                     let ret = self.sig.ret.clone();
                     let t = self.coerce_int_to_real(t, &ret);
-                    self.expect_type(&t, &ret, expr.span(), "return value")?;
+                    self.expect_assignable(&t, &ret, expr.span(), "return value")?;
                 }
                 let ep = self.epilogue.clone();
                 self.c.asm.jmp_label(&ep);
@@ -297,7 +304,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let final_ty = match ty {
             Some(expected) => {
                 let t = self.coerce_int_to_real(t, expected);
-                self.expect_type(&t, expected, value.span(), "initializer")?;
+                self.expect_assignable(&t, expected, value.span(), "initializer")?;
                 (*expected).clone()
             }
             None => t,
@@ -770,12 +777,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if op == AssignOp::Set {
             let t = self.compile_expr(value)?;
             let t = self.coerce_int_to_real(t, &var.ty);
-            self.expect_type(&t, &var.ty, value.span(), "assignment")?;
+            self.expect_assignable(&t, &var.ty, value.span(), "assignment")?;
             if var.ty == Type::Real {
                 self.store_real_var(&var, 0);
                 return Ok(());
             }
             self.store_var(&var, Reg::Rax);
+            if var.ty.is_ptr() {
+                self.nonneg_vars.remove(name);
+                return Ok(());
+            }
             // --triton range tracking: keep `nonneg_vars` exact.
             let nonneg = self.imm_operand(value).is_some_and(|k| k >= 0)
                 || matches!(value, Expr::Var(other, _) if self.nonneg_vars.contains(other))
@@ -787,6 +798,34 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             } else {
                 self.nonneg_vars.remove(name);
             }
+            return Ok(());
+        }
+        if var.ty.is_ptr() {
+            // Pointer arithmetic assignment: p += n / p -= n (scaled by the
+            // element width). Other operators are rejected.
+            if !matches!(op, AssignOp::Add | AssignOp::Sub) {
+                return Err(self.c.err(
+                    span,
+                    "only '+=' and '-=' accept an integer on a pointer",
+                ));
+            }
+            let t = self.compile_expr(value)?;
+            if t != Type::Int {
+                return Err(self
+                    .c
+                    .err(value.span(), "the right-hand side must be 'integer'"));
+            }
+            self.scale_pointer_offset(Reg::Rax, &var.ty);
+            self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+            self.load_var(&var, Reg::Rcx);
+            if op == AssignOp::Add {
+                self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+            } else {
+                self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+            }
+            self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            self.store_var(&var, Reg::Rax);
+            self.nonneg_vars.remove(name);
             return Ok(());
         }
         if var.ty == Type::Real {
@@ -866,6 +905,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 &format!("cannot assign to a constant: {} is read-only", name),
             )
         })?;
+        if var.ty.is_ptr() {
+            return self.compile_ptr_index_assign(&var, index, op, value, span);
+        }
         let (len, elem) = match var.ty {
             Type::Array(n) => (n, 1),
             Type::IntArray(n) => (n, 8),

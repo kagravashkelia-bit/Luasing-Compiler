@@ -1,8 +1,0 @@
-fn main()
-    text d = "tmp/lsdir"
-    text l = list_dir(d)
-    println(len(l))
-    println(d)
-    println("tmp" + "/a")
-    println(d + "/a")
-end

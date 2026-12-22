@@ -58,6 +58,14 @@ const RESERVED_BUILTINS: &[&str] = &[
     "getenv",
     "random_integer",
     "time_ms",
+    "malloc",
+    "calloc",
+    "realloc",
+    "free",
+    "mem_copy",
+    "mem_set",
+    "pointer_to_integer",
+    "integer_to_pointer",
     "trim",
     "trim_start",
     "trim_end",
@@ -529,6 +537,31 @@ impl<'a> Parser<'a> {
         if self.eat(TokenKind::Nothing) {
             return Ok(Type::Void);
         }
+        if self.eat(TokenKind::Pointer) {
+            // `pointer` is a raw byte pointer (`pointer[bytes]`).
+            if !self.eat(TokenKind::LBracket) {
+                return Ok(Type::Ptr(Box::new(Type::Byte)));
+            }
+            if self.eat(TokenKind::Bytes) {
+                self.expect(TokenKind::RBracket, "']' after the pointer element type")?;
+                return Ok(Type::Ptr(Box::new(Type::Byte)));
+            }
+            let inner = self.ty()?;
+            self.expect(TokenKind::RBracket, "']' after the pointer element type")?;
+            if inner == Type::Void {
+                return Err(self.err(
+                    self.peek().span,
+                    "a pointer cannot point to 'nothing'",
+                ));
+            }
+            if inner.is_array() {
+                return Err(self.err(
+                    self.peek().span,
+                    "a pointer cannot point to a whole array; use 'pointer' for raw bytes or 'pointer[integer]'",
+                ));
+            }
+            return Ok(Type::Ptr(Box::new(inner)));
+        }
         if self.eat(TokenKind::Bytes) {
             if !self.eat(TokenKind::LBracket) {
                 return Err(self.err(
@@ -564,7 +597,7 @@ impl<'a> Parser<'a> {
         let t = self.peek();
         Err(self.err(
             t.span,
-            "expected a type: 'integer' (or 'int'), 'real' (or 'float'/'double'), 'boolean', 'text', 'bytes[N]', 'integer[N]' or 'nothing'",
+            "expected a type: 'integer' (or 'int'), 'real' (or 'float'/'double'), 'boolean', 'text', 'bytes[N]', 'integer[N]', 'pointer[T]' or 'nothing'",
         ))
     }
 
@@ -631,6 +664,7 @@ impl<'a> Parser<'a> {
                     | TokenKind::Boolean
                     | TokenKind::Text
                     | TokenKind::Bytes
+                    | TokenKind::Pointer
             );
         if declare {
             let mutable = !self.is(&TokenKind::Const);
@@ -813,28 +847,40 @@ impl<'a> Parser<'a> {
             None
         };
         if let Some(op) = op {
-            let (name, index) = match expr {
-                Expr::Var(name, _) => (name, None),
-                Expr::Index { name, index, .. } => (name, Some(*index)),
+            enum Target {
+                Var(String),
+                Index(String, Expr),
+                Deref(Expr),
+            }
+            let target = match expr {
+                Expr::Var(name, _) => Target::Var(name),
+                Expr::Index { name, index, .. } => Target::Index(name, *index),
+                Expr::Deref(inner, _) => Target::Deref(*inner),
                 other => {
                     return Err(self.err(
                         other.span(),
-                        "only a variable or an array element can be on the left of '='",
+                        "only a variable, an array/pointer element or '*pointer' can be on the left of '='",
                     ));
                 }
             };
             let value = self.expr()?;
             let span = start.join(value.span());
             self.line_end("after the assignment")?;
-            return Ok(match index {
-                Some(index) => Stmt::IndexAssign {
+            return Ok(match target {
+                Target::Index(name, index) => Stmt::IndexAssign {
                     name,
                     index,
                     op,
                     value,
                     span,
                 },
-                None => Stmt::Assign {
+                Target::Deref(pointer) => Stmt::DerefAssign {
+                    pointer: Box::new(pointer),
+                    op,
+                    value: Box::new(value),
+                    span,
+                },
+                Target::Var(name) => Stmt::Assign {
                     name,
                     op,
                     value,
@@ -1071,6 +1117,10 @@ impl<'a> Parser<'a> {
                 | TokenKind::Minus
                 | TokenKind::Not
                 | TokenKind::NotWord
+                | TokenKind::Star
+                | TokenKind::Amp
+                | TokenKind::Null
+                | TokenKind::Sizeof
                 | TokenKind::Zero
         )
     }
@@ -1346,6 +1396,20 @@ impl<'a> Parser<'a> {
             self.leave();
             return Err(self.err(start, "the 'not' keyword was removed; use '!'"));
         }
+        if self.eat(TokenKind::Star) {
+            // Dereference: `*p`.
+            let e = self.unary()?;
+            let span = start.join(e.span());
+            self.leave();
+            return Ok(Expr::Deref(Box::new(e), span));
+        }
+        if self.eat(TokenKind::Amp) {
+            // Address of: `&x`, `&a[i]`, `&*p`.
+            let e = self.unary()?;
+            let span = start.join(e.span());
+            self.leave();
+            return Ok(Expr::AddrOf(Box::new(e), span));
+        }
         let e = self.primary()?;
         self.leave();
         Ok(e)
@@ -1417,6 +1481,16 @@ impl<'a> Parser<'a> {
                 }
                 let end = self.expect(TokenKind::RBracket, "']'")?.span;
                 Ok(Expr::ArrayLit(items, tok.span.join(end)))
+            }
+            TokenKind::Null => Ok(Expr::Null(tok.span)),
+            TokenKind::Sizeof => {
+                self.expect(TokenKind::LParen, "'(' after 'sizeof'")?;
+                let t = self.ty()?;
+                let end = self.expect(TokenKind::RParen, "')' after the sizeof type")?.span;
+                match t.byte_size() {
+                    Some(n) => Ok(Expr::Int(n as i64, tok.span.join(end))),
+                    None => Err(self.err(tok.span, "'sizeof' cannot measure 'nothing'")),
+                }
             }
             TokenKind::Zero => Err(self.err(
                 tok.span,
@@ -1557,6 +1631,9 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::Boolean => "'boolean'".into(),
         TokenKind::Text => "'text'".into(),
         TokenKind::Bytes => "'bytes'".into(),
+        TokenKind::Pointer => "'pointer'".into(),
+        TokenKind::Null => "'null'".into(),
+        TokenKind::Sizeof => "'sizeof'".into(),
         TokenKind::Nothing => "'nothing'".into(),
         TokenKind::And => "'and'".into(),
         TokenKind::Or => "'or'".into(),

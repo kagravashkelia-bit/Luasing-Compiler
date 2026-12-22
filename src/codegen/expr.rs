@@ -33,6 +33,50 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         ))
     }
 
+    /// Pointer types are mutually compatible (like C's `void *` conversions),
+    /// so any pointer expression can initialize or be returned as any pointer
+    /// type. All other types must match exactly.
+    pub(crate) fn assignable(actual: &Type, expected: &Type) -> bool {
+        actual == expected || (actual.is_ptr() && expected.is_ptr())
+    }
+
+    pub(crate) fn expect_assignable(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        span: Span,
+        what: &str,
+    ) -> Result<(), String> {
+        if Self::assignable(actual, expected) {
+            return Ok(());
+        }
+        self.expect_type(actual, expected, span, what)
+    }
+
+    /// Load one value of pointer element type `elem` from `mem` into RAX
+    /// (or XMM0 for `real`) and return its language type.
+    pub(crate) fn load_ptr_elem(&mut self, elem: &Type, mem: Mem) -> Type {
+        match elem {
+            Type::Byte => {
+                self.c.asm.movzx_rm8(Reg::Rax, mem);
+                Type::Int
+            }
+            Type::Bool => {
+                self.c.asm.movzx_rm8(Reg::Rax, mem);
+                Type::Bool
+            }
+            Type::Real => {
+                self.c.asm.mov_rm(Reg::Rax, mem);
+                self.c.asm.movq_xmm_r(0, Reg::Rax);
+                Type::Real
+            }
+            other => {
+                self.c.asm.mov_rm(Reg::Rax, mem);
+                other.clone()
+            }
+        }
+    }
+
     /// Read a top-level constant as an expression. Scalars are folded to an
     /// immediate; text becomes a pointer to an interned literal; an integer
     /// array becomes the address of its read-only data.
@@ -171,6 +215,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 Ok(Type::Str)
             }
+            Expr::Null(_) => {
+                self.c.asm.xor_eax_eax();
+                Ok(Type::Ptr(Box::new(Type::Byte)))
+            }
+            Expr::Deref(inner, span) => {
+                let t = self.compile_expr(inner)?;
+                let Type::Ptr(elem) = t else {
+                    return Err(self.c.err(
+                        inner.span(),
+                        &format!("cannot dereference a value of type {}", t.name()),
+                    ));
+                };
+                let _ = span;
+                Ok(self.load_ptr_elem(&elem, Mem::base(Reg::Rax, 0)))
+            }
+            Expr::AddrOf(target, span) => self.compile_addr_of(target, *span),
             Expr::ArrayLit(_, span) | Expr::ArrayRepeat(_, _, span) => Err(self.c.err(
                 *span,
                 "an array literal can only initialize a local variable",
@@ -190,6 +250,19 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                     },
                 };
+                if let Type::Ptr(elem) = var.ty.clone() {
+                    // Pointer indexing: p[i] has no bounds check and scales
+                    // the integer index by the element width.
+                    let t = self.compile_expr(index)?;
+                    if t != Type::Int {
+                        return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                    }
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.load_var(&var, Reg::Rdx);
+                    let scale = elem.ptr_elem_size() as u8;
+                    let mem = Mem::index(Reg::Rdx, Reg::Rcx, scale, 0);
+                    return Ok(self.load_ptr_elem(&elem, mem));
+                }
                 let (len, elem) = match var.ty {
                     Type::Array(n) => (n, 1),
                     Type::IntArray(n) => (n, 8),
@@ -394,6 +467,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Expr::Bool(..) => Some(Type::Bool),
             Expr::Str(..) => Some(Type::Str),
             Expr::Interp(..) => Some(Type::Str),
+            Expr::Null(..) => Some(Type::Ptr(Box::new(Type::Byte))),
+            Expr::Deref(inner, _) => match self.static_ty(inner) {
+                Some(Type::Ptr(elem)) => Some(elem.ptr_value_type()),
+                _ => None,
+            },
             Expr::Var(name, _) => self
                 .lookup(self.fold_name(name))
                 .map(|v| v.ty.clone())
@@ -475,7 +553,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// instruccion (literal, variable o comparacion de un literal), 2 = resto.
     pub(crate) fn expr_cost(&self, e: &Expr) -> u8 {
         match e {
-            Expr::Int(..) | Expr::Real(..) | Expr::Bool(..) => 0,
+            Expr::Int(..) | Expr::Real(..) | Expr::Bool(..) | Expr::Null(..) => 0,
             Expr::Var(name, _) => {
                 if self.fold_int(name).is_some() {
                     0
@@ -491,7 +569,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             | Expr::ArrayRepeat(..)
             | Expr::Assign { .. }
             | Expr::IndexAssign { .. }
-            | Expr::Unary { .. } => 2,
+            | Expr::Unary { .. }
+            | Expr::Deref(..)
+            | Expr::AddrOf(..) => 2,
             Expr::Binary { op, lhs, rhs, .. } => {
                 if self.const_int_checked(e).is_some() {
                     return 0;
@@ -535,7 +615,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             | Expr::ArrayLit(..)
             | Expr::ArrayRepeat(..)
             | Expr::Assign { .. }
-            | Expr::IndexAssign { .. } => None,
+            | Expr::IndexAssign { .. }
+            | Expr::Null(..)
+            | Expr::Deref(..)
+            | Expr::AddrOf(..) => None,
             Expr::Binary { op, lhs, rhs, .. } => {
                 let a = self.const_int(lhs, depth + 1)?;
                 let b = self.const_int(rhs, depth + 1)?;
@@ -762,7 +845,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             // pure (index), so it falls through. Both operands must be
             // pure register trees (vars/immediates/arith only): compile
             // lhs to Rcx, rhs to R8, then the same emit_arith* helpers the
-            // general path uses ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â but with zero stack traffic. Types are
+            // general path uses — but with zero stack traffic. Types are
             // checked via static_ty first so no invalid tree gets through.
             if matches!(
                 op,
@@ -905,6 +988,89 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let rt = self.compile_expr(rhs)?;
         if rt == Type::Void || rt.is_array() {
             return Err(self.c.err(rhs.span(), "invalid type in a binary operation"));
+        }
+        // Pointer arithmetic and comparisons. Both operands are already
+        // evaluated: the left one sits on the expression stack and the
+        // right one is in RAX.
+        if lt.is_ptr() || rt.is_ptr() {
+            match op {
+                BinOp::Add | BinOp::Sub => {
+                    if op == BinOp::Add && lt.is_ptr() && rt == Type::Int {
+                        self.scale_pointer_offset(Reg::Rax, &lt);
+                        self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                        self.pop_reg(Reg::Rcx, span)?;
+                        self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                        return Ok(lt);
+                    }
+                    if op == BinOp::Add && rt.is_ptr() && lt == Type::Int {
+                        self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                        self.pop_reg(Reg::Rcx, span)?;
+                        self.scale_pointer_offset(Reg::Rcx, &rt);
+                        self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                        return Ok(rt);
+                    }
+                    if op == BinOp::Sub && lt.is_ptr() && rt == Type::Int {
+                        self.scale_pointer_offset(Reg::Rax, &lt);
+                        self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                        self.pop_reg(Reg::Rcx, span)?;
+                        self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                        return Ok(lt);
+                    }
+                    if op == BinOp::Sub && lt.is_ptr() && rt.is_ptr() {
+                        self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                        self.pop_reg(Reg::Rcx, span)?;
+                        self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                        let size = match &lt {
+                            Type::Ptr(elem) => elem.ptr_elem_size(),
+                            _ => 1,
+                        };
+                        if size == 8 {
+                            self.c.asm.sar_ri(Reg::Rax, 3);
+                        } else if size > 1 {
+                            self.c.asm.mov_ri(Reg::R10, size as i64);
+                            self.c.asm.cqo();
+                            self.c.asm.idiv_r(Reg::R10);
+                        }
+                        return Ok(Type::Int);
+                    }
+                    return Err(self.c.err(
+                        span,
+                        "pointer arithmetic needs a pointer and an integer, or two pointers of the same element type",
+                    ));
+                }
+                BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    if !(lt.is_ptr() && rt.is_ptr()) {
+                        return Err(self.c.err(
+                            span,
+                            "a pointer can only be compared with another pointer (use 'null' for the null pointer)",
+                        ));
+                    }
+                    let cond = match op {
+                        BinOp::Eq => Cond::E,
+                        BinOp::NotEq => Cond::Ne,
+                        BinOp::Lt => Cond::B,
+                        BinOp::Le => Cond::Be,
+                        BinOp::Gt => Cond::A,
+                        _ => Cond::Ae,
+                    };
+                    self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.c.asm.cmp_rr(Reg::Rcx, Reg::R8);
+                    self.c.asm.setcc_al(cond);
+                    self.c.asm.movzx_eax_al();
+                    return Ok(Type::Bool);
+                }
+                _ => {
+                    return Err(self.c.err(
+                        span,
+                        "this operator does not accept pointer operands",
+                    ));
+                }
+            }
         }
         match op {
             BinOp::Eq | BinOp::NotEq => {

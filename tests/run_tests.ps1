@@ -64,6 +64,8 @@ $lang = [ordered]@{
     'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
     'mutscalar'  = @('42', '43', '2.5', 'true', 'false', '30', '2', '1', '10', '12', '105');
     'consts'     = @('42', 'luasing', 'true', '7', '7', '8', '9')
+    'pointers'   = @('10', '20', '25', '26', '10', '3', '30', '2', 'false', 'true', 'true', 'true', '5', 'true', 'hola', '65', '66', 'false', 'true', '8', '8', '1', '8', '16', '24', '8')
+    'heap'       = @('false', 'false', '10', '20', '30', '40', 'false', '0', '0', '200', '90', '90', '90', 'false', '18', '123', 'true', 'true')
 }
 foreach ($name in $lang.Keys) {
     $src = Join-Path $tests "lang/$name.lsg"
