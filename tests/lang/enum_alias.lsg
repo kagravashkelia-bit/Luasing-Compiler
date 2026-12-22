@@ -1,0 +1,25 @@
+# An alias of an enum keeps the enum identity: F.member works as a value
+# and as a case label.
+enum E
+    a = 3
+    b = 7
+end
+alias F = E
+task pick(x: F) -> integer
+    match x
+        case F.a
+            give 10
+        case F.b
+            give 20
+        otherwise
+            give 0
+    end
+end
+task main()
+    make v: F = F.a
+    say(F.a)
+    say(F.b)
+    say(pick(v))
+    say(pick(7))
+    say(v + F.b)
+end

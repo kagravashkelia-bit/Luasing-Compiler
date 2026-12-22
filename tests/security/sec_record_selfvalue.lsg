@@ -1,0 +1,7 @@
+record P
+    next: P
+    v: integer
+end
+task main()
+    say(1)
+end

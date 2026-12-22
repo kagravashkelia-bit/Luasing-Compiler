@@ -1,0 +1,25 @@
+# A record may reference itself through pointer[Name]; the pointer element
+# size is the final record size (16 here: pointer + integer).
+record P
+    next: pointer[P]
+    v: integer
+end
+task main()
+    make b: P = P(null, 2)
+    make a: P = P(&b, 1)
+    make cur: pointer[P] = &a
+    make total: integer = 0
+    while cur != null
+        total = total + (*cur).v
+        cur = (*cur).next
+    end
+    say(total)
+    say(sizeof(P))
+    make raw: pointer = malloc(64)
+    make arr: pointer[P] = integer_to_pointer(pointer_to_integer(raw))
+    arr[1].v = 42
+    arr[0].v = 7
+    say(arr[1].v)
+    say(arr[0].v)
+    free(raw)
+end

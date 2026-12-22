@@ -132,6 +132,8 @@ $lang = [ordered]@{
     'global_nest' = @('7');
     'local_later_type' = @('2');
     'ptr_compound_order' = @('11', '9', '10', '10', '11', '3.5', '7');
+    'record_selfref' = @('3', '16', '42', '7');
+    'enum_alias' = @('3', '7', '10', '20', '10');
     'utf8_invalid' = @('2', '255', '97', '1', '255', 'a', '1', '2', '128', '97', '128', '1', '3', '195', '40', '120', '2', 'x', '(', '3', '3', '128', '128', '97', '2', '97', '195', '195', '0', '3', '237', '160', '128', '2', '225', '128512', '1', '6', '192', '128', '244', '128', '1', '255', 'SECRET-0123456789-abcdefghij');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
     'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
@@ -323,7 +325,8 @@ $rejects = [ordered]@{
     'sec_alias_depth'   = 'nested 65 levels deep (compiler limit: 64)';
     'sec_global_nest'   = 'global initializer is nested too deeply (compiler limit: 96)';
     'sec_local_enum_name' = "cannot be the enum 'Color'";
-    'sec_local_record_name' = "cannot be the record 'P'"
+    'sec_local_record_name' = "cannot be the record 'P'";
+    'sec_record_selfvalue' = 'a record cannot contain itself by value; use pointer[P]'
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"

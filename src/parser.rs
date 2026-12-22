@@ -97,6 +97,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         aliases: std::rc::Rc::new(std::collections::HashMap::new()),
         records: std::rc::Rc::new(std::collections::HashMap::new()),
         enums: std::rc::Rc::new(std::collections::HashMap::new()),
+        incomplete_records: std::collections::HashSet::new(),
+        pointer_target: false,
     };
     let mut program = p.program()?;
     // Function names may not be repeated, but a prelude helper is only added
@@ -127,6 +129,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             aliases: std::rc::Rc::new(std::collections::HashMap::new()),
             records: std::rc::Rc::new(std::collections::HashMap::new()),
             enums: std::rc::Rc::new(std::collections::HashMap::new()),
+            incomplete_records: std::collections::HashSet::new(),
+            pointer_target: false,
         };
         let extra = pp.program()?;
         for f in extra.functions {
@@ -174,6 +178,31 @@ struct AliasInfo {
     depth: usize,
     /// Number of `Type` nodes in `ty`.
     size: usize,
+    /// Enum this alias names, when the alias body is (or aliases) an enum.
+    /// `ty` is `Type::Int`, so this keeps `Alias.member` and
+    /// `case Alias.member` working.
+    enum_name: Option<String>,
+}
+
+/// Replace the size of every `Struct(name, _)` inside `t` (recursing through
+/// pointers and task types) with `size`. Used to fill in the size of a
+/// self-referential record after its fields are laid out.
+fn patch_record_size(t: &mut Type, name: &str, size: usize) {
+    match t {
+        Type::Ptr(inner) => patch_record_size(inner, name, size),
+        Type::Fn(params, ret) => {
+            for p in params {
+                patch_record_size(p, name, size);
+            }
+            patch_record_size(ret, name, size);
+        }
+        Type::Struct(n, sz) => {
+            if n == name {
+                *sz = size;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Nesting depth of a type tree (a leaf counts as 1).
@@ -218,6 +247,12 @@ struct Parser<'a> {
     records: std::rc::Rc<std::collections::HashMap<String, RecordDef>>,
     /// `enum Name` member values seen so far.
     enums: std::rc::Rc<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
+    /// Records whose fields are still being parsed: a field may refer to the
+    /// record only through `pointer[Name]`, and its size is patched once the
+    /// layout is known.
+    incomplete_records: std::collections::HashSet<String>,
+    /// True while parsing the element type directly inside `pointer[...]`.
+    pointer_target: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -423,6 +458,15 @@ impl<'a> Parser<'a> {
                 let start = self.advance().span;
                 let (name, nspan) = self.take_ident("an alias name")?;
                 self.expect(TokenKind::Assign, "'=' after the alias name")?;
+                // An alias that directly names an enum (or another enum
+                // alias) keeps the enum identity for `Alias.member`.
+                let enum_name = match &self.peek().kind {
+                    TokenKind::Ident(n) if self.enums.contains_key(n) => Some(n.clone()),
+                    TokenKind::Ident(n) => {
+                        self.aliases.get(n).and_then(|a| a.enum_name.clone())
+                    }
+                    _ => None,
+                };
                 let ty = self.ty()?;
                 self.register_top_name(&mut top_names, &name, DeclKind::Alias, nspan)?;
                 let size = type_tree_size(&ty);
@@ -443,7 +487,15 @@ impl<'a> Parser<'a> {
                         ),
                     ));
                 }
-                std::rc::Rc::make_mut(&mut self.aliases).insert(name, AliasInfo { ty, depth, size });
+                std::rc::Rc::make_mut(&mut self.aliases).insert(
+                    name,
+                    AliasInfo {
+                        ty,
+                        depth,
+                        size,
+                        enum_name,
+                    },
+                );
                 self.line_end("after the alias")?;
                 let _ = start;
                 continue;
@@ -560,6 +612,19 @@ impl<'a> Parser<'a> {
         }
         let kind = if is_union { "union" } else { "record" };
         self.line_end("after the type name")?;
+        // Register an incomplete placeholder so a field can spell
+        // `pointer[Name]`; by-value self references are rejected in ty().
+        std::rc::Rc::make_mut(&mut self.records).insert(
+            name.clone(),
+            RecordDef {
+                name: name.clone(),
+                is_union,
+                fields: Vec::new(),
+                size: 0,
+                span: start,
+            },
+        );
+        self.incomplete_records.insert(name.clone());
         let mut fields: Vec<FieldDef> = Vec::new();
         let mut offset = 0usize;
         let mut max_size = 0usize;
@@ -650,6 +715,12 @@ impl<'a> Parser<'a> {
         }
         if size == 0 {
             size = 1;
+        }
+        self.incomplete_records.remove(&name);
+        // Fill in the record's real size inside its own `pointer[Name]`
+        // field types (also inside task types that mention it).
+        for f in &mut fields {
+            patch_record_size(&mut f.ty, &name, size);
         }
         Ok(RecordDef {
             name,
@@ -1230,7 +1301,11 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RBracket, "']' after the pointer element type")?;
                 return Ok(Type::Ptr(Box::new(Type::Byte)));
             }
-            let inner = self.ty()?;
+            let was_pointer_target = self.pointer_target;
+            self.pointer_target = true;
+            let inner = self.ty();
+            self.pointer_target = was_pointer_target;
+            let inner = inner?;
             self.expect(TokenKind::RBracket, "']' after the pointer element type")?;
             if inner == Type::Void {
                 return Err(self.err(
@@ -1280,6 +1355,8 @@ impl<'a> Parser<'a> {
         }
         if self.eat(TokenKind::Fn) {
             // Function pointer type: task(integer, text) -> boolean
+            let was_pointer_target = self.pointer_target;
+            self.pointer_target = false;
             self.expect(TokenKind::LParen, "'(' after 'task' in a function type")?;
             let mut params = Vec::new();
             if !self.is(&TokenKind::RParen) {
@@ -1310,6 +1387,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
             }
+            self.pointer_target = was_pointer_target;
             return Ok(Type::Fn(params, Box::new(ret)));
         }
         if let TokenKind::Ident(name) = self.peek().kind.clone() {
@@ -1339,6 +1417,21 @@ impl<'a> Parser<'a> {
                 let ty = info.ty.clone();
                 self.advance();
                 return Ok(ty);
+            }
+            if self.incomplete_records.contains(&name) {
+                let span = self.peek().span;
+                if !self.pointer_target {
+                    return Err(self.err(
+                        span,
+                        &format!(
+                            "a record cannot contain itself by value; use pointer[{name}]"
+                        ),
+                    ));
+                }
+                self.advance();
+                // The real size is patched into the field type when the
+                // record layout is finished.
+                return Ok(Type::Struct(name, 0));
             }
             if let Some((rname, rsize)) = self.records.get(&name).map(|d| (d.name.clone(), d.size)) {
                 self.advance();
@@ -1739,12 +1832,21 @@ impl<'a> Parser<'a> {
                     let v = if matches!(self.peek().kind, TokenKind::Ident(_)) {
                         let (ename, _) = self.take_ident("an enum name")?;
                         self.expect(TokenKind::Dot, "'.' after the enum name")?;
-                        let (member, _) = self.take_ident("an enum member")?;
-                        match self.enums.get(&ename).and_then(|m| m.get(&member)) {
+                        let (member, mspan) = self.take_ident("an enum member")?;
+                        let target = if self.enums.contains_key(&ename) {
+                            Some(ename.clone())
+                        } else {
+                            self.aliases.get(&ename).and_then(|a| a.enum_name.clone())
+                        };
+                        match target
+                            .as_deref()
+                            .and_then(|t| self.enums.get(t))
+                            .and_then(|m| m.get(&member))
+                        {
                             Some(v) => *v,
                             None => {
                                 return Err(self.err(
-                                    self.peek().span,
+                                    mspan,
                                     &format!("unknown enum value {ename}.{member}"),
                                 ))
                             }
@@ -1878,6 +1980,8 @@ impl<'a> Parser<'a> {
                         aliases: std::rc::Rc::clone(&self.aliases),
                         records: std::rc::Rc::clone(&self.records),
                         enums: std::rc::Rc::clone(&self.enums),
+                        incomplete_records: self.incomplete_records.clone(),
+                        pointer_target: false,
                     };
                     let e = sub.expr()?;
                     max_depth = max_depth.max(sub.last_expr_depth);
@@ -2274,8 +2378,13 @@ impl<'a> Parser<'a> {
             if self.eat(TokenKind::Dot) {
                 let (field, fspan) = self.take_ident("a field name")?;
                 if let Expr::Var(ename, espan) = &e {
-                    if let Some(vals) = self.enums.get(ename) {
-                        if let Some(v) = vals.get(&field) {
+                    let target = if self.enums.contains_key(ename) {
+                        Some(ename.clone())
+                    } else {
+                        self.aliases.get(ename).and_then(|a| a.enum_name.clone())
+                    };
+                    if let Some(target) = target {
+                        if let Some(v) = self.enums.get(&target).and_then(|m| m.get(&field)) {
                             e = Expr::Int(*v, espan.join(fspan));
                             depth = 1;
                             self.last_expr_depth = 1;
