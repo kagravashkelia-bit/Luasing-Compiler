@@ -36,11 +36,11 @@ Verified in this environment (Luasing 0.2.0):
 - `cargo build --release`: successful.
 - `cargo test --release`: 19 passed, 0 failed (18 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **310 passed, 0 failed** with
-  QEMU/EDK2 installed (308 passed without QEMU: the two real UEFI boot checks
+- Windows/UEFI suite (`tests/run_tests.ps1`): **316 passed, 0 failed** with
+  QEMU/EDK2 installed (314 passed without QEMU: the two real UEFI boot checks
   are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): **286 passed, 0 failed**.
+  `linux-x64`): **292 passed, 0 failed**.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
   `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
   QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
@@ -521,7 +521,7 @@ they are not catchable.
 | 74 | Integer overflow |
 | 75 | Call stack budget exhausted (per-call depth/stack frame check) |
 | 76 | Null pointer dereference/store |
-| 77 | Invalid heap pointer / double free |
+| 77 | Invalid heap pointer: outside the heap, misaligned, bad header magic, capacity zero / not a multiple of 16 / larger than the heap, or a corrupted free-list link |
 
 UEFI has no process exit; traps write the message and halt.
 
@@ -550,6 +550,13 @@ Notes:
   `argc`, `arg`, `exit`, `sleep`, `system` and the file builtins are compile
   errors on `uefi-x64`. They are available on Windows and Linux; `abs`, `min`
   and `max` work on all three targets.
+- Heap trap 77 validates the pointer and header on every `free`/`realloc`
+  (capacity must be >= 16, a multiple of 16 and fit the heap, the header
+  magic must match, and free-list links must stay inside the heap). There is
+  no side table: a deliberately forged header whose capacity is reduced but
+  still a valid multiple of 16 that fits cannot be detected; restoring the
+  magic after a `free` (as in `tests/security/sec_forged_free.lsg`) traps 77
+  because the magic slot doubles as the free-list next pointer.
 - `random_integer(lo, hi)` is inclusive and swaps inverted bounds;
   `random_integer` uses `BCryptGenRandom` on Windows and `getrandom` on Linux.
 - `time_ms()` is monotonic milliseconds (`GetTickCount64` or `CLOCK_MONOTONIC`),

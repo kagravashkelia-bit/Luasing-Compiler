@@ -352,7 +352,7 @@ $c = Compile $bad (Join-Path $out 'bad_utf8.exe')
 Check 'rejects non-UTF-8 source' ((-not $c.Ok) -and ($c.Text -match 'UTF-8')) $c.Text
 
 Write-Host '== runtime security =='
-$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_mut_oob' = 70; 'sec_mut_oob_neg' = 70; 'sec_overflow' = 74; 'sec_stack' = 75; 'sec_recursion' = 75; 'sec_arena' = 73; 'sec_null' = 76; 'sec_double_free' = 77; 'sec_null_call' = 76; 'sec_free_only' = 77; 'sec_bad_capacity' = 77 }
+$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_mut_oob' = 70; 'sec_mut_oob_neg' = 70; 'sec_overflow' = 74; 'sec_stack' = 75; 'sec_recursion' = 75; 'sec_arena' = 73; 'sec_null' = 76; 'sec_double_free' = 77; 'sec_null_call' = 76; 'sec_free_only' = 77; 'sec_bad_capacity' = 77; 'sec_zero_capacity' = 77; 'sec_zero_capacity_realloc' = 77; 'sec_forged_free' = 77 }
 foreach ($name in $traps.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile (Join-Path $tests "security/$name.lsg") $exe

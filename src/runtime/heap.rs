@@ -163,6 +163,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rdx, 0));
         self.asm.test_ri(Reg::R10, 15);
         self.asm.jcc(Cond::Ne, "__rt_heap_free_bad");
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::E, "__rt_heap_free_bad");
         self.asm.mov_rr(Reg::R11, Reg::R9);
         self.asm.sub_rr(Reg::R11, Reg::Rcx);
         self.asm.cmp_rr(Reg::R10, Reg::R11);
@@ -178,6 +180,15 @@ impl<'a> RuntimeGen<'a> {
         self.asm.label("__rt_heap_free_find");
         self.asm.test_rr(Reg::R11, Reg::R11);
         self.asm.jcc(Cond::E, "__rt_heap_free_point");
+        // Every free-list link must stay inside the heap and keep the
+        // 16-byte alignment: a forged header can leave a bogus next pointer.
+        self.asm.mov_rr(Reg::Rax, Reg::R11);
+        self.asm.sub_rr(Reg::Rax, Reg::R8);
+        self.asm.jcc(Cond::L, "__rt_heap_free_bad");
+        self.asm.test_ri(Reg::Rax, 15);
+        self.asm.jcc(Cond::Ne, "__rt_heap_free_bad");
+        self.asm.cmp_rr(Reg::R11, Reg::R9);
+        self.asm.jcc(Cond::Ae, "__rt_heap_free_bad");
         self.asm.cmp_rr(Reg::R11, Reg::Rdx);
         self.asm.jcc(Cond::A, "__rt_heap_free_point");
         self.asm.mov_rr(Reg::Rcx, Reg::R11);
@@ -305,6 +316,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::R10, 0)); // capacity
         self.asm.test_ri(Reg::Rax, 15);
         self.asm.jcc(Cond::Ne, "__rt_heap_realloc_bad");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_heap_realloc_bad");
         self.asm.mov_rr(Reg::R11, Reg::R9);
         self.asm.sub_rr(Reg::R11, Reg::R10);
         self.asm.sub_ri(Reg::R11, 16);

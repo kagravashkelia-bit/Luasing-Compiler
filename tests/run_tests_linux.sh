@@ -182,6 +182,8 @@ declare -A traps=(
     [sec_overflow]=74 [sec_stack]=75 [sec_recursion]=75 [sec_arena]=73
     [sec_null]=76 [sec_double_free]=77 [sec_null_call]=76
     [sec_free_only]=77 [sec_bad_capacity]=77
+    [sec_zero_capacity]=77 [sec_zero_capacity_realloc]=77
+    [sec_forged_free]=77
 )
 for name in "${!traps[@]}"; do
     if ! compile "$tests/security/$name.lsg" "$out/$name"; then
