@@ -404,8 +404,11 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     if lower.contains("unicode escape") || lower.contains("unicode code point") {
         return Some("write a valid code point as `\\u{XXXX}`, for example `\\u{41}`".to_string());
     }
-    if lower.contains("nul") {
+    if message.contains("NUL") {
         return Some("use a `bytes[N]` buffer for binary data instead of `text`".to_string());
+    }
+    if lower.contains("global pointer needs") {
+        return Some("initialize it with `null` or `zero`".to_string());
     }
     if lower.contains("braces are not used") {
         return Some("remove the braces and close the block with `end`".to_string());

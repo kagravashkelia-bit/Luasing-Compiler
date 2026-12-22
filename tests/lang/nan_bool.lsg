@@ -1,0 +1,9 @@
+# real -> boolean is `!= 0.0`, which is true for NaN (IEEE NaN != 0.0).
+task main()
+    make n: real = 0.0 / 0.0
+    say(n as boolean)
+    say((1.0) as boolean)
+    say((0.0) as boolean)
+    say((-0.0) as boolean)
+    say((0.0 / 0.0) != 0.0)
+end

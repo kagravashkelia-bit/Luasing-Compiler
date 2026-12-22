@@ -483,11 +483,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             (Type::Bool, Type::Int) => Ok(Type::Int),
             (Type::Real, Type::Bool) => {
+                // README rule: real -> boolean is `!= 0.0`. NaN compares
+                // unordered (ZF=1, PF=1), so combine !equal with parity set.
                 self.c.asm.xor_eax_eax();
                 self.c.asm.movq_xmm_r(1, Reg::Rax);
                 self.c.asm.ucomisd(0, 1);
+                self.c.asm.setcc_al(Cond::P);
+                self.c.asm.movzx_eax_al();
+                self.c.asm.mov_rr(Reg::R11, Reg::Rax);
                 self.c.asm.setcc_al(Cond::Ne);
                 self.c.asm.movzx_eax_al();
+                self.c.asm.or_rr(Reg::Rax, Reg::R11);
                 Ok(Type::Bool)
             }
             (Type::Int, Type::Ptr(_)) | (Type::Ptr(_), Type::Int) => Ok(target.clone()),
