@@ -1,109 +1,49 @@
 # Luasing
 
-Luasing (`lsgc`) is a Rust compiler for the Luasing language. It compiles `.lsg`
-source files to native x86-64 executables without an external assembler or
-linker: it generates PE32+ images for Windows/UEFI or static ELF64 images for
-Linux. The Rust project uses no external crates.
+Luasing (`lsgc`) is a dependency-free Rust compiler for the Luasing language. It
+compiles `.lsg` source files directly to native x86-64 images: PE32+ for Windows
+and UEFI, and static ELF64 for Linux. No external assembler, linker, runtime, or
+Rust crate is used.
 
-The language syntax is English-like and compact: `task`, `make`, `give`, `when`,
-`otherwise`, `repeat`, `say` and `end`. Heterogeneous low-level features are
-first-class: typed pointers, heap allocation, records, unions, enums, aliases,
-explicit casts, function pointers and mutable globals.
+The language has a compact, English-like syntax and low-level systems features:
+typed pointers, a heap allocator, records, unions, enums, aliases, explicit
+casts, function pointers, mutable globals, and Windows DLL imports.
 
 ## Contents
 
-- [Project status](#project-status)
-- [Building the compiler](#building-the-compiler)
-- [Compiling a program](#compiling-a-program)
+- [Status](#status)
+- [Quick start](#quick-start)
+- [Command line](#command-line)
 - [Targets](#targets)
-- [Basic syntax](#basic-syntax)
+- [Syntax](#syntax)
 - [Types](#types)
-- [Functions](#functions)
+- [Tasks and functions](#tasks-and-functions)
 - [Records, unions, enums and aliases](#records-unions-enums-and-aliases)
-- [Top-level constants and globals](#top-level-constants-and-globals)
-- [Pointers, casts, function pointers and heap](#pointers-casts-function-pointers-and-heap)
+- [Constants and globals](#constants-and-globals)
+- [Pointers, casts and task pointers](#pointers-casts-and-task-pointers)
+- [Heap and memory](#heap-and-memory)
 - [Foreign tasks (FFI)](#foreign-tasks-ffi)
+- [Runtime traps](#runtime-traps)
 - [Builtins](#builtins)
 - [Tests](#tests)
-- [Known limitations](#known-limitations)
+- [Limitations](#limitations)
+- [License](#license)
 
-## Project status
+## Status
 
-The repository includes a compiler, examples, and test suites for Windows, Linux
-and UEFI. Verified in this environment:
+Verified in this environment:
 
 - `cargo build --release`: successful.
 - `cargo test`: 4 passed, 0 failed (library unit tests).
 - Windows/UEFI suite (`tests/run_tests.ps1`): 114 passed, 0 failed.
-- Linux suite (`tests/run_tests_linux.sh`): 94 passed, 0 failed (WSL with the
-  release `lsgc.exe` emitting `linux-x64`).
-- Real UEFI boots of `tests/uefi/uefi_input.lsg` and a pointer/heap record/pointer program printed the expected output.
+- Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
+  `linux-x64`): 94 passed, 0 failed.
+- UEFI target compiles `tests/uefi/uefi_input.lsg` and
+  `tests/uefi/uefi_pointers.lsg`; a real QEMU/EDK2 boot of the input test
+  printed the expected output, and a pointer/record/heap program was also
+  booted manually with the expected output.
 
-## Building the compiler
-
-Requirements: Rust/Cargo and, for running or testing targets, tools appropriate
-to the host system.
-
-```powershell
-cargo build --release
-```
-
-The generated executable is under `target/release` (for example
-`target/release/lsgc.exe` on Windows). To run through Cargo without creating a
-persistent binary:
-
-```powershell
-cargo run --release -- examples/hola.lsg -o hola.exe
-```
-
-## Compiling a program
-
-```text
-lsgc <source.lsg> [options]
-```
-
-Options:
-
-- `-o <path>` / `--output <path>`: output path.
-- `--target <target>`: `win-x64`, `linux-x64`, `uefi-x64` or `native`.
-- `--triton`: enables extra optimizations (magic-number division/remainder).
-- `-h`, `--help`; `-V`, `--version`.
-
-Examples:
-
-```powershell
-lsgc examples/hola.lsg -o hola.exe
-lsgc examples/hola.lsg --target linux-x64 -o hola
-lsgc examples/arranque.lsg --target uefi-x64 -o arranque.efi
-lsgc examples/hola.lsg --triton -o hola.exe
-```
-
-If `-o` is omitted, the output uses the target's default extension: `.exe` for
-Windows, `.efi` for UEFI, no suffix for Linux.
-
-## Targets
-
-| Target | Format | Use | Notable support |
-|---|---|---|---|
-| `win-x64` | PE32+ console | 64-bit Windows | Runtime APIs, filesystem/environment/time builtins, Windows vault. |
-| `linux-x64` | Static syscall-based ELF64 | 64-bit Linux | No libc in the output; filesystem/time builtins use raw syscalls. |
-| `uefi-x64` | PE32+ UEFI application | UEFI firmware | Compiler-emitted entry and console; no filesystem/env/random/clock builtins. |
-
-All three targets support pointers, heap allocation, casts, records, unions,
-enums, aliases, function pointers and mutable globals. The heap is a fixed
-`.bss` arena (64 MiB on Windows/Linux, 8 MiB on UEFI).
-
-## Basic syntax
-
-- Comments: `#` to end of line only.
-- Every block ends with `end`; there are no braces or semicolons.
-- Declarations read like English: `make name: type = value`.
-- Functions are `task name(params) -> type` ... `end`.
-- Return values with `give value`.
-- Conditions use `when` / `otherwise` / `otherwise when`.
-- Infinite loops use `repeat` ... `end`; `while cond ... end` and
-  `for i in start..end ... end` are also available.
-- `break` and `continue` work inside loops.
+## Quick start
 
 ```lsg
 # hello.lsg
@@ -114,64 +54,167 @@ task main()
 end
 ```
 
-Old keywords (`fn`, `return`, `if`, `else`, `loop`, `var`) are rejected with
-a message pointing to `task`, `give`, `when`, `otherwise`, `repeat` and `make`.
+```powershell
+cargo build --release
+target/release/lsgc.exe hello.lsg -o hello.exe
+hello.exe
+```
+
+Output:
+
+```text
+2 + 3 = 5
+```
+
+## Command line
+
+```text
+lsgc <source.lsg> [options]
+```
+
+Options:
+
+- `-o <path>` / `--output <path>`: output file path.
+- `--target <target>`: `win-x64`, `linux-x64`, `uefi-x64`, or `native`
+  (defaults to the host).
+- `--triton`: enables extra optimizations (magic-number signed division and
+  remainder by constants); bounds checks are still preserved.
+- `-h` / `--help`, `-V` / `--version`.
+
+If `-o` is omitted, the extension follows the target: `.exe` for Windows,
+`.efi` for UEFI, no suffix for Linux. Output is written only after successful
+compilation.
+
+## Targets
+
+| Target | Format | Notes |
+|---|---|---|
+| `win-x64` | PE32+ console executable | Windows runtime APIs emitted by the compiler; filesystem/env/time builtins; Windows vault; foreign DLL tasks. |
+| `linux-x64` | Static ELF64 executable | Raw Linux syscalls, no libc; filesystem/env/time builtins; no foreign tasks. |
+| `uefi-x64` | PE32+ UEFI application | Entry point and console services emitted by the compiler; no filesystem/env/random/clock/vault builtins; no foreign tasks. |
+
+All targets support the core language: pointers, heap, records, unions, enums,
+aliases, casts, task pointers, and mutable globals.
+
+## Syntax
+
+- Comments: `#` to end of line only. `//` and `/* ... */` are errors.
+- Blocks end with `end`; braces and semicolons are not used.
+- One statement per line.
+- Functions are declared with `task`, return with `give`.
+- Variables are declared with `make name: type = value`.
+- Conditionals use `when`, `otherwise`, and `otherwise when`.
+- Loops: `while cond`, `repeat` (infinite loop), and
+  `for name in start..end` (exclusive upper bound).
+- `break` and `continue` work inside loops.
+- `match value` with `case` arms and optional `otherwise`.
+
+Old keywords (`fn`, `return`, `if`, `else`, `loop`, `var`, `variable`,
+`function`) are rejected with a hint pointing to the new keyword.
+
+```lsg
+task main()
+    make n: integer = 0
+    for i in 0..5
+        n += i
+    end
+    say(n)                    # 10
+
+    when n > 5
+        say("big")
+    otherwise when n == 5
+        say("five")
+    otherwise
+        say("small")
+    end
+
+    make k: integer = 0
+    repeat
+        k += 1
+        when k >= 3
+            break
+        end
+    end
+    say(k)                    # 3
+end
+```
+
+`for` evaluates both bounds once, keeps the loop variable scoped to the loop,
+and makes `continue` advance the variable.
+
+`match` compares an `integer` (or enum value) against literal/enum cases,
+rejects duplicate case values, runs only the first matching arm, and accepts
+`break`, `continue` and `give` in arms.
 
 ## Types
 
-| Type | Meaning |
+| Type | Size / meaning |
 |---|---|
-| `integer` | Signed 64-bit integer (alias `int`). |
-| `real` | IEEE-754 double (aliases `float`, `double`). |
-| `boolean` | `true` / `false`, stored as 1 byte in memory. |
-| `text` | UTF-8 text value (pointer to a NUL-terminated string). |
-| `bytes[N]` | Stack byte array, `N` up to 1 MiB. |
-| `integer[N]` | Stack 64-bit integer array, `N` up to 131072. |
-| `pointer` | Raw byte pointer (`pointer[bytes]` is identical). |
-| `pointer[T]` | Typed pointer to `integer`, `real`, `boolean`, `text`, a record/union or another pointer. |
-| `record` / `union` name | Aggregate value declared at top level. |
-| `task(T1, T2) -> R` | Function pointer type (return optional). |
+| `integer` (`int`) | Signed 64-bit integer, 8 bytes in memory. |
+| `real` (`float`, `double`) | IEEE-754 double, 8 bytes. |
+| `boolean` | `true` / `false`; 1 byte in memory, scalar slots are 8 bytes. |
+| `text` | UTF-8 text pointer (NUL-terminated, no NUL inside text values). |
+| `bytes[N]` | Stack byte array, N * 1 bytes, max 1 MiB. |
+| `integer[N]` | Stack 64-bit integer array, N * 8 bytes, max 131072 elements. |
+| `pointer` | Raw byte pointer, also spelled `pointer[bytes]`. |
+| `pointer[T]` | Typed pointer; `T` may be a scalar, record/union, or another pointer. Whole-array targets are rejected. |
+| record/union name | Aggregate value with storage size from its declaration. |
 | alias name | Resolves to the aliased type. |
-| `nothing` | No return value (void). |
+| `task(T1, ...) -> R` | Function pointer type (return optional, defaults to `nothing`). |
+| `nothing` | Void / no value. |
 
-`sizeof(type)` is a compile-time integer: `integer` 8, `real` 8, `boolean` 1,
-`text` 8, `pointer` 8, `task(...)` 8, `bytes[N]` N, `integer[N]` N * 8 and a
-record/union its aligned layout size.
+`sizeof(type)` is a compile-time integer. Examples: `sizeof(integer)` = 8,
+`sizeof(real)` = 8, `sizeof(boolean)` = 1, `sizeof(text)` = 8,
+`sizeof(pointer)` = 8, `sizeof(task(integer) -> integer)` = 8,
+`sizeof(bytes[16])` = 16, `sizeof(integer[3])` = 24, and a record/union returns
+its layout size.
 
-Arrays are initialized with `[v0, v1, ...]` or `zero`; bounds are checked and
-out-of-range access traps with code 70.
+Arrays are initialized with `[v0, v1, ...]` or `zero`. Local `bytes[N]` and
+`integer[N]` accesses are bounds-checked at run time (trap 70).
 
-## Functions
+## Tasks and functions
 
 ```lsg
 task add(a: integer, b: integer) -> integer
     give a + b
 end
 
-task main()
-    say(add(2, 3))
-end
-```
-
-- At most 4 parameters per task and at most 4 arguments per call/print.
-- `main` takes no parameters and returns `integer` or `nothing`.
-- Parameters are passed by value unless marked `mut`.
-- `mut name: scalar` is an out-parameter: the caller passes a variable (or array
-  element/global) and the callee writes through a pointer to the caller's slot.
-- `mut name: bytes[N]` / `mut name: integer[N]` passes the array by pointer.
-- `mut` is not supported on `text` or records.
-- A pointer parameter without `mut` already shares its pointee: `*p = ...` and
-  `p[i] = ...` write the caller's memory.
-- Function pointers can be parameters (`f: task(integer) -> integer`) and return
-  values; call them with `f(x)`.
-
-```lsg
 task swap(mut a: integer, mut b: integer)
     make t: integer = a
     a = b
     b = t
 end
+
+task main()
+    say(add(2, 3))
+    make x: integer = 1
+    make y: integer = 2
+    swap(x, y)
+    say(x)
+    say(y)
+end
 ```
+
+- At most 4 parameters per task and 4 arguments per call or print-like call.
+- `main` takes no parameters and returns `integer` or `nothing`.
+- Normal parameters are passed by value. The callee's local copy is immutable
+  unless written through a pointer or field/array.
+- `mut` on a scalar or pointer parameter is an **out-parameter**: the caller
+  passes a variable (local, global, array element, or another `mut` parameter),
+  and the callee writes through a pointer to that slot.
+- `mut` on `bytes[N]` / `integer[N]` passes the array by pointer so the callee
+  can write elements.
+- `mut` is rejected on `text` and records; use `bytes[N]` for writable text
+  buffers and `pointer[Record]` to share a record.
+- Records can be passed and returned **by value**:
+  - A record parameter is copied into the callee's frame, so modifications do
+    not affect the caller.
+  - A record return uses a hidden destination pointer; callers can write
+    `make p: Point = make_point()`, pass the result directly, or use
+    `make_point().x`.
+- Functions may return/take pointers, task pointers, arrays only by pointer
+  argument (not by return), and records by value.
+- A non-void function must return on every path.
 
 ## Records, unions, enums and aliases
 
@@ -183,6 +226,11 @@ record Point
     y: integer
 end
 
+record Outer
+    p: Point
+    tag: integer
+end
+
 union Bits
     i: integer
     b: bytes[8]
@@ -191,30 +239,39 @@ end
 enum Color
     red
     green
-    blue
+    blue = 10
 end
 
 task main()
-    make p: Point = Point(1, 2)   # positional constructor
-    make q: Point = p             # value copy
+    make p: Point = Point(1, 2)        # positional constructor
+    make q: Point = p                  # value copy
     p.x += 10
-    say(p.x)                      # 11
-    say(q.x)                      # 1
-    make z: Point = zero          # all bytes zero
+    say(p.x)                           # 11
+    say(q.x)                           # 1
+
+    make z: Point = zero               # all bytes zero
     make pp: pointer[Point] = &p
-    pp.y = 99                     # pointer auto-dereference for fields
-    say(p.y)                      # 99
-    say(sizeof(Point))            # 16
+    pp.y = 99                          # pointer auto-dereference for fields
+    say(p.y)                           # 99
+
+    make o: Outer = Outer(Point(10, 20), 7)   # nested constructor
+    say(o.p.x)                         # 10
+    say(o.p.y)                         # 20
+    say(o.tag)                         # 7
+    say(sizeof(Point))                 # 16
 
     make bits: Bits = zero
-    bits.i = 65
-    say(bits.b[0])                # 65 (little-endian layout)
+    bits.i = 65                        # little-endian bytes
+    say(bits.b[0])                     # 65
     bits.b[1] = 66
-    say(bits.i)                   # 16961
+    say(bits.i)                        # 16961
+    say(sizeof(Bits))                  # 8
 
     make c: Color = Color.green
-    say(c)                        # 1
+    say(c)                             # 1
     match c
+    case Color.red
+        say("red")
     case Color.green
         say("green")
     otherwise
@@ -223,42 +280,54 @@ task main()
 end
 ```
 
-- Records align each field to 8 bytes for scalars/pointers/records and 1 byte
-  for booleans/byte arrays; the total size is aligned to the largest field
-  alignment. Unions put every field at offset 0 and take the largest field size.
-- Field access works on record values (`p.x`), record lvalues (`box.p.x`),
-  pointers to records (`pp.x`, same as `(*pp).x`) and pointer elements
-  (`ptr[i].x`).
-- `zero` initializes every byte to 0; `RecordName(...)` initializes fields in
-  declaration order (`union` takes one value for its first field). Nested record
-  fields accept nested constructors, record values or `zero`.
-- Record value copying (`make q: Point = p`, `q = p`, `box.p = p`) copies the
-  bytes. Records can be passed to tasks and returned from tasks by value: the
-  callee receives its own copy for parameters, and record returns use a hidden
-  destination pointer (callers can write `make q: Point = make_point()` or
-  `make_point().x`).
-- Enum members are integer constants (`Color.red` is 0, `Color.green` is 1 and
-  so on; `member = 42` sets an explicit value). An enum type name is an
-  `integer` at runtime and can be used in
-  `match` cases.
-- `alias Name = type` declares a type alias; aliases must be declared before
-  use. Aliases work for scalar, pointer, array, record and function pointer
-  types.
+Details:
 
-## Top-level constants and globals
+- Records place fields in declaration order. Alignment is 8 bytes for `real`,
+  `text`, pointer/task-pointer, nested record and `integer[N]` fields, and 1
+  byte for `integer`, `boolean` and `bytes[N]` fields. The final size is rounded
+  up to the largest field alignment (minimum 1). Unions place every field at
+  offset 0 and take the largest field size (aligned the same way).
+- `zero` fills the whole value with zero bytes.
+- `RecordName(...)` fills fields in declaration order; a `union` constructor
+  takes one value for its first field. Nested record fields accept nested
+  constructors, record values or `zero`.
+- Field access works on record lvalues (`p.x`, `box.p.x`), record temporaries
+  (`Point(1, 2).x`, `make_point().x`), pointers to records (`pp.x` and
+  `(*pp).x`), and pointer elements (`arr[i].x`).
+- Record copying works for initialization, assignment, fields, and pointer
+  elements (`make q: Point = p`, `q = p`, `box.p = p`, `arr[1] = arr[0]`).
+- Enum members are integer constants (`Color.red` = 0, `Color.green` = 1,
+  `Color.blue` = 10 in the example). An enum type name behaves as `integer` at
+  run time and can be used in `match` cases.
+- `alias Name = type` declares a type alias before use; aliases work for scalar,
+  pointer, array, record and task-pointer types.
+- Into a record field, arrays and other records can be copied/assigned; whole
+  records cannot be printed directly (print their fields).
 
-`const NAME: type = literal` is compile-time only: every use is folded to the
-literal. Supported types: `integer`, `boolean`, `text` and `integer[N]` array
-literals. Constants may be declared in any order.
+## Constants and globals
 
-`make NAME: type = literal` declares a mutable global. Globals live in `.bss`
-and are initialized once at the start of `main`; they can be read, assigned,
-passed as `mut` arguments and have their address taken.
+Top-level constants are compile-time only and may appear before or after the
+tasks that use them:
+
+```lsg
+const LIMIT: integer = 41
+const NAME: text = "luasing"
+const TABLE: integer[3] = [7, 8, 9]
+```
+
+Supported constant values: `integer`, `boolean`, `text` and `integer[N]` array
+literals. `bytes[N]`, `real` and pointer constants are not supported. Constants
+are folded into every use; locals/parameters may shadow them, but assigning to
+a constant is a compile error.
+
+Top-level mutable globals use `make NAME: type = literal`:
 
 ```lsg
 make counter: integer = 0
 make table: integer[3] = [10, 20, 30]
-make origin: Point = zero
+make origin: Point = Point(3, 4)
+make config: Outer = Outer(Point(7, 8), 9)
+make empty: Point = zero
 
 task main()
     counter += 1
@@ -267,42 +336,48 @@ task main()
     say(counter)        # 1
     say(table[1])       # 22
     say(origin.x)       # 11
+    say(config.p.y)     # 8
+    say(empty.x)        # 0
 end
 ```
 
-Supported global initializers: integer, real, boolean, text, `null` for
-pointer/task globals, array literals/`zero`, `zero` for any type, and record
-constructors (including nested constructors) such as
-`make origin: Point = Point(3, 4)`. Global arrays and records are mutable and
-can be indexed/addressed normally.
+Globals live in `.bss` and are initialized once at the start of `main`. They
+can be read, assigned, indexed, have fields accessed/assigned, be passed as
+`mut` out-arguments, and have their address taken. Supported initializers:
+integer, real, boolean, text, `null`/`zero` for pointer/task pointers, array
+literals/`zero`, and recursive record constructors/`zero`. A global record can
+also be copied/assigned field by field at run time; records and arrays cannot
+be reassigned as a whole via `=`.
 
-## Pointers, casts, function pointers and heap
+## Pointers, casts and task pointers
 
 ### Pointers
 
-- `pointer` is a raw byte pointer; `pointer[integer]`, `pointer[real]`,
-  `pointer[boolean]`, `pointer[text]`, `pointer[Record]` and nested pointer
-  types are typed pointers.
+- `pointer` is a raw byte pointer; typed pointers include
+  `pointer[integer]`, `pointer[real]`, `pointer[boolean]`, `pointer[text]`,
+  `pointer[Record]`, nested pointer types like `pointer[pointer[integer]]`, and
+  pointers to task-pointer types.
 - `null` is the null pointer.
-- All pointer types are mutually assignable like `void *`, and also assignable
-  to/from function pointers.
-- `&x` takes an address (variable, array element, field or global); `&*p`
-  returns `p`.
+- All pointer and task-pointer types are mutually assignable, like `void *`.
+  Integers are not implicitly pointers; use casts or `integer_to_pointer`.
+- `&x` takes the address of a variable, array element, field, global, or `*p`.
+  Taking the address of a scalar forces it out of registers/fold caches so
+  later pointer stores are visible.
 - `*p` reads/writes the pointee; `p[i]` indexes without bounds checks.
-  `*p = v`, `*p += v`, `p[i] = v`, `p[i] += v`, `p += n`, `p -= n` are supported.
-- Pointer arithmetic scales by the element size (1 byte for raw/boolean, 8 for
-  scalar/pointer elements, record size for `pointer[Record]`). Subtracting two
-  pointers yields the element count difference.
-- Pointer comparisons use unsigned address comparisons; function pointers only
+  Supported writes: `*p = v`, `*p += v`, `p[i] = v`, `p[i] += v`; pointer
+  variables support `p += n` and `p -= n`; struct pointer elements support
+  whole-record copy.
+- Pointer arithmetic scales by element size: 1 byte for raw/boolean, 8 bytes
+  for integer/real/text/pointer/task-pointer, and the record size for
+  `pointer[Record]`. Subtracting two pointers yields the element-count
+  difference. Function pointers do not support arithmetic.
+- Pointer comparisons use unsigned address comparisons; task pointers only
   support `==` and `!=`.
-- Dereferencing or storing through `null` traps with code 76. Invalid or
-  double `free` traps with code 77. Out-of-bounds pointer access and
-  use-after-free remain raw-pointer undefined behaviour (process fault), as in
-  C. Array bounds checks still protect `bytes[N]`/`integer[N]`.
+- Null checks trap with code 76 on dereference/store through `null`.
 
 ### Casts
 
-`value as type` converts explicitly at higher precedence than `+`/`-`/`*`:
+`value as type` has tighter precedence than unary/binary arithmetic:
 
 ```lsg
 make a: integer = 2.9 as integer     # 2, truncates toward zero
@@ -312,11 +387,18 @@ make p: pointer[integer] = malloc(16) as pointer[integer]
 make addr: integer = p as integer
 ```
 
-Supported conversions: integer/boolean/real between each other (real to integer
-truncates, integer to boolean is `!= 0`), and any pointer/function pointer to or
-from any pointer/function pointer, `integer` or `boolean` (bit reinterpret).
+Conversions:
 
-### Function pointers
+- integer/boolean/real between each other:
+  - real -> integer truncates toward zero;
+  - integer -> boolean is `!= 0`;
+  - real -> boolean is `!= 0.0`;
+  - boolean/integer -> real converts numerically.
+- pointer <-> pointer, task pointer <-> task pointer, and pointer/task-pointer
+  <-> `integer`/`boolean` reinterpret the 64-bit value.
+- Other pairs are rejected at compile time.
+
+### Task pointers
 
 ```lsg
 task twice(n: integer) -> integer
@@ -336,34 +418,42 @@ task main()
 end
 ```
 
-A task name used as a value produces a function pointer (its code address);
-function pointer variables can be called with `f(args)`, passed, returned,
-compared with `null` and cast to/from pointers or integers. Function pointers
-do not support arithmetic.
+A task name used as a value produces a function pointer (code address). Task
+pointers can be assigned, passed, returned, compared with `null`, cast, and
+called with `f(args)`. Task-pointer parameters/returns follow the same 4-arg
+calling convention; record parameters/returns are copied/materialized like
+normal task calls.
 
-### Heap builtins
+## Heap and memory
 
-| Builtin | Signature | Behaviour |
+| Builtin | Signature | Contract |
 |---|---|---|
-| `malloc` | `malloc(size) -> pointer` | 16-byte aligned block of at least `size` bytes, or `null` on negative/overflow/out-of-memory. |
-| `calloc` | `calloc(count, size) -> pointer` | Checked `count * size`, zero-filled, or `null` on failure. |
-| `realloc` | `realloc(p, size) -> pointer` | Copies `min(old capacity, size)` and frees the old block. `realloc(null, n)` is `malloc(n)`; zero/negative size frees `p` and returns `null`; failure leaves `p` valid and returns `null`. |
-| `free` | `free(p) -> nothing` | Returns a block to the free list; `free(null)` is ignored. |
-| `mem_copy` | `mem_copy(dst, src, count) -> nothing` | Copies `count` bytes (ranges must not overlap). |
-| `mem_set` | `mem_set(dst, value, count) -> nothing` | Fills `count` bytes with the low byte of `value`. |
+| `malloc` | `malloc(size) -> pointer` | Returns a 16-byte-aligned block of at least `size` bytes, or `null` for negative/overflow/out-of-memory. `malloc(0)` returns a unique aligned block. |
+| `calloc` | `calloc(count, size) -> pointer` | Computes `count * size` with overflow check, zero-fills the requested bytes, returns `null` on failure. |
+| `realloc` | `realloc(p, size) -> pointer` | `realloc(null, n)` is `malloc(n)`; zero/negative size frees `p` and returns `null`; otherwise copies `min(old capacity, size)` bytes, frees the old block, and returns the new block. On failure returns `null` and keeps `p` valid. Invalid `p` traps 77. |
+| `free` | `free(p) -> nothing` | Returns a block to the free list; `free(null)` is ignored. Invalid pointer or double free traps 77. |
+| `mem_copy` | `mem_copy(dst, src, count) -> nothing` | Copies `count` bytes; ranges must not overlap. |
+| `mem_set` | `mem_set(dst, value, count) -> nothing` | Fills `count` bytes with the low 8 bits of `value`. |
 | `pointer_to_integer` | `pointer_to_integer(p) -> integer` | Raw 64-bit address. |
-| `integer_to_pointer` | `integer_to_pointer(n) -> pointer` | Reinterprets integer as a raw pointer. |
+| `integer_to_pointer` | `integer_to_pointer(n) -> pointer` | Reinterprets integer as raw pointer. |
 
-The heap is demand-zero `.bss` (64 MiB Windows/Linux, 8 MiB UEFI) with a
-16-byte header per block, a bump pointer and an unsorted first-fit free list
-without coalescing. All heap/memory builtins are available on all three targets.
-Printing a pointer prints its lowercase hex address without a prefix.
+The heap is a demand-zero `.bss` arena: 64 MiB on `win-x64`/`linux-x64`, 8 MiB
+on `uefi-x64` (adds no bytes to the executable file, works without OS
+allocator calls). Each block has a 16-byte header (`capacity`, free-list link /
+magic), allocations are 16-byte aligned with 16-byte minimum payload, and the
+allocator is a bump pointer plus an unsorted first-fit free list without
+coalescing. These builtins are available on all three targets.
+
+Limits: null dereference/store traps 76; invalid/double `free` traps 77.
+Out-of-bounds pointer access and use-after-free are raw-pointer undefined
+behaviour (process fault), as in C. Stack arrays `bytes[N]`/`integer[N]` remain
+bounds-checked.
 
 ## Foreign tasks (FFI)
 
 On `win-x64`, `foreign "dll" task name(params) -> type` declares an external
 DLL function using the Microsoft x64 calling convention. The compiler adds the
-DLL import to the PE import table and emits a direct indirect call:
+import to the PE import table and emits an indirect call:
 
 ```lsg
 foreign "kernel32.dll" task GetCurrentProcessId() -> integer
@@ -375,65 +465,106 @@ task main()
 end
 ```
 
-Foreign parameters and return types support `integer`, `boolean`, `text`,
-pointer/task-pointer types and `nothing` (no `real`, records or arrays, and no
-`mut`). Foreign tasks can be called directly; their names cannot be redefined.
-On `linux-x64` and `uefi-x64` a `foreign` declaration is rejected at compile
-time because those targets do not link a system dynamic loader.
+- Supported foreign parameter/return types: `integer`, `boolean`, `text`,
+  pointer/task-pointer types, and `nothing`. `real`, records, arrays and `mut`
+  are rejected on foreign declarations.
+- Foreign names are reserved from redefinition with tasks/globals/constants.
+- Calling a foreign task validates argument count/types and passes arguments in
+  `rcx`, `rdx`, `r8`, `r9` with 32-byte shadow space.
+- `foreign` is rejected at compile time on `linux-x64` and `uefi-x64` because
+  those outputs are static images without a system dynamic loader.
+
+## Runtime traps
+
+Traps print an error message to stderr (or UEFI console) and abort the process;
+they are not catchable.
+
+| Code | Meaning |
+|---|---|
+| 70 | Index out of range (`bytes[N]` / `integer[N]`, text index) |
+| 71 | Division/remainder by zero, or `MIN / -1` |
+| 72 | Invalid shift count |
+| 73 | Text arena exhausted |
+| 74 | Integer overflow |
+| 75 | Call stack budget exhausted (per-call depth/stack frame check) |
+| 76 | Null pointer dereference/store |
+| 77 | Invalid heap pointer / double free |
+
+UEFI has no process exit; traps write the message and halt.
 
 ## Builtins
 
-| Group | Builtins |
+| Group | Names |
 |---|---|
-| Output | `say` (newline), `show` (no newline), `eprint`, `eprintln`, `exit` — `print`/`println` accepted as aliases of `show`/`say` |
+| Output | `say` (newline), `show` (no newline), `eprint`, `eprintln`, `exit`; `print`/`println` accepted as aliases of `show`/`say` |
 | Text | `len`, `str_eq`, `concat`, `to_string`, `starts_with`, `ends_with`, `contains`, `index_of`, `substr`, `slice`, `str_cmp`, `split_into`, `parse_int`, `trim`, `trim_start`, `trim_end`, `chomp`, `replace`, `upper`, `lower`, `to_char` |
 | Conversion/bytes | `to_text`, `len_bytes`, `to_hex`, `to_bin` |
 | Arguments/process | `argc`, `arg`, `sleep`, `system` |
 | Input/files | `read_line`, `read_password`, `read_file`, `write_file`, `file_exists`, `read_text`, `write_text_file`, `append_text`, `write_text` |
-| Filesystem/env/time (Win/Linux) | `list_dir`, `mkdir`, `remove`, `getenv`, `random_integer`, `time_ms` |
+| Filesystem/env/time (Win/Linux only) | `list_dir`, `mkdir`, `remove`, `getenv`, `random_integer`, `time_ms` |
 | Numbers | `abs`, `min`, `max` |
-| Heap and memory | `malloc`, `calloc`, `realloc`, `free`, `mem_copy`, `mem_set`, `pointer_to_integer`, `integer_to_pointer` |
-| Windows vault | `create_vault`, `enter_vault` |
+| Heap and memory (all targets) | `malloc`, `calloc`, `realloc`, `free`, `mem_copy`, `mem_set`, `pointer_to_integer`, `integer_to_pointer` |
+| Windows vault (Win only) | `create_vault`, `enter_vault` |
 
-`list_dir`, `mkdir`, `remove`, `getenv`, `random_integer` and `time_ms` are
-unavailable on `uefi-x64` (compile error). Vault builtins use Windows CNG and are
-Windows-only. `show`/`say`/`eprint`/`eprintln` accept up to 4 arguments and print
-text, integer, real, boolean, pointer or function pointer values.
+Notes:
+
+- `show`/`say`/`eprint`/`eprintln` accept up to 4 arguments and print `text`,
+  `integer`, `real`, `boolean`, pointers and task pointers. Pointers print as
+  lowercase hexadecimal addresses without a `0x` prefix (same convention as
+  `to_hex`).
+- `list_dir`, `mkdir`, `remove`, `getenv`, `random_integer`, `time_ms` are
+  compile errors on `uefi-x64`. They are available on Windows and Linux.
+- `random_integer(lo, hi)` is inclusive and swaps inverted bounds;
+  `random_integer` uses `BCryptGenRandom` on Windows and `getrandom` on Linux.
+- `time_ms()` is monotonic milliseconds (`GetTickCount64` or `CLOCK_MONOTONIC`),
+  not wall-clock time.
+- `remove` removes a file only (not a directory, not recursive).
+- `list_dir` returns entry names in OS order separated by newline with no
+  trailing newline, or empty text when the path is not a directory/cannot open.
+- `split_into(text, separator, out_bytes)` packs `(start:u32, len:u32)`
+  little-endian pairs into `out_bytes` and returns the number of pieces stored.
+- `parse_int` parses a decimal integer; invalid input returns `0`.
+- Vault builtins use Windows CNG and are Windows-only.
 
 ## Tests
 
-- `tests/run_tests.ps1`: Windows and UEFI flow (`powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1`).
+- `tests/run_tests.ps1`: Windows and UEFI flow (`powershell -ExecutionPolicy
+  Bypass -File tests/run_tests.ps1`). It compiles/runs language tests, security
+  traps, vault tests, FFI, examples, and UEFI compile/boot checks.
 - `tests/run_tests_linux.sh`: Linux/WSL flow (`bash tests/run_tests_linux.sh`).
-- Language cases include `tests/lang/pointers.lsg`, `heap.lsg`,
-  `mutscalar.lsg`, `consts.lsg`, `flow5.lsg`, `fsenv.lsg`,
-  `tests/lang/advanced.lsg` (aliases, records, unions, enums, casts, globals,
-  task pointers), `tests/lang/records.lsg` (records by value, nested and global
-  constructors) and `tests/lang/ffi.lsg` (Windows foreign tasks).
+  It generates `linux-x64` ELF binaries and runs them natively.
+- Test sources live under `tests/lang`, `tests/security`, `tests/syntax`,
+  `tests/bench`, `tests/uefi`, `tests/vault`, and `tests/attack`. New language coverage includes `tests/lang/pointers.lsg`,
+  `heap.lsg`, `advanced.lsg`, `records.lsg`, `ffi.lsg`, `mutscalar.lsg`,
+  `consts.lsg`, `flow5.lsg`, and `fsenv.lsg`.
+- Benchmark sources under `tests/bench` include C reference programs for
+  comparison.
+- The test scripts search for `lsgc.exe` in the repo root or release output
+  paths. Run `cargo build --release` first.
 
-Test counts in this README must match the scripts' actual `result:` line; run
-the suites before updating them.
+## Limitations
 
-## Known limitations
-
-- Enums are named integer constants, not distinct runtime types; enum types are
-  `integer` and do not reject other integers.
-- Heap storage is a fixed `.bss` arena (64 MiB / 8 MiB UEFI) with no OS-backed
-  growth; the free list does not coalesce adjacent free blocks.
-- Raw pointer out-of-bounds access and use-after-free remain process-fault
-  undefined behaviour (raw pointers carry no bounds/lifetime metadata). Null
-  dereference traps with code 76 and invalid/double free traps with code 77.
-- Foreign tasks (`foreign "dll" task ...`) are only available on `win-x64`.
-  Linux/UEFI outputs are static images without a dynamic loader.
-- Records are copied into callee frames by value; very large records are still
-  limited by the 1 MiB function stack frame budget.
-- Not implemented: bitfields, top-level function-pointer initializers other than
-  `null`, threads, debug info/LSP/REPL. `print`/`println` remain aliases for
-  compatibility with older Luasing sources.
-- Sources larger than 8 MiB are rejected; at most 4 parameters per task and 4
-  arguments per call/print; recursion depth is bounded by an explicit stack
-  budget trap (code 75); array bounds trap 70, division trap 71, shift trap 72,
-  text arena trap 73, overflow trap 74.
+- Heap storage is a fixed `.bss` arena (64 MiB / 8 MiB UEFI); no OS-backed
+  growth; free list does not coalesce adjacent blocks.
+- Raw pointer out-of-bounds access and use-after-free are undefined behaviour
+  (process fault), as raw pointers carry no bounds/lifetime metadata. Null
+  dereference and invalid/double free are deterministic traps 76/77.
+- Records are copied into callee frames by value; very large records are limited
+  by the 1 MiB function frame budget.
+- Arrays are not first-class values; pass arrays by pointer or use
+  `bytes[N]`/`integer[N]` stack buffers.
+- Enum types are `integer` aliases at run time; arbitrary integers are not
+  rejected when assigned to an enum-typed variable.
+- Foreign tasks are `win-x64` only; Linux and UEFI have no dynamic loader.
+- No bitfields, no variadic task syntax, no top-level function-pointer
+  initializers other than `null`, no threads, no debug info/DWARF/PDB, no
+  LSP/REPL, no source formatter.
+- Sources larger than 8 MiB are rejected; max 4 parameters per task and 4
+  arguments per call/print; max nesting depth 96.
+- `print`/`println` remain as compatibility aliases for older Luasing sources.
+- Default stack budget traps with code 75; there is no user-configurable stack
+  size flag.
 
 ## License
 
-MIT, according to `Cargo.toml` and `LICENSE`.
+MIT. See `Cargo.toml` and `LICENSE`.
