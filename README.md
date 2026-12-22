@@ -36,11 +36,11 @@ Verified in this environment (Luasing 0.2.0):
 - `cargo build --release`: successful.
 - `cargo test --release`: 19 passed, 0 failed (18 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **319 passed, 0 failed** with
-  QEMU/EDK2 installed (317 passed without QEMU: the two real UEFI boot checks
+- Windows/UEFI suite (`tests/run_tests.ps1`): **321 passed, 0 failed** with
+  QEMU/EDK2 installed (319 passed without QEMU: the two real UEFI boot checks
   are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): **298 passed, 0 failed**.
+  `linux-x64`): **300 passed, 0 failed**.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
   `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
   QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
@@ -581,6 +581,14 @@ Notes:
 - `upper` and `lower` change ASCII letters only; non-ASCII UTF-8 bytes pass
   through unchanged. `to_char(v)` returns `""` for invalid code points
   (`<= 0`, UTF-16 surrogates, or `> 0x10FFFF`).
+- `real` formatting (`say` / `to_string`): NaN and infinities print as
+  `NaN`, `inf` and `-inf`; `-0.0` prints `-0`. Finite values in
+  `[1e-4, 1e16)` use fixed decimal with up to 15 rounded fractional digits
+  and trailing zeros trimmed (binary noise below that precision is not
+  shown, e.g. `0.1 + 0.2` prints `0.3`). Other finite magnitudes use
+  scientific notation with 17 correctly rounded significant digits
+  (`1.7976931348623157e+308`, `4.9406564584124654e-324`), which reparses to
+  the same double.
 - `read_line(buffer)` reads one line on every target: the terminator is LF;
   CRLF counts as one terminator; a lone CR also terminates and the following
   LF is swallowed by the next read (no phantom empty line). EOF returns -1

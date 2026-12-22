@@ -1,0 +1,20 @@
+# Real formatting: fixed decimal in [1e-4, 1e16), scientific with 17
+# correctly rounded significant digits outside that range (so the text
+# reparses to the same double, including max double and 5e-324), and -0
+# for negative zero.
+task main()
+    say(1.7976931348623157e308)
+    say(5e-324)
+    say(-1.7976931348623157e308)
+    say(1e-300)
+    say(1e308)
+    say(1e16)
+    say(1e-4)
+    make z: real = 0.0
+    say(-z)
+    say(1.2345678901234567e20)
+    say(2.225073858507201e-308)
+    say(0.0 / 0.0)
+    say(1.0 / 0.0)
+    say(-1.0 / 0.0)
+end

@@ -768,6 +768,202 @@ impl<'a> RuntimeGen<'a> {
         Ok(())
     }
 
+
+    /// Big-integer helpers for exact decimal rounding in `__rt_f64_to_str`.
+    /// Buffers live in the caller's 1024-byte frame: P at rbp-408, Q at
+    /// rbp-600, S at rbp-792, 24 limbs of 64 bits each (little-endian).
+    /// Every helper only clobbers RAX, RCX, RDX, R8 and R9; the pointer
+    /// arguments R10 (and R11 for the two-operand helpers) are preserved.
+    fn emit_f64_bigint_helpers(&mut self) {
+        const LIMBS: i64 = 24;
+        // R10 = pointer: clear 24 limbs.
+        self.asm.label("__rt_f64_big_clear");
+        self.asm.xor_eax_eax();
+        self.asm.xor_rr(Reg::R9, Reg::R9);
+        self.asm.label("__rt_f64_big_clear_loop");
+        self.asm.cmp_ri(Reg::R9, LIMBS);
+        self.asm.jcc(Cond::Ae, "__rt_f64_big_clear_done");
+        self.asm.mov_mr(Mem::index(Reg::R10, Reg::R9, 8, 0), Reg::Rax);
+        self.asm.inc_r(Reg::R9);
+        self.asm.jmp_label("__rt_f64_big_clear_loop");
+        self.asm.label("__rt_f64_big_clear_done");
+        self.asm.ret();
+
+        // R10 = pointer, R11 = shift in bits (0..1535).
+        self.asm.label("__rt_f64_big_shl");
+        self.asm.mov_rr(Reg::R8, Reg::R11);
+        self.asm.shr_ri(Reg::R8, 6); // whole limbs
+        self.asm.test_rr(Reg::R8, Reg::R8);
+        self.asm.jcc(Cond::E, "__rt_f64_big_shl_bits");
+        self.asm.mov_ri(Reg::R9, LIMBS - 1);
+        self.asm.label("__rt_f64_big_shl_wloop");
+        self.asm.cmp_rr(Reg::R9, Reg::R8);
+        self.asm.jcc(Cond::B, "__rt_f64_big_shl_wzero");
+        self.asm.mov_rr(Reg::Rax, Reg::R9);
+        self.asm.sub_rr(Reg::Rax, Reg::R8);
+        self.asm.mov_rm(Reg::Rdx, Mem::index(Reg::R10, Reg::Rax, 8, 0));
+        self.asm.mov_mr(Mem::index(Reg::R10, Reg::R9, 8, 0), Reg::Rdx);
+        self.asm.dec_r(Reg::R9);
+        self.asm.jmp_label("__rt_f64_big_shl_wloop");
+        self.asm.label("__rt_f64_big_shl_wzero");
+        self.asm.xor_rr(Reg::R9, Reg::R9);
+        self.asm.label("__rt_f64_big_shl_zloop");
+        self.asm.cmp_rr(Reg::R9, Reg::R8);
+        self.asm.jcc(Cond::Ae, "__rt_f64_big_shl_bits");
+        self.asm.mov_mem64_imm(Mem::index(Reg::R10, Reg::R9, 8, 0), 0);
+        self.asm.inc_r(Reg::R9);
+        self.asm.jmp_label("__rt_f64_big_shl_zloop");
+        self.asm.label("__rt_f64_big_shl_bits");
+        self.asm.mov_rr(Reg::Rcx, Reg::R11);
+        self.asm.and_ri(Reg::Rcx, 63);
+        self.asm.test_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.jcc(Cond::E, "__rt_f64_big_shl_done");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -216), Reg::Rcx);
+        self.asm.xor_rr(Reg::R9, Reg::R9); // carry bits
+        self.asm.xor_rr(Reg::R8, Reg::R8); // limb index
+        self.asm.label("__rt_f64_big_shl_bloop");
+        self.asm.mov_rm(Reg::Rax, Mem::index(Reg::R10, Reg::R8, 8, 0));
+        self.asm.mov_rr(Reg::Rdx, Reg::Rax);
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -216));
+        self.asm.shl_cl(Reg::Rax);
+        self.asm.or_rr(Reg::Rax, Reg::R9);
+        self.asm.mov_mr(Mem::index(Reg::R10, Reg::R8, 8, 0), Reg::Rax);
+        self.asm.mov_ri(Reg::Rcx, 64);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -216));
+        self.asm.sub_rr(Reg::Rcx, Reg::Rax);
+        self.asm.mov_rr(Reg::Rax, Reg::Rdx);
+        self.asm.shr_cl(Reg::Rax);
+        self.asm.mov_rr(Reg::R9, Reg::Rax);
+        self.asm.inc_r(Reg::R8);
+        self.asm.cmp_ri(Reg::R8, LIMBS);
+        self.asm.jcc(Cond::B, "__rt_f64_big_shl_bloop");
+        self.asm.label("__rt_f64_big_shl_done");
+        self.asm.ret();
+
+        // R10 = pointer: multiply by 5 in place.
+        self.asm.label("__rt_f64_big_mul5");
+        self.asm.xor_rr(Reg::R8, Reg::R8); // carry
+        self.asm.xor_rr(Reg::R9, Reg::R9); // limb index
+        self.asm.mov_ri(Reg::R11, 5);
+        self.asm.label("__rt_f64_big_mul5_loop");
+        self.asm.cmp_ri(Reg::R9, LIMBS);
+        self.asm.jcc(Cond::Ae, "__rt_f64_big_mul5_done");
+        self.asm.mov_rm(Reg::Rax, Mem::index(Reg::R10, Reg::R9, 8, 0));
+        self.asm.mul_rdx_rax_r(Reg::R11);
+        self.asm.add_rr(Reg::Rax, Reg::R8);
+        self.asm.jcc(Cond::B, "__rt_f64_big_mul5_carry");
+        self.asm.jmp_label("__rt_f64_big_mul5_store");
+        self.asm.label("__rt_f64_big_mul5_carry");
+        self.asm.inc_r(Reg::Rdx);
+        self.asm.label("__rt_f64_big_mul5_store");
+        self.asm.mov_mr(Mem::index(Reg::R10, Reg::R9, 8, 0), Reg::Rax);
+        self.asm.mov_rr(Reg::R8, Reg::Rdx);
+        self.asm.inc_r(Reg::R9);
+        self.asm.jmp_label("__rt_f64_big_mul5_loop");
+        self.asm.label("__rt_f64_big_mul5_done");
+        self.asm.ret();
+
+        // Compare A (R10) with B (R11): RAX = 1, 0 or -1.
+        self.asm.label("__rt_f64_big_cmp");
+        self.asm.mov_ri(Reg::R8, LIMBS - 1);
+        self.asm.label("__rt_f64_big_cmp_loop");
+        self.asm.mov_rm(Reg::Rax, Mem::index(Reg::R10, Reg::R8, 8, 0));
+        self.asm.mov_rm(Reg::Rdx, Mem::index(Reg::R11, Reg::R8, 8, 0));
+        self.asm.cmp_rr(Reg::Rax, Reg::Rdx);
+        self.asm.jcc(Cond::A, "__rt_f64_big_cmp_gt");
+        self.asm.jcc(Cond::B, "__rt_f64_big_cmp_lt");
+        self.asm.test_rr(Reg::R8, Reg::R8);
+        self.asm.jcc(Cond::E, "__rt_f64_big_cmp_eq");
+        self.asm.dec_r(Reg::R8);
+        self.asm.jmp_label("__rt_f64_big_cmp_loop");
+        self.asm.label("__rt_f64_big_cmp_gt");
+        self.asm.mov_ri(Reg::Rax, 1);
+        self.asm.ret();
+        self.asm.label("__rt_f64_big_cmp_lt");
+        self.asm.mov_ri(Reg::Rax, -1);
+        self.asm.ret();
+        self.asm.label("__rt_f64_big_cmp_eq");
+        self.asm.xor_eax_eax();
+        self.asm.ret();
+
+        // A (R10) -= B (R11), assuming A >= B.
+        self.asm.label("__rt_f64_big_sub");
+        self.asm.xor_rr(Reg::R9, Reg::R9); // borrow
+        self.asm.xor_rr(Reg::R8, Reg::R8); // limb index
+        self.asm.label("__rt_f64_big_sub_loop");
+        self.asm.cmp_ri(Reg::R8, LIMBS);
+        self.asm.jcc(Cond::Ae, "__rt_f64_big_sub_done");
+        self.asm.mov_rm(Reg::Rax, Mem::index(Reg::R10, Reg::R8, 8, 0));
+        self.asm.mov_rm(Reg::Rdx, Mem::index(Reg::R11, Reg::R8, 8, 0));
+        self.asm.sub_rr(Reg::Rax, Reg::Rdx);
+        self.asm.jcc(Cond::B, "__rt_f64_big_sub_b1");
+        self.asm.sub_rr(Reg::Rax, Reg::R9);
+        self.asm.jcc(Cond::B, "__rt_f64_big_sub_set1");
+        self.asm.xor_rr(Reg::R9, Reg::R9);
+        self.asm.jmp_label("__rt_f64_big_sub_store");
+        self.asm.label("__rt_f64_big_sub_b1");
+        self.asm.sub_rr(Reg::Rax, Reg::R9);
+        self.asm.mov_ri(Reg::R9, 1);
+        self.asm.jmp_label("__rt_f64_big_sub_store");
+        self.asm.label("__rt_f64_big_sub_set1");
+        self.asm.mov_ri(Reg::R9, 1);
+        self.asm.label("__rt_f64_big_sub_store");
+        self.asm.mov_mr(Mem::index(Reg::R10, Reg::R8, 8, 0), Reg::Rax);
+        self.asm.inc_r(Reg::R8);
+        self.asm.jmp_label("__rt_f64_big_sub_loop");
+        self.asm.label("__rt_f64_big_sub_done");
+        self.asm.ret();
+
+        // R10 = pointer: shift right by one bit.
+        self.asm.label("__rt_f64_big_shr1");
+        self.asm.mov_ri(Reg::R8, LIMBS - 1);
+        self.asm.xor_rr(Reg::R9, Reg::R9); // bit coming from the higher limb
+        self.asm.label("__rt_f64_big_shr1_loop");
+        self.asm.mov_rm(Reg::Rax, Mem::index(Reg::R10, Reg::R8, 8, 0));
+        self.asm.mov_rr(Reg::Rdx, Reg::Rax);
+        self.asm.and_ri(Reg::Rdx, 1);
+        self.asm.shr_ri(Reg::Rax, 1);
+        self.asm.shl_ri(Reg::R9, 63);
+        self.asm.or_rr(Reg::Rax, Reg::R9);
+        self.asm.mov_mr(Mem::index(Reg::R10, Reg::R8, 8, 0), Reg::Rax);
+        self.asm.mov_rr(Reg::R9, Reg::Rdx);
+        self.asm.test_rr(Reg::R8, Reg::R8);
+        self.asm.jcc(Cond::E, "__rt_f64_big_shr1_done");
+        self.asm.dec_r(Reg::R8);
+        self.asm.jmp_label("__rt_f64_big_shr1_loop");
+        self.asm.label("__rt_f64_big_shr1_done");
+        self.asm.ret();
+
+        // R10 = pointer: RAX = number of significant bits.
+        self.asm.label("__rt_f64_big_bitlen");
+        self.asm.mov_ri(Reg::R8, LIMBS - 1);
+        self.asm.label("__rt_f64_big_bitlen_loop");
+        self.asm.mov_rm(Reg::Rax, Mem::index(Reg::R10, Reg::R8, 8, 0));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, "__rt_f64_big_bitlen_found");
+        self.asm.test_rr(Reg::R8, Reg::R8);
+        self.asm.jcc(Cond::E, "__rt_f64_big_bitlen_zero");
+        self.asm.dec_r(Reg::R8);
+        self.asm.jmp_label("__rt_f64_big_bitlen_loop");
+        self.asm.label("__rt_f64_big_bitlen_zero");
+        self.asm.xor_eax_eax();
+        self.asm.ret();
+        self.asm.label("__rt_f64_big_bitlen_found");
+        self.asm.mov_rr(Reg::R9, Reg::R8);
+        self.asm.shl_ri(Reg::R9, 6);
+        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.label("__rt_f64_big_bitlen_bits");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_f64_big_bitlen_bits_done");
+        self.asm.shr_ri(Reg::Rax, 1);
+        self.asm.inc_r(Reg::Rcx);
+        self.asm.jmp_label("__rt_f64_big_bitlen_bits");
+        self.asm.label("__rt_f64_big_bitlen_bits_done");
+        self.asm.mov_rr(Reg::Rax, Reg::R9);
+        self.asm.add_rr(Reg::Rax, Reg::Rcx);
+        self.asm.ret();
+    }
+
     /// `__rt_f64_to_str`: RCX = IEEE-754 bits of a double, returns RAX =
     /// NUL-terminated decimal text allocated from the text arena. Formats
     /// finite values with up to six fractional digits and prints NaN and
@@ -779,7 +975,7 @@ impl<'a> RuntimeGen<'a> {
         self.add_data("__rt_inf", b"inf\0", 1)?;
         self.add_data("__rt_neginf", b"-inf\0", 1)?;
         self.asm.label("__rt_f64_to_str");
-        self.prologue(160);
+        self.prologue(1024);
         // Classify NaN and infinity before converting to an integer.
         self.asm.mov_rr(Reg::R10, Reg::Rcx);
         self.asm.shr_ri(Reg::R10, 52);
@@ -942,25 +1138,193 @@ impl<'a> RuntimeGen<'a> {
         // Scientific notation: d.dddddddddddddddd e+NNN with 17 significant
         // digits (trailing zeros trimmed).
         self.asm.label("__rt_f64_sci");
-        self.asm.mov_ri(Reg::R10, 0x4024_0000_0000_0000u64 as i64); // 10.0
-        self.asm.movq_xmm_r(1, Reg::R10);
-        self.asm.mov_ri(Reg::R10, 0x3ff0_0000_0000_0000u64 as i64); // 1.0
-        self.asm.movq_xmm_r(2, Reg::R10);
-        self.asm.xor_rr(Reg::R9, Reg::R9); // decimal exponent
-        self.asm.label("__rt_f64_sci_up");
-        self.asm.ucomisd(0, 1);
-        self.asm.jcc(Cond::B, "__rt_f64_sci_down");
-        self.asm.divsd(0, 1);
-        self.asm.add_ri(Reg::R9, 1);
-        self.asm.jmp_label("__rt_f64_sci_up");
-        self.asm.label("__rt_f64_sci_down");
-        self.asm.ucomisd(0, 2);
-        self.asm.jcc(Cond::Ae, "__rt_f64_sci_norm_done");
-        self.asm.mulsd(0, 1);
-        self.asm.sub_ri(Reg::R9, 1);
-        self.asm.jmp_label("__rt_f64_sci_down");
-        self.asm.label("__rt_f64_sci_norm_done");
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R9);
+        // Scientific notation with 17 correctly rounded significant digits,
+        // computed by exact big-integer arithmetic (see
+        // emit_f64_bigint_helpers), so the printed text reparses to the same
+        // double, including the extreme values (max double, 5e-324).
+        // xmm0 = |v| (non-zero, finite). Decompose v = M * 2^E.
+        self.asm.movq_r_xmm(Reg::Rax, 0);
+        self.asm.mov_rr(Reg::Rdx, Reg::Rax);
+        self.asm.shr_ri(Reg::Rdx, 52);
+        self.asm.and_ri(Reg::Rdx, 0x7ff); // exponent field
+        self.asm.mov_ri(Reg::R9, 0x000f_ffff_ffff_ffffu64 as i64);
+        self.asm.and_rr(Reg::Rax, Reg::R9); // fraction
+        self.asm.mov_rr(Reg::R8, Reg::Rax); // M
+        self.asm.test_rr(Reg::Rdx, Reg::Rdx);
+        self.asm.jcc(Cond::E, "__rt_f64_sci_subnormal");
+        self.asm.mov_ri(Reg::R9, 1);
+        self.asm.shl_ri(Reg::R9, 52);
+        self.asm.or_rr(Reg::R8, Reg::R9);
+        self.asm.sub_ri(Reg::Rdx, 1075); // E
+        self.asm.jmp_label("__rt_f64_sci_decomp_done");
+        self.asm.label("__rt_f64_sci_subnormal");
+        self.asm.mov_ri(Reg::Rdx, -1074);
+        self.asm.label("__rt_f64_sci_decomp_done");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -120), Reg::R8); // M
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -128), Reg::Rdx); // E
+        // k = floor(log2(v)) = (bitlen(M) - 1) + E
+        self.asm.mov_rr(Reg::Rax, Reg::R8);
+        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.label("__rt_f64_sci_blen");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_f64_sci_blen_done");
+        self.asm.shr_ri(Reg::Rax, 1);
+        self.asm.inc_r(Reg::Rcx);
+        self.asm.jmp_label("__rt_f64_sci_blen");
+        self.asm.label("__rt_f64_sci_blen_done");
+        self.asm.dec_r(Reg::Rcx);
+        self.asm.add_rr(Reg::Rcx, Reg::Rdx);
+        // e10 estimate: floor(k * 1233 / 4096) ~ floor(k * log10(2))
+        self.asm.mov_rr(Reg::Rax, Reg::Rcx);
+        self.asm.imul_ri(Reg::Rax, 1233);
+        self.asm.sar_ri(Reg::Rax, 12);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -136), Reg::Rax); // e10
+
+        self.asm.label("__rt_f64_sci_recompute");
+        // p = e10 - 16
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -136));
+        self.asm.sub_ri(Reg::Rax, 16);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -144), Reg::Rax);
+        // P = M, Q = 1
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.call_label("__rt_f64_big_clear");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -120));
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -408), Reg::Rax);
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -600));
+        self.asm.call_label("__rt_f64_big_clear");
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -600), 1);
+        // t2 = E - p: shift P left when positive, Q left when negative.
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -128));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -144));
+        self.asm.sub_rr(Reg::R11, Reg::Rax);
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::Le, "__rt_f64_sci_t2_neg");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.call_label("__rt_f64_big_shl");
+        self.asm.jmp_label("__rt_f64_sci_t2_done");
+        self.asm.label("__rt_f64_sci_t2_neg");
+        self.asm.neg_r(Reg::R11);
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -600));
+        self.asm.call_label("__rt_f64_big_shl");
+        self.asm.label("__rt_f64_sci_t2_done");
+        // t5 = -p: multiply P by 5^t5 when positive, Q by 5^(-t5) otherwise.
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -144));
+        self.asm.neg_r(Reg::Rax);
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Le, "__rt_f64_sci_q5");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -168), Reg::Rax);
+        self.asm.label("__rt_f64_sci_p5_loop");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -168));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_f64_sci_mul_done");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.call_label("__rt_f64_big_mul5");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -168));
+        self.asm.dec_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -168), Reg::Rax);
+        self.asm.jmp_label("__rt_f64_sci_p5_loop");
+        self.asm.label("__rt_f64_sci_q5");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -144));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Le, "__rt_f64_sci_mul_done");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -168), Reg::Rax);
+        self.asm.label("__rt_f64_sci_q5_loop");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -168));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_f64_sci_mul_done");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -600));
+        self.asm.call_label("__rt_f64_big_mul5");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -168));
+        self.asm.dec_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -168), Reg::Rax);
+        self.asm.jmp_label("__rt_f64_sci_q5_loop");
+        self.asm.label("__rt_f64_sci_mul_done");
+        // diff = bitlen(P) - bitlen(Q)
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.call_label("__rt_f64_big_bitlen");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -176), Reg::Rax);
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -600));
+        self.asm.call_label("__rt_f64_big_bitlen");
+        self.asm.mov_rm(Reg::R11, Reg::Rax);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -176));
+        self.asm.sub_rr(Reg::Rax, Reg::R11);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -192), Reg::Rax);
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -152), 0); // q
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::L, "__rt_f64_sci_after_div");
+        // S = Q << diff
+        self.asm.xor_rr(Reg::R8, Reg::R8);
+        self.asm.label("__rt_f64_sci_copyq");
+        self.asm.cmp_ri(Reg::R8, 24);
+        self.asm.jcc(Cond::Ae, "__rt_f64_sci_copyq_done");
+        self.asm.mov_rm(Reg::Rax, Mem::index(Reg::Rbp, Reg::R8, 8, -600));
+        self.asm.mov_mr(Mem::index(Reg::Rbp, Reg::R8, 8, -792), Reg::Rax);
+        self.asm.inc_r(Reg::R8);
+        self.asm.jmp_label("__rt_f64_sci_copyq");
+        self.asm.label("__rt_f64_sci_copyq_done");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -792));
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -192));
+        self.asm.call_label("__rt_f64_big_shl");
+        // Binary long division: for i = diff..=0.
+        self.asm.label("__rt_f64_sci_div_loop");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.lea(Reg::R11, Mem::base(Reg::Rbp, -792));
+        self.asm.call_label("__rt_f64_big_cmp");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::L, "__rt_f64_sci_div_skip");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.lea(Reg::R11, Mem::base(Reg::Rbp, -792));
+        self.asm.call_label("__rt_f64_big_sub");
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -192));
+        self.asm.mov_ri(Reg::Rdx, 1);
+        self.asm.shl_cl(Reg::Rdx);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -152));
+        self.asm.or_rr(Reg::Rax, Reg::Rdx);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -152), Reg::Rax);
+        self.asm.label("__rt_f64_sci_div_skip");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -192));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_f64_sci_after_div");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -792));
+        self.asm.call_label("__rt_f64_big_shr1");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -192));
+        self.asm.dec_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -192), Reg::Rax);
+        self.asm.jmp_label("__rt_f64_sci_div_loop");
+        self.asm.label("__rt_f64_sci_after_div");
+        // Round to nearest: if 2*remainder >= Q then q += 1.
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.mov_ri(Reg::R11, 1);
+        self.asm.call_label("__rt_f64_big_shl");
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -408));
+        self.asm.lea(Reg::R11, Mem::base(Reg::Rbp, -600));
+        self.asm.call_label("__rt_f64_big_cmp");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::L, "__rt_f64_sci_round_done");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -152));
+        self.asm.inc_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -152), Reg::Rax);
+        self.asm.label("__rt_f64_sci_round_done");
+        // Keep q in [1e16, 1e17) by adjusting the decimal exponent.
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -152));
+        self.asm.mov_ri(Reg::R10, 100_000_000_000_000_000);
+        self.asm.cmp_rr(Reg::Rax, Reg::R10);
+        self.asm.jcc(Cond::Ae, "__rt_f64_sci_e10_up");
+        self.asm.mov_ri(Reg::R10, 10_000_000_000_000_000);
+        self.asm.cmp_rr(Reg::Rax, Reg::R10);
+        self.asm.jcc(Cond::B, "__rt_f64_sci_e10_down");
+        self.asm.jmp_label("__rt_f64_sci_digits_ok");
+        self.asm.label("__rt_f64_sci_e10_up");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -136));
+        self.asm.inc_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -136), Reg::Rax);
+        self.asm.jmp_label("__rt_f64_sci_recompute");
+        self.asm.label("__rt_f64_sci_e10_down");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -136));
+        self.asm.dec_r(Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -136), Reg::Rax);
+        self.asm.jmp_label("__rt_f64_sci_recompute");
+        self.asm.label("__rt_f64_sci_digits_ok");
         self.asm.mov_ri(Reg::Rax, 64);
         self.asm.call_label("__rt_alloc");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rax);
@@ -971,34 +1335,40 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mem8_imm(Mem::base(Reg::R11, 0), 45);
         self.asm.inc_r(Reg::R11);
         self.asm.label("__rt_f64_sci_no_sign");
-        // First significant digit.
-        self.asm.cvttsd2si(Reg::R10, 0);
-        self.asm.mov_rr(Reg::R8, Reg::R10);
-        self.asm.cvtsi2sd(2, Reg::R8);
-        self.asm.subsd(0, 2);
-        self.asm.mulsd(0, 1);
-        self.asm.add_ri(Reg::R10, 48);
-        self.asm.mov_mr_byte(Mem::base(Reg::R11, 0), Reg::R10);
+        // Exponent for the trailing e+NN / e-NN writer.
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -136));
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax);
+        // Extract the 17 digits into the S buffer at rbp-792.
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -152));
+        self.asm.lea(Reg::R10, Mem::base(Reg::Rbp, -792));
+        self.asm.add_ri(Reg::R10, 17);
+        self.asm.mov_ri(Reg::Rcx, 10);
+        self.asm.mov_ri(Reg::R8, 17);
+        self.asm.label("__rt_f64_sci_digit_loop");
+        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+        self.asm.div_r(Reg::Rcx);
+        self.asm.add_ri(Reg::Rdx, 48);
+        self.asm.dec_r(Reg::R10);
+        self.asm.mov_mr_byte(Mem::base(Reg::R10, 0), Reg::Rdx);
+        self.asm.dec_r(Reg::R8);
+        self.asm.jcc(Cond::Ne, "__rt_f64_sci_digit_loop");
+        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::Rbp, -792));
+        self.asm.mov_mr_byte(Mem::base(Reg::R11, 0), Reg::R8);
         self.asm.inc_r(Reg::R11);
-        // Decimal point and 16 more digits.
         self.asm.mov_mem8_imm(Mem::base(Reg::R11, 0), 46);
         self.asm.inc_r(Reg::R11);
         self.asm.mov_rr(Reg::R10, Reg::R11);
         self.asm.sub_ri(Reg::R10, 1);
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::R10);
-        self.asm.mov_ri(Reg::R9, 16);
-        self.asm.label("__rt_f64_sci_digits");
-        self.asm.cvttsd2si(Reg::R10, 0);
-        self.asm.mov_rr(Reg::R8, Reg::R10);
-        self.asm.cvtsi2sd(2, Reg::R8);
-        self.asm.subsd(0, 2);
-        self.asm.mulsd(0, 1);
-        self.asm.add_ri(Reg::R10, 48);
-        self.asm.mov_mr_byte(Mem::base(Reg::R11, 0), Reg::R10);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::R10); // dot position
+        self.asm.mov_ri(Reg::R8, 1);
+        self.asm.label("__rt_f64_sci_copy_digits");
+        self.asm.cmp_ri(Reg::R8, 17);
+        self.asm.jcc(Cond::Ae, "__rt_f64_sci_trim");
+        self.asm.movzx_rm8(Reg::R9, Mem::index(Reg::Rbp, Reg::R8, 1, -792));
+        self.asm.mov_mr_byte(Mem::base(Reg::R11, 0), Reg::R9);
         self.asm.inc_r(Reg::R11);
-        self.asm.sub_ri(Reg::R9, 1);
-        self.asm.jcc(Cond::Ne, "__rt_f64_sci_digits");
-        // Trim trailing zeros, then a bare dot.
+        self.asm.inc_r(Reg::R8);
+        self.asm.jmp_label("__rt_f64_sci_copy_digits");
         self.asm.label("__rt_f64_sci_trim");
         self.asm.mov_rr(Reg::R10, Reg::R11);
         self.asm.sub_ri(Reg::R10, 1);
@@ -1044,6 +1414,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mem8_imm(Mem::base(Reg::R11, 0), 0);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -16));
         self.epilogue();
+        self.emit_f64_bigint_helpers();
         Ok(())
     }
 
