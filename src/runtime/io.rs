@@ -651,14 +651,23 @@ impl<'a> RuntimeGen<'a> {
         Ok(())
     }
 
+    /// `read_line` / `read_password` on Windows: reads one byte at a time
+    /// from stdin, with the same semantics as the Linux helper (documented
+    /// in the README): LF terminates a line, CRLF counts as one terminator,
+    /// a lone CR terminates and swallows a following LF on the next read,
+    /// and a full buffer returns what fits while the rest of the line stays
+    /// in the stream for the next call. Reading byte by byte fixes piped
+    /// input where one ReadFile used to swallow several lines.
     pub(crate) fn emit_console_read(&mut self) -> Result<(), String> {
         self.ensure("__rt_write_stdout")?;
+        self.add_bss("__rt_read_skip_lf", 8, 8)?;
         self.asm.label("__rt_console_read");
         self.prologue(128);
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx);
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8);
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -56), 0);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // buffer
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // capacity
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8); // password flag
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -56), 0); // echo disabled
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -80), 0); // count
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -16));
         self.asm.cmp_ri(Reg::R11, 1);
         self.asm.jcc(Cond::Le, "__rt_console_empty");
@@ -685,16 +694,56 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::E, "__rt_console_do_read");
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -56), 1);
         self.asm.label("__rt_console_do_read");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -80));
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -16));
+        self.asm.dec_r(Reg::R11);
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
+        self.asm.jcc(Cond::Ae, "__rt_console_read_done");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
-        self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -8));
-        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -16));
-        self.asm.dec_r(Reg::R8);
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -64));
+        self.asm.mov_ri(Reg::R8, 1);
         self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -40));
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -40), 0);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
         self.call_import("kernel32.dll", "ReadFile");
         self.asm.test_eax();
         self.asm.jcc(Cond::E, "__rt_console_read_fail");
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -40));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, "__rt_console_read_eof");
+        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::Rbp, -64));
+        // Swallow one LF after a line that ended with a lone CR.
+        self.asm.mov_rm(Reg::R10, Mem::rip("__rt_read_skip_lf"));
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::E, "__rt_console_read_term");
+        self.asm.mov_mem64_imm(Mem::rip("__rt_read_skip_lf"), 0);
+        self.asm.cmp_ri(Reg::R11, 10);
+        self.asm.jcc(Cond::E, "__rt_console_do_read");
+        self.asm.label("__rt_console_read_term");
+        self.asm.cmp_ri(Reg::R11, 10);
+        self.asm.jcc(Cond::E, "__rt_console_read_done");
+        self.asm.cmp_ri(Reg::R11, 13);
+        self.asm.jcc(Cond::Ne, "__rt_console_read_store");
+        self.asm.mov_mem64_imm(Mem::rip("__rt_read_skip_lf"), 1);
+        self.asm.jmp_label("__rt_console_read_done");
+        self.asm.label("__rt_console_read_store");
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -80));
+        self.asm
+            .mov_mr_byte(Mem::index(Reg::Rcx, Reg::Rax, 1, 0), Reg::R11);
+        self.asm.add_ri(Reg::Rax, 1);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -80), Reg::Rax);
+        self.asm.jmp_label("__rt_console_do_read");
+        self.asm.label("__rt_console_read_eof");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -80));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_console_read_fail");
+        self.asm.label("__rt_console_read_done");
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -80));
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rax, 1, 0), 0);
+        // Restore the console mode before any further output.
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -56));
         self.asm.test_rr(Reg::R11, Reg::R11);
         self.asm.jcc(Cond::E, "__rt_console_no_restore_ok");
@@ -702,65 +751,15 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -48));
         self.call_import("kernel32.dll", "SetConsoleMode");
         self.asm.label("__rt_console_no_restore_ok");
-        // If ReadFile filled the buffer without a line terminator, drain the
-        // remainder so the next read_line starts at the next line.
-        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -40));
-        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -16));
-        self.asm.dec_r(Reg::R10);
-        self.asm.cmp_rr(Reg::R11, Reg::R10);
-        self.asm.jcc(Cond::Ne, "__rt_console_drained");
-        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
-        self.asm
-            .movzx_rm8(Reg::R11, Mem::index(Reg::Rcx, Reg::R11, 1, -1));
-        self.asm.cmp_ri(Reg::R11, 13);
-        self.asm.jcc(Cond::E, "__rt_console_drained");
-        self.asm.cmp_ri(Reg::R11, 10);
-        self.asm.jcc(Cond::E, "__rt_console_drained");
-        self.asm.label("__rt_console_drain");
-        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
-        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -64));
-        self.asm.mov_ri(Reg::R8, 1);
-        self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -72));
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -72), 0);
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
-        self.call_import("kernel32.dll", "ReadFile");
-        self.asm.test_eax();
-        self.asm.jcc(Cond::E, "__rt_console_drained");
-        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -72));
-        self.asm.test_rr(Reg::R11, Reg::R11);
-        self.asm.jcc(Cond::E, "__rt_console_drained");
-        self.asm.movzx_rm8(Reg::R11, Mem::base(Reg::Rbp, -64));
-        self.asm.cmp_ri(Reg::R11, 13);
-        self.asm.jcc(Cond::E, "__rt_console_drained");
-        self.asm.cmp_ri(Reg::R11, 10);
-        self.asm.jcc(Cond::E, "__rt_console_drained");
-        self.asm.jmp_label("__rt_console_drain");
-        self.asm.label("__rt_console_drained");
+        // Password: the user's Enter was not echoed, so print a newline.
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
         self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::E, "__rt_console_strip");
+        self.asm.jcc(Cond::E, "__rt_console_return");
         self.asm.lea(Reg::Rcx, Mem::rip("__rt_newline"));
         self.asm.mov_ri(Reg::Rdx, 1);
         self.asm.call_label("__rt_write_stdout");
-        self.asm.label("__rt_console_strip");
-        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
-        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
-        self.asm.label("__rt_console_strip_loop");
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::E, "__rt_console_terminate");
-        self.asm
-            .movzx_rm8(Reg::R11, Mem::index(Reg::Rcx, Reg::Rax, 1, -1));
-        self.asm.cmp_ri(Reg::R11, 13);
-        self.asm.jcc(Cond::E, "__rt_console_strip_dec");
-        self.asm.cmp_ri(Reg::R11, 10);
-        self.asm.jcc(Cond::E, "__rt_console_strip_dec");
-        self.asm.jmp_label("__rt_console_terminate");
-        self.asm.label("__rt_console_strip_dec");
-        self.asm.dec_r(Reg::Rax);
-        self.asm.jmp_label("__rt_console_strip_loop");
-        self.asm.label("__rt_console_terminate");
-        self.asm
-            .mov_mem8_imm(Mem::index(Reg::Rcx, Reg::Rax, 1, 0), 0);
+        self.asm.label("__rt_console_return");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -80));
         self.epilogue();
         self.asm.label("__rt_console_read_fail");
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -56));

@@ -36,11 +36,11 @@ Verified in this environment (Luasing 0.2.0):
 - `cargo build --release`: successful.
 - `cargo test --release`: 11 passed, 0 failed (10 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **287 passed, 0 failed** with
-  QEMU/EDK2 installed (285 passed without QEMU: the two real UEFI boot checks
+- Windows/UEFI suite (`tests/run_tests.ps1`): **293 passed, 0 failed** with
+  QEMU/EDK2 installed (291 passed without QEMU: the two real UEFI boot checks
   are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): **264 passed, 0 failed**.
+  `linux-x64`): **270 passed, 0 failed**.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
   `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
   QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
@@ -554,6 +554,13 @@ Notes:
 - `upper` and `lower` change ASCII letters only; non-ASCII UTF-8 bytes pass
   through unchanged. `to_char(v)` returns `""` for invalid code points
   (`<= 0`, UTF-16 surrogates, or `> 0x10FFFF`).
+- `read_line(buffer)` reads one line on every target: the terminator is LF;
+  CRLF counts as one terminator; a lone CR also terminates and the following
+  LF is swallowed by the next read (no phantom empty line). EOF returns -1
+  (0 for a blank line). When the buffer fills, the bytes that fit are
+  returned and the next call continues the same line without losing data.
+  `read_password` uses the same line rules with echo disabled and prints a
+  newline afterwards.
 - `read_text` returns `""` for files larger than 1 MiB or unreadable files.
   `write_file` rejects lengths outside the destination array capacity with `-4`.
 - Bit shifts reject counts outside `0..63` with trap 72; left shift wraps,

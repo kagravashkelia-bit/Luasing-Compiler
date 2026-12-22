@@ -1,0 +1,13 @@
+# read_line: LF and CRLF both terminate a line, a lone CR terminates and
+# the following LF is swallowed (never an empty phantom line), and EOF
+# returns -1.
+task main()
+    make a: bytes[64] = zero
+    make b: bytes[64] = zero
+    make c: bytes[64] = zero
+    say(read_line(a))
+    say(to_text(a))
+    say(read_line(b))
+    say(to_text(b))
+    say(read_line(c))
+end

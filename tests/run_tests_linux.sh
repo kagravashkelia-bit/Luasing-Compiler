@@ -390,6 +390,40 @@ else
     check "linux io compiles" ok "error: $(head -1 "$out/linux_io.log")"
 fi
 
+# ---- read_line: CRLF, LF and a full buffer ----
+echo '== read_line CRLF, LF and buffer full (linux-x64) =='
+if compile "$tests/lang/read_line.lsg" "$out/read_line"; then
+    for feed in 'crlf' 'lf'; do
+        if [ "$feed" = 'crlf' ]; then
+            (cd "$root" && printf 'uno
+dos
+' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
+        else
+            (cd "$root" && printf 'uno
+dos
+' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
+        fi
+        code=$?
+        actual="$(tr '
+' '|' <"$out/.run.out" | sed 's/|$//')"
+        check "read_line $feed exit code" 0 "$code"
+        check "read_line $feed pipe" '3|uno|3|dos|-1' "$actual"
+    done
+else
+    check "read_line compiles" ok "error: $(head -1 "$out/read_line.log")"
+fi
+if compile "$tests/lang/read_line_full.lsg" "$out/read_line_full"; then
+    (cd "$root" && printf 'abcdef
+' | timeout 10s "$out/read_line_full" >"$out/.run.out" 2>"$out/.run.err")
+    code=$?
+    actual="$(tr '
+' '|' <"$out/.run.out" | sed 's/|$//')"
+    check "read_line buffer full exit code" 0 "$code"
+    check "read_line buffer full continues" '3|abc|3|def|0' "$actual"
+else
+    check "read_line_full compiles" ok "error: $(head -1 "$out/read_line_full.log")"
+fi
+
 # ---- text helpers from the prelude ----
 echo '== text helpers (linux-x64) =='
 cat >"$out/text.lsg" <<'LSG'

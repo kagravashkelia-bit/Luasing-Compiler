@@ -70,6 +70,36 @@ function RunExe([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
     $err = $se.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
     return [pscustomobject]@{ Text = $text; Err = $err; Code = $code }
 }
+function RunExeStdin([string]$exe, [byte[]]$inputBytes, [int]$timeoutMs = 15000) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.WorkingDirectory = $root
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    try {
+        $p.StandardInput.BaseStream.Write($inputBytes, 0, $inputBytes.Length)
+        $p.StandardInput.BaseStream.Flush()
+        $p.StandardInput.Close()
+    } catch {}
+    if (-not $p.WaitForExit($timeoutMs)) {
+        try { $p.Kill() } catch {}
+        $code = -1
+    } else {
+        $p.WaitForExit()
+        $code = $p.ExitCode
+    }
+    $so = ''
+    try { $so = $outTask.Result } catch {}
+    $text = $so.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
+    return [pscustomobject]@{ Text = $text; Code = $code }
+}
 function RunCli([string[]]$cliArgs) {
     $text = & $lsgc @cliArgs 2>&1 | Out-String
     $code = $LASTEXITCODE
@@ -164,6 +194,29 @@ if ($cfOff.Ok -and $cfOn.Ok) {
     $r2 = RunExe (Join-Path $out 'cfold_on.exe')
     Check 'triton constfold matches default' ($r1.Text -eq $r2.Text) 'outputs differ'
 } else { Check 'triton constfold compiles' $false ($cfOff.Text + ' ' + $cfOn.Text) }
+
+Write-Host '== read_line CRLF, LF and buffer full (win-x64) =='
+$c = Compile (Join-Path $tests 'lang/read_line.lsg') (Join-Path $out 'read_line.exe')
+if ($c.Ok) {
+    $rl = Join-Path $out 'read_line.exe'
+    $crlfIn = [byte[]](117, 110, 111, 13, 10, 100, 111, 115, 13, 10)
+    $lfIn = [byte[]](117, 110, 111, 10, 100, 111, 115, 10)
+    $want = '3' + $lf + 'uno' + $lf + '3' + $lf + 'dos' + $lf + '-1'
+    $r = RunExeStdin $rl $crlfIn
+    Check 'read_line CRLF exit code' ($r.Code -eq 0) "code=$($r.Code)"
+    Check 'read_line CRLF pipe' ($r.Text -eq $want) $r.Text
+    $r = RunExeStdin $rl $lfIn
+    Check 'read_line LF exit code' ($r.Code -eq 0) "code=$($r.Code)"
+    Check 'read_line LF pipe' ($r.Text -eq $want) $r.Text
+} else { Check 'read_line compiles' $false $c.Text }
+$c = Compile (Join-Path $tests 'lang/read_line_full.lsg') (Join-Path $out 'read_line_full.exe')
+if ($c.Ok) {
+    $fullIn = [byte[]](97, 98, 99, 100, 101, 102, 10)
+    $r = RunExeStdin (Join-Path $out 'read_line_full.exe') $fullIn
+    $wantFull = '3' + $lf + 'abc' + $lf + '3' + $lf + 'def' + $lf + '0'
+    Check 'read_line buffer full exit code' ($r.Code -eq 0) "code=$($r.Code)"
+    Check 'read_line buffer full continues' ($r.Text -eq $wantFull) $r.Text
+} else { Check 'read_line_full compiles' $false $c.Text }
 
 Write-Host '== filesystem, environment and time (win-x64) =='
 $env:LSGTEST = 'hello'

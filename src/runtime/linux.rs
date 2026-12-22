@@ -548,6 +548,12 @@ impl<'a> RuntimeGen<'a> {
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::L, "__rt_console_read_start");
         self.asm.mov_mem8_imm(Mem::base(Reg::Rbp, -48), 1);
+        // Unified read_line semantics (shared with Windows and documented
+        // in the README): '\n' terminates a line; '\r\n' counts as one
+        // terminator; a lone '\r' terminates too and swallows a following
+        // '\n' on the next read (__rt_read_skip_lf). A full buffer returns
+        // what fits and leaves the rest of the line for the next call.
+        self.add_bss("__rt_read_skip_lf", 8, 8)?;
         self.asm.label("__rt_console_read_start");
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -32), 0); // count
         self.asm.label("__rt_console_read_loop");
@@ -563,10 +569,21 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::Le, "__rt_console_read_eof");
         self.asm
             .movzx_rm8(Reg::R11, Mem::base(Reg::Rbp, -40));
+        // Swallow one '\n' after a line that ended with a lone '\r'.
+        self.asm.mov_rm(Reg::R10, Mem::rip("__rt_read_skip_lf"));
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::E, "__rt_console_read_term");
+        self.asm.mov_mem64_imm(Mem::rip("__rt_read_skip_lf"), 0);
+        self.asm.cmp_ri(Reg::R11, 10);
+        self.asm.jcc(Cond::E, "__rt_console_read_loop");
+        self.asm.label("__rt_console_read_term");
         self.asm.cmp_ri(Reg::R11, 10);
         self.asm.jcc(Cond::E, "__rt_console_read_done");
         self.asm.cmp_ri(Reg::R11, 13);
-        self.asm.jcc(Cond::E, "__rt_console_read_done");
+        self.asm.jcc(Cond::Ne, "__rt_console_read_store");
+        self.asm.mov_mem64_imm(Mem::rip("__rt_read_skip_lf"), 1);
+        self.asm.jmp_label("__rt_console_read_done");
+        self.asm.label("__rt_console_read_store");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
         self.asm

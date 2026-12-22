@@ -1,0 +1,10 @@
+# A full buffer returns what fits and the next read continues the same
+# line; the terminating newline then ends it with a length of 0.
+task main()
+    make a: bytes[4] = zero
+    say(read_line(a))
+    say(to_text(a))
+    say(read_line(a))
+    say(to_text(a))
+    say(read_line(a))
+end
