@@ -1,0 +1,42 @@
+# p[i] += g() must load the old element before evaluating the RHS, like
+# every other compound assignment; and compound stores through a pointer
+# work for real elements too.
+make saved: pointer[integer] = null
+
+task g() -> integer
+    *saved = 100
+    give 1
+end
+
+task main()
+    make x: integer = 10
+    saved = &x
+    make p1: pointer[integer] = &x
+    p1[0] += g()
+    say(x)
+    make y: integer = 10
+    saved = &y
+    make p2: pointer[integer] = &y
+    p2[0] -= g()
+    say(y)
+    make z: integer = 10
+    saved = &z
+    make p3: pointer[integer] = &z
+    p3[0] *= g()
+    say(z)
+    make w: integer = 10
+    saved = &w
+    make p4: pointer[integer] = &w
+    p4[0] /= g()
+    say(w)
+    make v: integer = 10
+    saved = &v
+    saved[0] += g()
+    say(v)
+    make r: real = 2.5
+    make pr: pointer[real] = &r
+    pr[0] += 1.0
+    say(r)
+    pr[0] *= 2
+    say(r)
+end

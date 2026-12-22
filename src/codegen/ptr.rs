@@ -199,79 +199,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         } else {
             self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, scale);
         }
-        if let Type::Struct(rn, sz) = elem {
-            if op != AssignOp::Set {
-                return Err(self.c.err(span, "a whole record only supports '=' assignment"));
-            }
-            self.push_rax(span)?;
-            let ty = self.record_source_addr(value)?;
-            let Type::Struct(vn, vs) = ty else {
-                return Err(self.c.err(value.span(), "a record can only be copied from another record"));
-            };
-            if vn != rn || vs != sz {
-                return Err(self.c.err(value.span(), &format!("expected {} but got {}", rn, vn)));
-            }
-            self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
-            self.pop_reg(Reg::R11, span)?;
-            self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, sz);
-            return Ok(());
-        }
-        if op == AssignOp::Set {
-            self.push_rax(span)?; // address
-            let vt = self.compile_expr(value)?;
-            let vt = if elem == Type::Real {
-                self.coerce_int_to_real(vt, &Type::Real)
-            } else {
-                vt
-            };
-            let want = elem.ptr_value_type();
-            self.expect_assignable(&vt, &want, value.span(), "assignment")?;
-            match elem {
-                Type::Byte | Type::Bool => {
-                    self.pop_reg(Reg::Rdx, span)?;
-                    self.c.asm.mov_mr_byte(Mem::base(Reg::Rdx, 0), Reg::Rax);
-                }
-                Type::Real => {
-                    self.c.asm.movq_r_xmm(Reg::R11, 0);
-                    self.pop_reg(Reg::Rdx, span)?;
-                    self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::R11);
-                }
-                _ => {
-                    self.pop_reg(Reg::Rdx, span)?;
-                    self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::Rax);
-                }
-            }
-            return Ok(());
-        }
-        if elem == Type::Int || elem == Type::Byte {
-            self.push_rax(span)?; // address
-            let vt = self.compile_expr(value)?;
-            if vt != Type::Int {
-                return Err(self
-                    .c
-                    .err(value.span(), "the right-hand side must be 'integer'"));
-            }
-            self.push_rax(span)?; // rhs
-            self.pop_reg(Reg::R8, span)?;
-            self.pop_reg(Reg::Rdx, span)?;
-            self.push_reg(Reg::Rdx, span)?;
-            if elem == Type::Byte {
-                self.c.asm.movzx_rm8(Reg::Rcx, Mem::base(Reg::Rdx, 0));
-            } else {
-                self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rdx, 0));
-            }
-            self.emit_arith(op, span)?;
-            self.pop_reg(Reg::Rdx, span)?;
-            if elem == Type::Byte {
-                self.c.asm.mov_mr_byte(Mem::base(Reg::Rdx, 0), Reg::Rax);
-            } else {
-                self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::Rax);
-            }
-            return Ok(());
-        }
-        Err(self.c.err(
-            span,
-            "compound assignment through this pointer type is not supported; use '='",
-        ))
+        // Store through the computed address with the shared store helper:
+        // it null-checks, reads the old value before the RHS for compound
+        // assignments, and supports Int/Byte/Real/Bool/pointer elements.
+        self.compile_store_at(&elem, op, value, span)
     }
 }
