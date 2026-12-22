@@ -145,8 +145,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 value,
                 span,
             } => {
+                // Assignment used as an expression yields the assigned
+                // value, which compile_assign leaves in RAX.
                 self.compile_assign(name, *op, value, *span)?;
-                self.normalize_assigned(*op)?;
                 Ok(Type::Int)
             }
             Expr::IndexAssign {

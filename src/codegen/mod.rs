@@ -662,7 +662,6 @@ fn make_fc<'a, 'b>(
         stack_used: 0,
         epilogue,
         loops: Vec::new(),
-        nonneg_vars: std::collections::HashSet::new(),
         depth: 0,
         is_main,
         literal_lets: HashMap::new(),
@@ -812,7 +811,6 @@ struct CacheSave {
     name: String,
     literal: Option<i64>,
     alias: Option<String>,
-    nonneg: bool,
 }
 
 struct FnCompiler<'a, 'b> {
@@ -828,7 +826,6 @@ struct FnCompiler<'a, 'b> {
     stack_used: usize,
     epilogue: String,
     loops: Vec<LoopCtx>,
-    nonneg_vars: std::collections::HashSet<String>,
     depth: usize,
     is_main: bool,
     /// `let x = <constante>`: el compilador usa la constante en cada lectura.
@@ -1301,8 +1298,7 @@ mod codegen_unit_tests {
             stack_used: 0,
             epilogue: "ret".to_string(),
             loops: Vec::new(),
-            nonneg_vars: std::collections::HashSet::new(),
-            depth: 0,
+                depth: 0,
             is_main: false,
             literal_lets: HashMap::new(),
             alias_lets: HashMap::new(),

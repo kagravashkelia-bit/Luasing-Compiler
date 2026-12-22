@@ -54,7 +54,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.demote_pinned(name);
                 self.literal_lets.remove(name);
                 self.alias_lets.remove(name);
-                self.nonneg_vars.remove(name);
                 self.alias_lets.retain(|_, v| v != name);
                 self.c
                     .asm

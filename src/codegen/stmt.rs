@@ -419,21 +419,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if let Some(k) = self.imm_operand(value) {
             // El valor cabe en un inmediato: no hace falta recargarlo de la pila.
             self.literal_lets.insert(name.to_string(), k);
-            if k >= 0 {
-                self.nonneg_vars.insert(name.to_string());
-            } else {
-                self.nonneg_vars.remove(name);
-            }
         } else if let Expr::Var(other, _) = value {
             // `let b: int = a` copia el valor: b se puede plegar a a.
             self.alias_lets.insert(name.to_string(), other.clone());
-            if self.nonneg_vars.contains(other) {
-                self.nonneg_vars.insert(name.to_string());
-            } else {
-                self.nonneg_vars.remove(name);
-            }
-        } else {
-            self.nonneg_vars.remove(name);
         }
         self.declare(
             name,
@@ -895,21 +883,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 return Ok(());
             }
             self.store_var(&var, Reg::Rax);
-            if var.ty.is_ptr() {
-                self.nonneg_vars.remove(name);
-                return Ok(());
-            }
-            // --triton range tracking: keep `nonneg_vars` exact.
-            let nonneg = self.imm_operand(value).is_some_and(|k| k >= 0)
-                || matches!(value, Expr::Var(other, _) if self.nonneg_vars.contains(other))
-                || matches!(value, Expr::Binary { op: BinOp::Add | BinOp::Mul, lhs, rhs, .. }
-                    if matches!(&**lhs, Expr::Var(v, _) if v == name && self.nonneg_vars.contains(v))
-                        && matches!(&**rhs, Expr::Int(k, _) if *k >= 0));
-            if nonneg {
-                self.nonneg_vars.insert(name.to_string());
-            } else {
-                self.nonneg_vars.remove(name);
-            }
             return Ok(());
         }
         if var.ty.is_ptr() {
@@ -939,7 +912,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
             self.store_var(&var, Reg::Rax);
-            self.nonneg_vars.remove(name);
             return Ok(());
         }
         if var.ty == Type::Real {
@@ -989,13 +961,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             self.load_var(&var, Reg::Rcx);
             self.emit_arith_imm(op, k, span)?;
             self.store_var(&var, Reg::Rax);
-            // x += k keeps non-negativity for k >= 0; anything else is dropped.
-            if !(matches!(op, AssignOp::Add | AssignOp::Mul) && k >= 0) {
-                self.nonneg_vars.remove(name);
-            }
             return Ok(());
         }
-        self.nonneg_vars.remove(name);
         // The old value is read before the RHS is evaluated.
         self.load_var(&var, Reg::Rcx);
         self.push_reg(Reg::Rcx, span)?;
@@ -1043,9 +1010,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ),
             ));
         }
-        // Indexing a [u8; N] yields a byte, so an element assignment also has
-        // to leave the "bytes written" count in RAX when used as an expression.
-        self.normalize_assigned(op)?;
         if op == AssignOp::Set {
             // Left-to-right: index first, then the value.
             let it = self.compile_expr(index)?;
@@ -1139,13 +1103,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// Assignments used as an expression leave an `int` value: a plain `=`
     /// stores zero bytes and a compound `+=` stores one byte, so the result is
     /// a count, matching what `println_int(a[i] = 7)` prints as 0 or 1.
-    pub(crate) fn normalize_assigned(&mut self, op: AssignOp) -> Result<(), String> {
-        self.c
-            .asm
-            .mov_ri(Reg::Rax, if op == AssignOp::Set { 0 } else { 1 });
-        Ok(())
-    }
-
     pub(crate) fn bounds_check(&mut self, len: usize) {
         let ok = self.c.next_label("bounds_ok");
         self.c.asm.cmp_ri(Reg::Rcx, len as i64);

@@ -821,27 +821,6 @@ impl Asm {
         self.code = code;
     }
 
-    /// Insert bytes into the middle of the emitted code, shifting every
-    /// label and fixup that points at or after `at`. Used to add stack-probe
-    /// code to a function prologue once its final frame size is known.
-    pub fn insert_code(&mut self, at: usize, bytes: &[u8]) {
-        if bytes.is_empty() || at > self.code.len() {
-            return;
-        }
-        self.code.splice(at..at, bytes.iter().copied());
-        let delta = bytes.len();
-        for off in self.labels.values_mut() {
-            if *off >= at {
-                *off += delta;
-            }
-        }
-        for fix in &mut self.fixups {
-            if fix.at >= at {
-                fix.at += delta;
-            }
-        }
-    }
-
     pub fn fixup_targets(&self) -> Vec<String> {
         self.fixups.iter().map(|f| f.target.clone()).collect()
     }
@@ -860,36 +839,6 @@ impl Asm {
         self.labels.clear();
         self.fixups.clear();
         self.fixup_ends.clear();
-    }
-
-    /// Append instructions with `targets` copied from another buffer and
-    /// with code locations shifted by `base`, then run `f` to place the body
-    /// bytes. Used when a function body is compiled once and placed after a
-    /// prologue of unknown size.
-    pub fn with_fixups<T>(
-        &mut self,
-        targets: Vec<String>,
-        ends: Vec<usize>,
-        base: usize,
-        f: impl FnOnce(&mut Asm) -> T,
-    ) -> T {
-        self.fixups.clear();
-        self.fixup_ends.clear();
-        let start = self.code.len();
-        let result = f(self);
-        // Positions in the body buffer are shifted by `base`, the offset at
-        // which the body bytes were placed in this buffer.
-        for (i, fx) in self.fixups.iter_mut().enumerate() {
-            fx.at = ends[i] + base;
-            if i < targets.len() {
-                fx.target = targets[i].clone();
-            }
-        }
-        for (i, e) in self.fixup_ends.iter_mut().enumerate() {
-            *e = ends[i] + base;
-        }
-        let _ = start;
-        result
     }
 
     pub fn store_imm64(&mut self, dst: Mem, value: i64) {

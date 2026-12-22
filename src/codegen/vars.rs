@@ -49,11 +49,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         self.alias_lets.remove(&save.name);
                     }
                 }
-                if save.nonneg {
-                    self.nonneg_vars.insert(save.name.clone());
-                } else {
-                    self.nonneg_vars.remove(&save.name);
-                }
             }
         }
     }
@@ -65,7 +60,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             name: name.to_string(),
             literal: self.literal_lets.get(name).copied(),
             alias: self.alias_lets.get(name).cloned(),
-            nonneg: self.nonneg_vars.contains(name),
         };
         if let Some(top) = self.cache_saves.last_mut() {
             top.push(save);

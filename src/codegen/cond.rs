@@ -252,12 +252,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 // Folded constant variable (e.g. `const limit = 100`): the
                 // compile-time value is what the program reads, not any
                 // stack slot where the variable was initialized.
-                let folded_var = matches!(lhs, Expr::Var(n, _) if self.fold_int(n).is_some());
-                if folded_var {
-                    self.c.asm.mov_ri(Reg::Rax, k);
-                    super::emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
-                    self.c.asm.jcc(cond_false, target);
-                    return Ok(true);
+                if let Expr::Var(n, _) = lhs {
+                    if let Some(v) = self.fold_int(n) {
+                        self.c.asm.mov_ri(Reg::Rax, v);
+                        super::emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
+                        self.c.asm.jcc(cond_false, target);
+                        return Ok(true);
+                    }
                 }
                 let _ = self.compile_expr(lhs)?;
                 super::emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);

@@ -477,7 +477,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     pub(crate) fn materialize_for_out(&mut self, name: &str, var: &VarInfo) {
         self.literal_lets.remove(name);
         self.alias_lets.remove(name);
-        self.nonneg_vars.remove(name);
         if let Some(r) = var.reg {
             // Pinned: the register holds the live copy, so spill it.
             self.store_slot(var.offset, r);
