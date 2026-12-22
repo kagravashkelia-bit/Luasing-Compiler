@@ -1,0 +1,4 @@
+foreign "" task f(a: integer)
+task main()
+    say(1)
+end

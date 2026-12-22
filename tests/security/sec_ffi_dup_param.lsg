@@ -1,0 +1,4 @@
+foreign "x.dll" task f(a: integer, a: text)
+task main()
+    say(1)
+end

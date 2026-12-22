@@ -271,6 +271,8 @@ declare -A rejects=(
     [sec_local_enum_int]="must be a member like 'E.<member>'"
     [sec_const_unsupported]="constants of type 'R' are not supported"
     [sec_union_init]="initialize a union through its first field 'i'"
+    [sec_ffi_dup_param]="duplicate parameter 'a'"
+    [sec_ffi_empty_dll]="the DLL name after 'foreign' cannot be empty"
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"

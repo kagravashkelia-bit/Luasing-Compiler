@@ -955,6 +955,9 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.err(dll_tok.span, "expected a quoted DLL name after 'foreign'")),
         };
+        if dll.is_empty() {
+            return Err(self.err(dll_tok.span, "the DLL name after 'foreign' cannot be empty"));
+        }
         self.expect(TokenKind::Fn, "'task' after the DLL name")?;
         let (name, nspan) = self.take_ident("a foreign task name")?;
         if RESERVED_BUILTINS.contains(&name.as_str()) {
@@ -962,12 +965,16 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokenKind::LParen, "'(' after the foreign task name")?;
         let mut params = Vec::new();
+        let mut seen_params = std::collections::HashSet::new();
         if !self.is(&TokenKind::RParen) {
             loop {
                 if self.eat(TokenKind::Mut) {
                     return Err(self.err(self.peek().span, "'mut' is not supported on foreign tasks"));
                 }
                 let (pname, pspan) = self.take_ident("a parameter name")?;
+                if !seen_params.insert(pname.clone()) {
+                    return Err(self.err(pspan, &format!("duplicate parameter '{pname}'")));
+                }
                 self.reject_type_name_conflict(&pname, pspan)?;
                 self.expect(TokenKind::Colon, "':' before the parameter type")?;
                 let ty = self.ty()?;
