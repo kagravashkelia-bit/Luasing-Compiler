@@ -555,7 +555,6 @@ fn write_section(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::Target;
 
     /// Scan the generated `.text` for `mov r64, imm64` instructions whose

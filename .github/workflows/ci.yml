@@ -1,17 +1,53 @@
 name: CI
 
-on: push
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  # The audited toolchain; the build also treats warnings as errors.
+  RUST_TOOLCHAIN: '1.100.1'
+  RUSTFLAGS: -D warnings
 
 jobs:
-  build-and-test:
+  linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       # This repository uses the SHA-256 object format. actions/checkout
-      # initializes an empty SHA-1 repository and fails to fetch it, so clone
-      # the pushed branch directly by name instead.
-      - name: Check out repository
-        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
+      # initializes an empty SHA-1 repository and fails to fetch it, so
+      # create a SHA-256 repository and fetch the exact commit under test.
+      # On pull_request, github.sha is the merge commit (refs/pull/N/merge);
+      # on push it is the pushed commit. The checked-out HEAD is compared
+      # with that SHA so a run can never validate a different commit.
+      - name: Check out the exact commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
+            git fetch --depth 1 origin "$TARGET_REF"
+          fi
+          git checkout -q FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "checked out $actual but the run is for $TARGET_SHA" >&2
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
         run: cargo build --release
       - name: Unit tests
@@ -20,3 +56,37 @@ jobs:
         env:
           LSGC: ./target/release/lsgc
         run: bash tests/run_tests_linux.sh
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the exact commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
+            git fetch --depth 1 origin "$TARGET_REF"
+          fi
+          git checkout -q FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "checked out $actual but the run is for $TARGET_SHA" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build release compiler
+        run: cargo build --release
+      - name: Unit tests
+        run: cargo test --release
+      # Without QEMU/EDK2 installed the two real UEFI boot checks are reported
+      # as SKIP by the script; everything else (including vault and FFI) runs.
+      - name: Windows test suite
+        run: powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
