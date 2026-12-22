@@ -1,0 +1,5 @@
+alias A = pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[pointer[integer]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+alias B = pointer[A]
+task main()
+    say(1)
+end

@@ -254,6 +254,8 @@ declare -A rejects=(
     [sec_old_loop]="use 'repeat'"
     [sec_old_var]="use 'make' to declare a variable"
     [sec_old_function]="use 'task' for functions"
+    [sec_alias_blowup]='expands to'
+    [sec_alias_depth]='nested 65 levels deep (compiler limit: 64)'
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"

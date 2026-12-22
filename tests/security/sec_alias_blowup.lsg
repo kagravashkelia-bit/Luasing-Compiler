@@ -1,0 +1,20 @@
+alias A0 = integer
+alias A1 = task(A0, A0, A0, A0) -> A0
+alias A2 = task(A1, A1, A1, A1) -> A1
+alias A3 = task(A2, A2, A2, A2) -> A2
+alias A4 = task(A3, A3, A3, A3) -> A3
+alias A5 = task(A4, A4, A4, A4) -> A4
+alias A6 = task(A5, A5, A5, A5) -> A5
+alias A7 = task(A6, A6, A6, A6) -> A6
+alias A8 = task(A7, A7, A7, A7) -> A7
+alias A9 = task(A8, A8, A8, A8) -> A8
+alias A10 = task(A9, A9, A9, A9) -> A9
+alias A11 = task(A10, A10, A10, A10) -> A10
+alias A12 = task(A11, A11, A11, A11) -> A11
+alias A13 = task(A12, A12, A12, A12) -> A12
+alias A14 = task(A13, A13, A13, A13) -> A13
+alias A15 = task(A14, A14, A14, A14) -> A14
+alias A16 = task(A15, A15, A15, A15) -> A15
+task main()
+    say(1)
+end

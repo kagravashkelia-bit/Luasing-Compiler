@@ -10,6 +10,10 @@ const MAX_ARRAY: usize = 1024 * 1024;
 const MAX_INT_ARRAY: usize = (1024 * 1024) / 8;
 const MAX_PARAMS: usize = 4;
 const MAX_TYPE_DEPTH: usize = 64;
+/// Maximum number of `Type` nodes one alias may expand to. Without this,
+/// chained aliases (`alias Ai = task(Ai-1, Ai-1, Ai-1, Ai-1) -> Ai-1`)
+/// grow exponentially and exhaust memory on a few hundred bytes of source.
+const MAX_ALIAS_TYPE_NODES: usize = 4096;
 /// Maximum size of a record or union definition (16 MiB).
 const MAX_RECORD_SIZE: usize = 16 * 1024 * 1024;
 /// Built-in names and standard-library helpers written in Luasing. A user
@@ -161,6 +165,40 @@ impl DeclKind {
     }
 }
 
+/// An `alias Name = type` definition plus the metrics of its expansion, so
+/// that resolving the alias can be rejected before cloning a huge type.
+#[derive(Clone)]
+struct AliasInfo {
+    ty: Type,
+    /// Nesting depth of `ty` (a leaf type counts as 1).
+    depth: usize,
+    /// Number of `Type` nodes in `ty`.
+    size: usize,
+}
+
+/// Nesting depth of a type tree (a leaf counts as 1).
+fn type_tree_depth(t: &Type) -> usize {
+    match t {
+        Type::Ptr(inner) => 1 + type_tree_depth(inner),
+        Type::Fn(params, ret) => {
+            let params = params.iter().map(type_tree_depth).max().unwrap_or(0);
+            1 + params.max(type_tree_depth(ret))
+        }
+        _ => 1,
+    }
+}
+
+/// Number of `Type` nodes in a type tree.
+fn type_tree_size(t: &Type) -> usize {
+    match t {
+        Type::Ptr(inner) => 1 + type_tree_size(inner),
+        Type::Fn(params, ret) => {
+            1 + params.iter().map(type_tree_size).sum::<usize>() + type_tree_size(ret)
+        }
+        _ => 1,
+    }
+}
+
 struct Parser<'a> {
     tokens: Vec<Token>,
     source: &'a str,
@@ -174,7 +212,7 @@ struct Parser<'a> {
     /// not reserved.
     prelude: bool,
     /// `alias Name = type` declarations seen so far.
-    aliases: std::collections::HashMap<String, Type>,
+    aliases: std::collections::HashMap<String, AliasInfo>,
     /// `record` and `union` layouts seen so far.
     records: std::collections::HashMap<String, RecordDef>,
     /// `enum Name` member values seen so far.
@@ -353,7 +391,25 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::Assign, "'=' after the alias name")?;
                 let ty = self.ty()?;
                 self.register_top_name(&mut top_names, &name, DeclKind::Alias, nspan)?;
-                self.aliases.insert(name, ty);
+                let size = type_tree_size(&ty);
+                if size > MAX_ALIAS_TYPE_NODES {
+                    return Err(self.err(
+                        nspan,
+                        &format!(
+                            "alias '{name}' expands to {size} type nodes (compiler limit: {MAX_ALIAS_TYPE_NODES})"
+                        ),
+                    ));
+                }
+                let depth = type_tree_depth(&ty);
+                if depth > MAX_TYPE_DEPTH {
+                    return Err(self.err(
+                        nspan,
+                        &format!(
+                            "alias '{name}' expands to a type nested {depth} levels deep (compiler limit: {MAX_TYPE_DEPTH})"
+                        ),
+                    ));
+                }
+                self.aliases.insert(name, AliasInfo { ty, depth, size });
                 self.line_end("after the alias")?;
                 let _ = start;
                 continue;
@@ -695,7 +751,7 @@ impl<'a> Parser<'a> {
                 let (lit_name, lspan) = self.take_ident("a record name")?;
                 let actual = if lit_name == *rname {
                     lit_name
-                } else if let Some(Type::Struct(r, _)) = self.aliases.get(&lit_name) {
+                } else if let Some(Type::Struct(r, _)) = self.aliases.get(&lit_name).map(|a| &a.ty) {
                     if r != rname {
                         return Err(self.err(lspan, &format!("expected record {}", rname)));
                     }
@@ -1210,7 +1266,30 @@ impl<'a> Parser<'a> {
             return Ok(Type::Fn(params, Box::new(ret)));
         }
         if let TokenKind::Ident(name) = self.peek().kind.clone() {
-            if let Some(ty) = self.aliases.get(&name).cloned() {
+            if let Some(info) = self.aliases.get(&name) {
+                // The alias name stands in for this `ty()` level, so the
+                // expanded depth is the enclosing depth plus the alias body.
+                let expanded_depth = (self.type_depth - 1) + info.depth;
+                if expanded_depth > MAX_TYPE_DEPTH {
+                    let span = self.peek().span;
+                    return Err(self.err(
+                        span,
+                        &format!(
+                            "alias '{name}' expands to a type nested {expanded_depth} levels deep (compiler limit: {MAX_TYPE_DEPTH})"
+                        ),
+                    ));
+                }
+                if info.size > MAX_ALIAS_TYPE_NODES {
+                    let span = self.peek().span;
+                    return Err(self.err(
+                        span,
+                        &format!(
+                            "alias '{name}' expands to {} type nodes (compiler limit: {MAX_ALIAS_TYPE_NODES})",
+                            info.size
+                        ),
+                    ));
+                }
+                let ty = info.ty.clone();
                 self.advance();
                 return Ok(ty);
             }
@@ -2201,7 +2280,7 @@ impl<'a> Parser<'a> {
                     let record_ctor = if self.records.contains_key(&name) {
                         Some(name.clone())
                     } else {
-                        match self.aliases.get(&name) {
+                        match self.aliases.get(&name).map(|a| &a.ty) {
                             Some(Type::Struct(r, _)) => Some(r.clone()),
                             _ => None,
                         }
