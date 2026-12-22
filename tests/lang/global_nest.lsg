@@ -1,0 +1,43 @@
+record R0
+ a: integer
+end
+record R1
+ a: R0
+end
+record R2
+ a: R1
+end
+record R3
+ a: R2
+end
+record R4
+ a: R3
+end
+record R5
+ a: R4
+end
+record R6
+ a: R5
+end
+record R7
+ a: R6
+end
+record R8
+ a: R7
+end
+record R9
+ a: R8
+end
+make g: R9 = R9(R8(R7(R6(R5(R4(R3(R2(R1(R0(7))))))))))
+task main()
+    make a9: R8 = g.a
+    make a8: R7 = a9.a
+    make a7: R6 = a8.a
+    make a6: R5 = a7.a
+    make a5: R4 = a6.a
+    make a4: R3 = a5.a
+    make a3: R2 = a4.a
+    make a2: R1 = a3.a
+    make a1: R0 = a2.a
+    say(a1.a)
+end

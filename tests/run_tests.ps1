@@ -99,6 +99,7 @@ $lang = [ordered]@{
     'split'      = @('4', '[a][bb][][ccc]', '[]', '[a][b][]', '[abc]', '[a][b]', '[no separator]', '2', '0', '1', '2', '1');
     'compare'    = @('true', 'true', 'false', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'false', 'false', 'true', 'true', 'if ok');
     'nested_arith' = @('-126', '100', '363', '14', '12', '14', '13', '5000000021', '5000000011', '55000000000', '-3', '-3', '-249', '-3', '-3', '-249', 'true', '0');
+    'global_nest' = @('7');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
     'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
     'mutscalar'  = @('42', '43', '2.5', 'true', 'false', '30', '2', '1', '10', '12', '105');
@@ -254,7 +255,8 @@ $rejects = [ordered]@{
     'sec_old_var'       = 'use ''make'' to declare a variable';
     'sec_old_function'  = 'use ''task'' for functions';
     'sec_alias_blowup'  = 'expands to';
-    'sec_alias_depth'   = 'nested 65 levels deep (compiler limit: 64)'
+    'sec_alias_depth'   = 'nested 65 levels deep (compiler limit: 64)';
+    'sec_global_nest'   = 'global initializer is nested too deeply (compiler limit: 96)'
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"

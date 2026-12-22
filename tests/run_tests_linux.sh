@@ -77,6 +77,7 @@ declare -A expected=(
     [flow5]='10|8|3|0|9|1|10|0|1|2|99|6|zero|small|neg|other|1|six|0|2|12'
     [arith]='3|-3|1|-1|1048576|-4|15|9|-4|3'
     [nested_arith]='-126|100|363|14|12|14|13|5000000021|5000000011|55000000000|-3|-3|-249|-3|-3|-249|true|0'
+    [global_nest]='7'
     [arrays]='6|112|7'
     [strs]='11|equal|AB'
     [assignexpr]='7|42'
@@ -256,6 +257,7 @@ declare -A rejects=(
     [sec_old_function]="use 'task' for functions"
     [sec_alias_blowup]='expands to'
     [sec_alias_depth]='nested 65 levels deep (compiler limit: 64)'
+    [sec_global_nest]='global initializer is nested too deeply (compiler limit: 96)'
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"

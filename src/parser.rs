@@ -667,7 +667,18 @@ impl<'a> Parser<'a> {
         Ok((name, vals))
     }
 
-    fn parse_global_value(&mut self, ty: &Type, what: &str) -> Result<GlobalInit, String> {
+    fn parse_global_value(
+        &mut self,
+        ty: &Type,
+        what: &str,
+        depth: usize,
+    ) -> Result<GlobalInit, String> {
+        if depth > MAX_DEPTH {
+            return Err(self.err(
+                self.peek().span,
+                "global initializer is nested too deeply (compiler limit: 96)",
+            ));
+        }
         if self.eat(TokenKind::Zero) {
             return Ok(match ty {
                 Type::Int => GlobalInit::Integer(0),
@@ -769,7 +780,7 @@ impl<'a> Parser<'a> {
                             return Err(self.err(self.peek().span, "too many record initializer values"));
                         }
                         let fty = def.fields[args.len()].ty.clone();
-                        args.push(self.parse_global_value(&fty, what)?);
+                        args.push(self.parse_global_value(&fty, what, depth + 1)?);
                         if !self.eat(TokenKind::Comma) {
                             break;
                         }
@@ -795,7 +806,7 @@ impl<'a> Parser<'a> {
             return Err(self.err(start, "a global cannot have type 'nothing'"));
         }
         self.expect(TokenKind::Assign, "'=' and a literal value")?;
-        let init = self.parse_global_value(&ty, &name)?;
+        let init = self.parse_global_value(&ty, &name, 0)?;
         self.line_end("after the global")?;
         Ok(GlobalItem {
             name,

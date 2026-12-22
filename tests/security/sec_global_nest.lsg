@@ -1,0 +1,304 @@
+record R0
+ a: integer
+end
+record R1
+ a: R0
+end
+record R2
+ a: R1
+end
+record R3
+ a: R2
+end
+record R4
+ a: R3
+end
+record R5
+ a: R4
+end
+record R6
+ a: R5
+end
+record R7
+ a: R6
+end
+record R8
+ a: R7
+end
+record R9
+ a: R8
+end
+record R10
+ a: R9
+end
+record R11
+ a: R10
+end
+record R12
+ a: R11
+end
+record R13
+ a: R12
+end
+record R14
+ a: R13
+end
+record R15
+ a: R14
+end
+record R16
+ a: R15
+end
+record R17
+ a: R16
+end
+record R18
+ a: R17
+end
+record R19
+ a: R18
+end
+record R20
+ a: R19
+end
+record R21
+ a: R20
+end
+record R22
+ a: R21
+end
+record R23
+ a: R22
+end
+record R24
+ a: R23
+end
+record R25
+ a: R24
+end
+record R26
+ a: R25
+end
+record R27
+ a: R26
+end
+record R28
+ a: R27
+end
+record R29
+ a: R28
+end
+record R30
+ a: R29
+end
+record R31
+ a: R30
+end
+record R32
+ a: R31
+end
+record R33
+ a: R32
+end
+record R34
+ a: R33
+end
+record R35
+ a: R34
+end
+record R36
+ a: R35
+end
+record R37
+ a: R36
+end
+record R38
+ a: R37
+end
+record R39
+ a: R38
+end
+record R40
+ a: R39
+end
+record R41
+ a: R40
+end
+record R42
+ a: R41
+end
+record R43
+ a: R42
+end
+record R44
+ a: R43
+end
+record R45
+ a: R44
+end
+record R46
+ a: R45
+end
+record R47
+ a: R46
+end
+record R48
+ a: R47
+end
+record R49
+ a: R48
+end
+record R50
+ a: R49
+end
+record R51
+ a: R50
+end
+record R52
+ a: R51
+end
+record R53
+ a: R52
+end
+record R54
+ a: R53
+end
+record R55
+ a: R54
+end
+record R56
+ a: R55
+end
+record R57
+ a: R56
+end
+record R58
+ a: R57
+end
+record R59
+ a: R58
+end
+record R60
+ a: R59
+end
+record R61
+ a: R60
+end
+record R62
+ a: R61
+end
+record R63
+ a: R62
+end
+record R64
+ a: R63
+end
+record R65
+ a: R64
+end
+record R66
+ a: R65
+end
+record R67
+ a: R66
+end
+record R68
+ a: R67
+end
+record R69
+ a: R68
+end
+record R70
+ a: R69
+end
+record R71
+ a: R70
+end
+record R72
+ a: R71
+end
+record R73
+ a: R72
+end
+record R74
+ a: R73
+end
+record R75
+ a: R74
+end
+record R76
+ a: R75
+end
+record R77
+ a: R76
+end
+record R78
+ a: R77
+end
+record R79
+ a: R78
+end
+record R80
+ a: R79
+end
+record R81
+ a: R80
+end
+record R82
+ a: R81
+end
+record R83
+ a: R82
+end
+record R84
+ a: R83
+end
+record R85
+ a: R84
+end
+record R86
+ a: R85
+end
+record R87
+ a: R86
+end
+record R88
+ a: R87
+end
+record R89
+ a: R88
+end
+record R90
+ a: R89
+end
+record R91
+ a: R90
+end
+record R92
+ a: R91
+end
+record R93
+ a: R92
+end
+record R94
+ a: R93
+end
+record R95
+ a: R94
+end
+record R96
+ a: R95
+end
+record R97
+ a: R96
+end
+record R98
+ a: R97
+end
+record R99
+ a: R98
+end
+make g: R99 = R99(R98(R97(R96(R95(R94(R93(R92(R91(R90(R89(R88(R87(R86(R85(R84(R83(R82(R81(R80(R79(R78(R77(R76(R75(R74(R73(R72(R71(R70(R69(R68(R67(R66(R65(R64(R63(R62(R61(R60(R59(R58(R57(R56(R55(R54(R53(R52(R51(R50(R49(R48(R47(R46(R45(R44(R43(R42(R41(R40(R39(R38(R37(R36(R35(R34(R33(R32(R31(R30(R29(R28(R27(R26(R25(R24(R23(R22(R21(R20(R19(R18(R17(R16(R15(R14(R13(R12(R11(R10(R9(R8(R7(R6(R5(R4(R3(R2(R1(R0(7))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+task main()
+ say(1)
+end
