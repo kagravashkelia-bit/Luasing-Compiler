@@ -36,11 +36,11 @@ Verified in this environment (Luasing 0.2.0):
 - `cargo build --release`: successful.
 - `cargo test --release`: 19 passed, 0 failed (18 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **316 passed, 0 failed** with
-  QEMU/EDK2 installed (314 passed without QEMU: the two real UEFI boot checks
+- Windows/UEFI suite (`tests/run_tests.ps1`): **319 passed, 0 failed** with
+  QEMU/EDK2 installed (317 passed without QEMU: the two real UEFI boot checks
   are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): **292 passed, 0 failed**.
+  `linux-x64`): **298 passed, 0 failed**.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
   `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
   QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
@@ -606,6 +606,9 @@ Notes:
   codes and stdout/stderr separately with per-test timeouts. Both suites cover
   the shared language programs, trap codes, compiler rejections, syntax tests,
   `--triton` parity, CLI behavior, and examples.
+- Both suites end with an orphan guard: every `tests/lang|security|syntax/*.lsg`
+  must be referenced by a table or listed with an explicit exclusion reason,
+  so a test that no runner executes fails the suite.
 - Test sources live under `tests/lang`, `tests/security`, `tests/syntax`,
   `tests/bench`, `tests/uefi`, `tests/vault`, and `tests/attack`. New language coverage includes `tests/lang/pointers.lsg`,
   `heap.lsg`, `advanced.lsg`, `records.lsg`, `ffi.lsg`, `mutscalar.lsg`,

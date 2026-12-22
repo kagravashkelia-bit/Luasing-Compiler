@@ -135,6 +135,7 @@ $lang = [ordered]@{
     'record_selfref' = @('3', '16', '42', '7');
     'enum_alias' = @('3', '7', '10', '20', '10');
     'initializers' = @('3', '7', '7', '5', 'hi', '0', '0', 'false', '0', 'true', '9');
+    'and_or_not' = @('false', 'false', 'true', 'false', 'true', '42');
     'utf8_invalid' = @('2', '255', '97', '1', '255', 'a', '1', '2', '128', '97', '128', '1', '3', '195', '40', '120', '2', 'x', '(', '3', '3', '128', '128', '97', '2', '97', '195', '195', '0', '3', '237', '160', '128', '2', '225', '128512', '1', '6', '192', '128', '244', '128', '1', '255', 'SECRET-0123456789-abcdefghij');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
     'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
@@ -578,6 +579,25 @@ if ($efi.Ok -and (Test-Path $qemu) -and (Test-Path $fw)) {
     Check 'uefi: writes to console' ($text -match 'Name\? ') ($text -replace $lf, ' | ')
     Check 'uefi: read_line reads the keyboard' ($text -match 'Hi hi len=2') ($text -replace $lf, ' | ')
 } else { Write-Host '  SKIP: no QEMU or edk2 firmware; real UEFI boot checks not run' }
+
+# ---- orphan test guard ----
+# Every test file must be referenced by a table or a direct path in this
+# runner, or be listed here with the reason it cannot run on Windows.
+$excludedWin = @{}
+$selfText = Get-Content -Raw -LiteralPath $PSCommandPath
+$orphans = @()
+foreach ($dir in 'lang', 'security', 'syntax') {
+    Get-ChildItem (Join-Path $tests $dir) -Filter *.lsg | ForEach-Object {
+        $base = $_.BaseName
+        $rel = "$dir/$base"
+        $pathHit = $selfText.Contains("$rel.lsg")
+        $keyHit = $selfText -match ("'" + [regex]::Escape($base) + "'\s*=")
+        if (-not ($pathHit -or $keyHit) -and -not $excludedWin.ContainsKey($rel)) {
+            $orphans += $rel
+        }
+    }
+}
+Check 'no orphan tests' ($orphans.Count -eq 0) ($orphans -join ', ')
 
 Write-Host ''
 Write-Host ("result: " + $pass + " passed, " + $fail + " failed")

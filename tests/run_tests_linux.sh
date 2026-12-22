@@ -27,6 +27,13 @@ if [ -z "${LSGC:-}" ] || [ ! -x "$LSGC" ]; then
     echo "lsgc not found; build it (cargo build --release) or set LSGC=..." >&2
     exit 2
 fi
+# Resolve a relative LSGC before changing to the repository root, so the
+# script works from any working directory ("Usage (from anywhere)").
+case "$LSGC" in
+    /*) ;;
+    *) LSGC="$(pwd)/$LSGC" ;;
+esac
+cd "$root" || exit 2
 echo "compiler: $LSGC"
 
 win_compiler=0
@@ -83,6 +90,7 @@ declare -A expected=(
     [record_selfref]='3|16|42|7'
     [enum_alias]='3|7|10|20|10'
     [initializers]='3|7|7|5|hi|0|0|false|0|true|9'
+    [and_or_not]='false|false|true|false|true|42'
     [utf8_invalid]='2|255|97|1|255|a|1|2|128|97|128|1|3|195|40|120|2|x|(|3|3|128|128|97|2|97|195|195|0|3|237|160|128|2|225|128512|1|6|192|128|244|128|1|255|SECRET-0123456789-abcdefghij'
     [arrays]='6|112|7'
     [strs]='11|equal|AB'
@@ -278,6 +286,9 @@ declare -A rejects=(
     [sec_array_literal_size]='the array type declares 2 element(s) but the literal has 3'
     [sec_cast_bytes_type]='cannot cast bytes[4] to integer'
     [sec_fn_ret_array]="use a 'mut' array parameter"
+    [sec_ffi_real]='foreign parameters support integer, boolean, text and pointer/task-pointer types'
+    [sec_ffi_record]='foreign parameters support integer, boolean, text and pointer/task-pointer types'
+    [sec_ffi_mut]="'mut' is not supported on foreign tasks"
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"
@@ -552,6 +563,33 @@ fi
 check "arranque compiles for uefi-x64" 0 "$?"
 
 echo
+# ---- orphan test guard ----
+# Every test file must be referenced by a table or a direct path in this
+# runner, or be listed here with the reason it cannot run on Linux.
+declare -A excluded_linux=(
+    [lang/ffi]='foreign tasks are win-x64 only'
+    [lang/ffi_args]='foreign tasks are win-x64 only'
+    [lang/readpwd]='reads stdin; covered by the read_password pipe check'
+    [lang/sleep_clamp]='Windows Sleep DWORD clamp test (Linux sleeps in real time)'
+    [security/fuzz_big_string]='compile-limit fuzzer run by the Windows suite'
+    [security/fuzz_deep_call]='compile-limit fuzzer run by the Windows suite'
+    [security/fuzz_many_funcs]='compile-limit fuzzer run by the Windows suite'
+)
+orphans=0
+for f in "$tests"/lang/*.lsg "$tests"/security/*.lsg "$tests"/syntax/*.lsg; do
+    rel="${f#"$tests"/}"
+    name="${rel%.lsg}"
+    base="$(basename "$name")"
+    if grep -qF "$rel" "$0" || grep -qF "[$base]=" "$0"; then
+        continue
+    fi
+    if [ -z "${excluded_linux[$name]:-}" ]; then
+        echo "  ORPHAN $rel is not run by any table and has no exclusion reason"
+        orphans=$((orphans + 1))
+    fi
+done
+check "no orphan tests" 0 "$orphans"
+
 echo "result: $pass passed, $fail failed"
 if [ "$fail" -gt 0 ]; then
     for n in "${failed[@]}"; do echo "  failure: $n"; done
