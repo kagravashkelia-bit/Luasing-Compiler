@@ -242,10 +242,16 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8);
+        // R9 = capacity of the caller's bytes buffer (set by codegen).
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::R9);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::Le, "__rt_vault_create_bad_len");
         self.asm.cmp_ri(Reg::Rax, 64);
+        self.asm.jcc(Cond::A, "__rt_vault_create_bad_len");
+        // Reject len > capacity before copying a single byte.
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -32));
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
         self.asm.jcc(Cond::A, "__rt_vault_create_bad_len");
         self.asm.lea(Reg::Rcx, Mem::base(Reg::Rbp, -232));
         self.asm.mov_ri(Reg::Rdx, 64);
@@ -404,10 +410,16 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R8);
+        // R9 = capacity of the caller's bytes buffer (set by codegen).
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::R9);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::Le, "__rt_vault_login_bad_len");
         self.asm.cmp_ri(Reg::Rax, 64);
+        self.asm.jcc(Cond::A, "__rt_vault_login_bad_len");
+        // Reject len > capacity before copying a single byte.
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -32));
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
         self.asm.jcc(Cond::A, "__rt_vault_login_bad_len");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -160));

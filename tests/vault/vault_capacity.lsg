@@ -1,0 +1,16 @@
+# Vault capacity: the length argument must fit the caller's bytes buffer.
+# A too-short buffer is rejected with -5 before anything is copied or read.
+task main()
+    make small: bytes[4] = zero
+    small[0] = 97
+    say(create_vault("tests/out/vault_cap1.bin", small, 64))   # -5
+    say(file_exists("tests/out/vault_cap1.bin"))              # false
+    make big: bytes[64] = zero
+    big[0] = 97
+    big[1] = 98
+    big[2] = 99
+    say(create_vault("tests/out/vault_cap2.bin", big, 64))    # 0
+    say(enter_vault("tests/out/vault_cap2.bin", big, 64))     # 0
+    say(enter_vault("tests/out/vault_cap2.bin", small, 64))   # -5
+    say(enter_vault("tests/out/vault_cap2.bin", big, 4))      # 1 (wrong password)
+end

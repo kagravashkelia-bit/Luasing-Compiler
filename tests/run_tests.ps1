@@ -395,6 +395,18 @@ if ($c.Ok) {
     }
 } else { Check 'vault_ok compiles' $false $c.Text }
 
+$cap1 = Join-Path $out 'vault_cap1.bin'
+$cap2 = Join-Path $out 'vault_cap2.bin'
+Remove-Item $cap1, $cap2 -Force -ErrorAction SilentlyContinue
+$vaultCap = @('-5', 'false', '0', '0', '-5', '1')
+$c = Compile (Join-Path $tests 'vault/vault_capacity.lsg') (Join-Path $out 'vault_capacity.exe')
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'vault_capacity.exe')
+    Check 'vault_capacity exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines 'vault: length must fit the buffer' $r.Text $vaultCap
+    Check 'vault: rejected create wrote no file' (-not (Test-Path $cap1)) 'vault_cap1.bin exists'
+} else { Check 'vault_capacity compiles' $false $c.Text }
+
 $vaultTamper = @('0', '124', '1', '1', '-6', '-6', '-6', '-6')
 $c = Compile (Join-Path $tests 'vault/vault_tamper.lsg') (Join-Path $out 'vault_tamper.exe')
 if ($c.Ok) {

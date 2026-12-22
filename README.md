@@ -36,8 +36,8 @@ Verified in this environment (Luasing 0.2.0):
 - `cargo build --release`: successful.
 - `cargo test --release`: 11 passed, 0 failed (10 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **278 passed, 0 failed** with
-  QEMU/EDK2 installed (276 passed without QEMU: the two real UEFI boot checks
+- Windows/UEFI suite (`tests/run_tests.ps1`): **281 passed, 0 failed** with
+  QEMU/EDK2 installed (279 passed without QEMU: the two real UEFI boot checks
   are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
   `linux-x64`): **258 passed, 0 failed**.
