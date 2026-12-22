@@ -33,38 +33,56 @@ impl Span {
 pub fn format_error(source: &str, span: Span, message: &str) -> String {
     let start = clamp_to_char_boundary(source, span.start.min(source.len()));
     let end = clamp_to_char_boundary(source, span.end.max(start).min(source.len()));
+    // Line boundaries follow the lexer: LF terminates a line and CRLF
+    // counts once. A lone CR inside a line is kept in the line and shown
+    // as \x0d by the sanitizer instead of moving the terminal cursor.
     let mut line_no = 1usize;
     let mut line_start = 0usize;
-    for (i, ch) in source.char_indices() {
-        if i >= start {
-            break;
-        }
-        if ch == '\n' {
-            line_no += 1;
-            line_start = i + 1;
+    {
+        let mut i = 0usize;
+        while i < start {
+            let ch = source[i..].chars().next().unwrap();
+            let next = i + ch.len_utf8();
+            if ch == '\n' {
+                line_no += 1;
+                line_start = next;
+            }
+            i = next;
         }
     }
-    let line_end = source[line_start..]
-        .find('\n')
-        .map(|n| line_start + n)
-        .unwrap_or(source.len());
+    let mut line_end = source.len();
+    {
+        let mut j = line_start;
+        while j < source.len() {
+            let ch = source[j..].chars().next().unwrap();
+            if ch == '\n' {
+                line_end = j;
+                break;
+            }
+            j += ch.len_utf8();
+        }
+    }
+    // CRLF: the CR belongs to the terminator, not to the visible line.
+    if line_end > line_start && source.as_bytes().get(line_end - 1) == Some(&b'\r') {
+        line_end -= 1;
+    }
     let line = &source[line_start..line_end];
-    let col = source[line_start..start].chars().count() + 1;
+    let line_chars: Vec<char> = line.chars().collect();
+    let col0 = source[line_start..start].chars().count().min(line_chars.len());
     let mark_len = source[start..end].chars().count().max(1);
     // Window of about 120 characters around the error, with ellipses when the
     // line is longer. Never dump a multi-megabyte line into a diagnostic.
     const WINDOW: usize = 120;
-    let line_chars = line.chars().count();
-    let col0 = (col - 1).min(line_chars);
+    let line_chars_n = line_chars.len();
     let mut vis_start = 0usize;
     let mut prefix_dots = false;
     let mut suffix_dots = false;
-    if line_chars > WINDOW {
+    if line_chars_n > WINDOW {
         if col0 <= 50 {
             vis_start = 0;
             suffix_dots = true;
-        } else if col0 + 50 >= line_chars {
-            vis_start = line_chars - WINDOW;
+        } else if col0 + 50 >= line_chars_n {
+            vis_start = line_chars_n - WINDOW;
             prefix_dots = true;
         } else {
             vis_start = col0 - 50;
@@ -72,23 +90,49 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
             suffix_dots = true;
         }
     }
-    let take_n = (line_chars - vis_start).min(WINDOW);
+    let take_n = (line_chars_n - vis_start).min(WINDOW);
+    let prefix_cols = if prefix_dots { 3 } else { 0 };
+    // Absolute display column reported in the header line.
+    let mut abs_cursor = 0usize;
+    let mut scratch = String::new();
+    for &c in &line_chars[..col0] {
+        render_source_char(c, &mut abs_cursor, &mut scratch);
+    }
+    let col = abs_cursor + 1;
+    // Display column of the error inside the windowed line.
+    let rel = col0.saturating_sub(vis_start);
+    let mut win_cursor = prefix_cols;
+    scratch.clear();
+    for &c in line_chars[vis_start..vis_start + rel.min(take_n)].iter() {
+        render_source_char(c, &mut win_cursor, &mut scratch);
+    }
+    let display_col = win_cursor + 1;
+    // Build the visible, sanitized line (control characters shown as \xNN,
+    // tabs expanded to spaces so the caret lines up).
     let mut visible_line = String::new();
     if prefix_dots {
         visible_line.push_str("...");
     }
-    visible_line.extend(line.chars().skip(vis_start).take(take_n));
+    let mut cursor = prefix_cols;
+    for &c in &line_chars[vis_start..vis_start + take_n] {
+        render_source_char(c, &mut cursor, &mut visible_line);
+    }
+    let visible_width = cursor;
     if suffix_dots {
         visible_line.push_str("...");
     }
-    let prefix_cols = if prefix_dots { 3 } else { 0 };
-    let display_col = prefix_cols + col0.saturating_sub(vis_start) + 1;
-    let visible_len = visible_line.chars().count();
-    let display_col = display_col.min(visible_len.saturating_add(1));
-    let room = visible_len
+    // Width of the highlighted span in display cells.
+    let mut mark_cursor = 0usize;
+    scratch.clear();
+    let mark_end = (col0 + mark_len).min(line_chars_n);
+    for &c in &line_chars[col0.min(line_chars_n)..mark_end] {
+        render_source_char(c, &mut mark_cursor, &mut scratch);
+    }
+    let mark_cells = mark_cursor.max(1);
+    let room = visible_width
         .saturating_sub(display_col.saturating_sub(1))
         .max(1);
-    let carets = mark_len.min(40).min(room);
+    let carets = mark_cells.min(40).min(room);
     let gutter = line_no.to_string().len().max(3);
     let pad = " ".repeat(gutter);
     let mut out = String::new();
@@ -105,6 +149,47 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
         out.push_str(&format!("help: {help}\n"));
     }
     out
+}
+
+/// Render one source character into `out` at terminal column `*cursor`,
+/// advancing the cursor by its display width. Control characters (ESC, CR,
+/// NUL, ...) are shown as `\xNN` text so they never reach the terminal raw;
+/// tabs expand to the next 8-column stop; wide characters (CJK, emoji) take
+/// two cells.
+fn render_source_char(c: char, cursor: &mut usize, out: &mut String) {
+    let cp = c as u32;
+    if c == '\t' {
+        let next_stop = (*cursor / 8 + 1) * 8;
+        let spaces = next_stop - *cursor;
+        out.push_str(&" ".repeat(spaces));
+        *cursor = next_stop;
+    } else if cp < 0x20 || cp == 0x7f {
+        out.push_str(&format!("\\x{:02x}", cp));
+        *cursor += 4;
+    } else {
+        out.push(c);
+        *cursor += char_cells(c);
+    }
+}
+
+/// Terminal cell width of a printable character (approximation covering the
+/// characters that appear in source files).
+fn char_cells(c: char) -> usize {
+    let cp = c as u32;
+    if (0x1100..=0x115F).contains(&cp)
+        || (0x2E80..=0xA4CF).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE30..=0xFE4F).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+        || (0x1F300..=0x1FAFF).contains(&cp)
+        || (0x2600..=0x27BF).contains(&cp)
+    {
+        2
+    } else {
+        1
+    }
 }
 
 fn clamp_to_char_boundary(source: &str, mut i: usize) -> usize {
@@ -143,44 +228,115 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     }
 
     if lower.starts_with("unknown function:") {
-        if let Some(replacement) = quoted {
-            return Some(format!("use `{replacement}` instead"));
-        }
-        if let Some(name) = closest_name(source, token) {
-            return Some(format!("did you mean `{name}`?"));
-        }
         let name = message
             .split_once("unknown function:")
             .map(|(_, n)| n.trim())
-            .filter(|n| !n.is_empty())
+            .unwrap_or("")
+            .split_whitespace()
+            .next()
             .unwrap_or("the function");
+        if let Some(replacement) = quoted {
+            return Some(format!("use `{replacement}` instead"));
+        }
+        if let Some(cand) = closest_callable(source, name) {
+            return Some(format!("did you mean `{cand}`?"));
+        }
         return Some(format!(
             "define `task {name}(...)` before calling it, or check the spelling"
         ));
     }
 
     if lower.starts_with("expected ") && lower.contains(", found ") {
-        let found = lower.split_once(", found ").map(|(_, f)| f).unwrap_or("");
-        let found = found.split_whitespace().next().unwrap_or(found);
-        return Some(match found {
-            "end of file" | "eof" => {
-                "the file ends too early: close the block with `end` or finish the expression"
-                    .to_string()
-            }
-            "newline" => "the line ends too early: finish the statement on one line".to_string(),
-            "end" => "the block ends too early: add the missing code before `end`".to_string(),
-            _ => format!("remove or replace `{found}` with the expected syntax"),
-        });
-    }
-    if lower.contains("expected") && lower.contains("but got") {
-        let expected = word_after(&lower, "expected ");
-        let got = word_after(&lower, "but got ");
-        return match (expected, got) {
-            (Some(expected), Some(got)) => Some(format!(
-                "change this value to type '{expected}', or change the declared type to '{got}'"
-            )),
-            _ => Some("change the value or the type annotation so both sides match".to_string()),
+        let expected_part = message
+            .split_once(", found ")
+            .map(|(e, _)| e)
+            .unwrap_or("expected")
+            .trim();
+        let expected_short = expected_part
+            .strip_prefix("expected ")
+            .unwrap_or(expected_part)
+            .split(": ")
+            .next()
+            .unwrap_or(expected_part)
+            .trim();
+        let rest = message
+            .split_once(", found ")
+            .map(|(_, f)| f)
+            .unwrap_or("")
+            .trim();
+        let bare = if let Some(b) = rest.strip_prefix("a ") {
+            b
+        } else if let Some(b) = rest.strip_prefix("an ") {
+            b
+        } else if let Some(b) = rest.strip_prefix("the ") {
+            b
+        } else {
+            rest
         };
+        let bare_lower = bare.to_ascii_lowercase();
+        if bare_lower.starts_with("end of file") || bare_lower == "eof" {
+            return Some(
+                "the file ends too early: close the block with `end` or finish the expression"
+                    .to_string(),
+            );
+        }
+        if bare_lower.starts_with("newline") {
+            return Some("the line ends too early: finish the statement on one line".to_string());
+        }
+        if bare_lower == "end"
+            || bare_lower.starts_with("end ")
+            || bare_lower.starts_with("end,")
+            || bare_lower.starts_with("end'")
+        {
+            return Some("the block ends too early: add the missing code before `end`".to_string());
+        }
+        if let Some(inner_rest) = rest.strip_prefix('\'') {
+            if let Some(close) = inner_rest.find('\'') {
+                let token_text = &inner_rest[..close];
+                let after = inner_rest[close + 1..].trim();
+                if !after.is_empty() {
+                    return Some(after.to_string());
+                }
+                if !token_text.is_empty() && token_text.len() <= 40 {
+                    return Some(format!(
+                        "remove or replace `{token_text}` with the expected syntax"
+                    ));
+                }
+            }
+        }
+        if bare.len() < rest.len() {
+            // A descriptive phrase such as "a number": never quote the article.
+            if let Some(found) = short(rest) {
+                return Some(format!(
+                    "write {expected_short} here instead of {found}"
+                ));
+            }
+        }
+        if let Some(found) = short(rest) {
+            return Some(format!(
+                "remove or replace `{found}` with the expected syntax"
+            ));
+        }
+        return None;
+    }
+    if let Some(e_start) = message.find("expected ") {
+        if let Some(got_rel) = message[e_start..].find(" but got ") {
+            let expected = message[e_start + 9..e_start + got_rel].trim();
+            let got_rest = &message[e_start + got_rel + 9..];
+            let got = got_rest
+                .split(';')
+                .next()
+                .unwrap_or(got_rest)
+                .split(" (")
+                .next()
+                .unwrap_or(got_rest)
+                .trim();
+            if !expected.is_empty() && !got.is_empty() {
+                return Some(format!(
+                    "change this value to type '{expected}', or change the declared type to '{got}'"
+                ));
+            }
+        }
     }
 
     if lower.contains("must be 'boolean'") || lower.contains("only accept 'boolean'") {
@@ -259,7 +415,14 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     }
     if lower.contains("unexpected character") {
         return match token {
-            Some(token) => Some(format!("remove or replace the character `{token}`")),
+            Some(token) => {
+                let mut shown = String::new();
+                let mut cur = 0usize;
+                for c in token.chars() {
+                    render_source_char(c, &mut cur, &mut shown);
+                }
+                Some(format!("remove or replace the character `{shown}`"))
+            }
             None => Some("remove or replace the unexpected character".to_string()),
         };
     }
@@ -304,19 +467,6 @@ fn first_quoted(message: &str) -> Option<&str> {
     Some(&message[start..end])
 }
 
-fn word_after<'a>(message: &'a str, marker: &str) -> Option<&'a str> {
-    let rest = message.split_once(marker)?.1;
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    let word = &rest[..end];
-    if word.is_empty() {
-        None
-    } else {
-        Some(word)
-    }
-}
-
 fn short(text: &str) -> Option<&str> {
     if text.is_empty() || text.len() > 40 {
         None
@@ -325,28 +475,42 @@ fn short(text: &str) -> Option<&str> {
     }
 }
 
-/// Closest identifier already present in the source, used for typo hints on
-/// unknown function names.
-fn closest_name(source: &str, needle: Option<&str>) -> Option<String> {
-    let needle = needle?;
-    if needle.len() < 3 {
+/// Closest callable name for an `unknown function` typo hint. Candidates
+/// are the functions declared in the source (the `task Name(` form, found by
+/// lexing so strings and comments never contribute) plus the built-in names;
+/// the written name itself is excluded.
+fn closest_callable(source: &str, name: &str) -> Option<String> {
+    if name.len() < 3 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
-    let mut best: Option<(&str, usize)> = None;
-    let mut seen = std::collections::HashSet::new();
-    for word in source.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        if word.len() < 3 || word == needle || !seen.insert(word) {
-            continue;
-        }
-        if word.len().abs_diff(needle.len()) > 2 {
-            continue;
-        }
-        let distance = levenshtein(needle, word);
-        if distance <= 2 && best.map(|(_, d)| distance < d).unwrap_or(true) {
-            best = Some((word, distance));
+    let mut candidates: Vec<String> = crate::runtime::BUILTIN_NAMES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if let Ok(tokens) = crate::lexer::lex(source) {
+        for w in tokens.windows(3) {
+            let is_decl = matches!(w[0].kind, crate::lexer::TokenKind::Fn)
+                && matches!(w[1].kind, crate::lexer::TokenKind::Ident(_))
+                && matches!(w[2].kind, crate::lexer::TokenKind::LParen);
+            if is_decl {
+                if let crate::lexer::TokenKind::Ident(n) = &w[1].kind {
+                    candidates.push(n.clone());
+                }
+            }
         }
     }
-    best.map(|(word, _)| word.to_string())
+    let limit = if name.len() >= 6 { 3 } else { 2 };
+    let mut best: Option<(String, usize)> = None;
+    for cand in candidates {
+        if cand == name || cand.len().abs_diff(name.len()) > limit {
+            continue;
+        }
+        let d = levenshtein(name, &cand);
+        if d <= limit && best.as_ref().map(|(_, bd)| d < *bd).unwrap_or(true) {
+            best = Some((cand, d));
+        }
+    }
+    best.map(|(n, _)| n)
 }
 
 fn levenshtein(a: &str, b: &str) -> usize {
@@ -399,5 +563,99 @@ mod tests {
         let source = "let x: integer = 1\n";
         let out = format_error(source, Span::new(0, 3), "use 'make' to declare a variable");
         assert!(out.contains("help: replace `let` with `make`"));
+    }
+
+    #[test]
+    fn suggests_a_defined_helper_not_the_typo_itself() {
+        let source = "task helper() -> integer\n    give 1\nend\ntask main()\n    say(helpr())\nend\n";
+        let start = source.find("helpr").unwrap();
+        let out = format_error(
+            source,
+            Span::new(start, start + 7),
+            "unknown function: helpr",
+        );
+        assert!(out.contains("did you mean `helper`?"), "{out}");
+        assert!(!out.contains("did you mean `helpr`?"), "{out}");
+    }
+
+    #[test]
+    fn found_phrase_never_quotes_the_article_and_eof_is_reached() {
+        let source = "task main()\n    say(1)\nend\n";
+        let out = format_error(
+            source,
+            Span::new(18, 19),
+            "expected an expression, found a number",
+        );
+        assert!(!out.contains("remove or replace `a`"), "{out}");
+        assert!(out.contains("write an expression here instead of a number"), "{out}");
+
+        let out = format_error(
+            source,
+            Span::new(18, 19),
+            "expected an expression, found end of file",
+        );
+        assert!(out.contains("the file ends too early"), "{out}");
+    }
+
+    #[test]
+    fn type_help_keeps_the_full_type_name() {
+        let source = "task main()\n    make x: integer = b\nend\n";
+        let start = source.find("= b").unwrap() + 2;
+        let out = format_error(
+            source,
+            Span::new(start, start + 1),
+            "initializer: expected integer but got bytes[4]",
+        );
+        assert!(
+            out.contains("change the declared type to 'bytes[4]'"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn control_characters_are_shown_as_text() {
+        let esc = char::from(27u8);
+        let source = format!("task main()\n    a: {}[31mbytes = zero\nend\n", esc);
+        let start = source.find("bytes").unwrap();
+        let out = format_error(&source, Span::new(start, start + 5), "bad bytes type");
+        assert!(!out.contains(esc), "raw ESC leaked into the diagnostic");
+        assert!(out.contains("x1b"), "{out}");
+    }
+
+    #[test]
+    fn caret_aligns_with_tabs_and_emoji() {
+        // Tab expansion: the caret sits under `bytes` in the rendered line.
+        let source = "task main()\n\t\tmake b: bytes = zero\nend\n";
+        let start = source.find("bytes").unwrap();
+        let out = format_error(&source, Span::new(start, start + 5), "bad bytes type");
+        let src_line = out.lines().find(|l| l.contains("make b")).unwrap();
+        let caret_line = out.lines().find(|l| l.contains('^')).unwrap();
+        assert_eq!(
+            caret_line.find('^').unwrap(),
+            src_line.find("bytes").unwrap(),
+            "{out}"
+        );
+        assert!(src_line.contains("        make b"), "{out}");
+
+        // Wide characters take two cells: the caret moves one extra column.
+        let emoji = char::from_u32(0x1F600).unwrap();
+        let source = format!("task main()\n    say(\"{}\", bogus)\nend\n", emoji);
+        let start = source.find("bogus").unwrap();
+        let out = format_error(
+            &source,
+            Span::new(start, start + 5),
+            "unknown function: bogus",
+        );
+        let src_line = out
+            .lines()
+            .find(|l| l.contains(" | ") && l.contains("bogus"))
+            .unwrap();
+        let caret_line = out.lines().find(|l| l.contains('^')).unwrap();
+        let prefix_chars = src_line[..src_line.find("bogus").unwrap()].chars().count();
+        assert_eq!(
+            caret_line.find('^').unwrap(),
+            prefix_chars + 1,
+            "{out}"
+        );
     }
 }

@@ -34,7 +34,7 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 Verified in this environment (Luasing 0.2.0):
 
 - `cargo build --release`: successful.
-- `cargo test --release`: 14 passed, 0 failed (13 library unit tests + 1
+- `cargo test --release`: 19 passed, 0 failed (18 library unit tests + 1
   binary version test).
 - Windows/UEFI suite (`tests/run_tests.ps1`): **310 passed, 0 failed** with
   QEMU/EDK2 installed (308 passed without QEMU: the two real UEFI boot checks

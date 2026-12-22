@@ -98,6 +98,17 @@ pub struct Spec {
     pub ret: Type,
 }
 
+/// Every name accepted by `Builtin::from_name`, for typo hints.
+pub const BUILTIN_NAMES: &[&str] = &[
+    "print", "show", "println", "say", "eprint", "eprintln", "len", "str_eq",
+    "to_text", "argc", "arg", "exit", "read_line", "read_password", "read_file", "write_file",
+    "file_exists", "create_vault", "enter_vault", "sleep", "abs", "min", "max", "concat",
+    "to_string", "starts_with", "ends_with", "contains", "index_of", "system", "write_text", "substr",
+    "slice", "read_text", "write_text_file", "append_text", "parse_int", "split_into", "len_bytes", "str_cmp",
+    "to_hex", "to_bin", "list_dir", "mkdir", "remove", "getenv", "random_integer", "time_ms",
+    "malloc", "calloc", "realloc", "free", "mem_copy", "mem_set", "pointer_to_integer", "integer_to_pointer",
+];
+
 impl Builtin {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
