@@ -1,0 +1,10 @@
+enum Color
+ red = 5
+end
+record Q
+ red: integer
+end
+task main()
+ make Color: Q = Q(99)
+ say(Color.red)
+end

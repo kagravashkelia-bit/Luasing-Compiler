@@ -279,6 +279,39 @@ impl<'a> Parser<'a> {
         format_error(self.source, span, message)
     }
 
+    /// A local variable or parameter may not reuse the name of a type that
+    /// is already declared. Expression parsing resolves `Name.member`
+    /// (enum member) and `Name(...)` (record constructor) from the type
+    /// tables, so a local with such a name would be silently ignored there.
+    fn reject_type_name_conflict(&self, name: &str, span: Span) -> Result<(), String> {
+        if let Some(def) = self.records.get(name) {
+            let kind = if def.is_union { "union" } else { "record" };
+            return Err(self.err(
+                span,
+                &format!(
+                    "a local name cannot be the {kind} '{name}'; rename the local or parameter"
+                ),
+            ));
+        }
+        if self.enums.contains_key(name) {
+            return Err(self.err(
+                span,
+                &format!(
+                    "a local name cannot be the enum '{name}'; rename the local or parameter"
+                ),
+            ));
+        }
+        if self.aliases.contains_key(name) {
+            return Err(self.err(
+                span,
+                &format!(
+                    "a local name cannot be the alias '{name}'; rename the local or parameter"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn enter(&mut self, span: Span) -> Result<(), String> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
@@ -840,6 +873,7 @@ impl<'a> Parser<'a> {
                     return Err(self.err(self.peek().span, "'mut' is not supported on foreign tasks"));
                 }
                 let (pname, pspan) = self.take_ident("a parameter name")?;
+                self.reject_type_name_conflict(&pname, pspan)?;
                 self.expect(TokenKind::Colon, "':' before the parameter type")?;
                 let ty = self.ty()?;
                 if matches!(ty, Type::Real | Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
@@ -1049,6 +1083,7 @@ impl<'a> Parser<'a> {
             loop {
                 let mutable = self.eat(TokenKind::Mut);
                 let (pname, pspan) = self.take_ident("a parameter name")?;
+                self.reject_type_name_conflict(&pname, pspan)?;
                 self.expect(TokenKind::Colon, "':' before the parameter type")?;
                 let ty = self.ty()?;
                 if ty == Type::Void {
@@ -1382,7 +1417,8 @@ impl<'a> Parser<'a> {
         if declare {
             let mutable = self.is(&TokenKind::Make);
             self.advance();
-            let (name, _nspan) = self.take_ident("a variable name")?;
+            let (name, nspan) = self.take_ident("a variable name")?;
+            self.reject_type_name_conflict(&name, nspan)?;
             self.expect(TokenKind::Colon, "':' and a type after the variable name")?;
             let ty = self.ty()?;
             if ty == Type::Void {
@@ -1440,6 +1476,7 @@ impl<'a> Parser<'a> {
         if self.is(&TokenKind::For) {
             self.advance();
             let (var, vspan) = self.take_ident("a loop variable name")?;
+            self.reject_type_name_conflict(&var, vspan)?;
             self.expect(TokenKind::In, "'in' after the loop variable")?;
             let start_expr = self.expr()?;
             self.expect(TokenKind::DotDot, "'..' between the range bounds")?;
@@ -2343,14 +2380,9 @@ impl<'a> Parser<'a> {
                             span: tok.span.join(end),
                         })
                     } else {
-                        if self.future_type_defined(&name) {
-                            return Err(self.err(
-                                tok.span,
-                                &format!(
-                                    "type '{name}' is defined later; move its declaration above"
-                                ),
-                            ));
-                        }
+                        // A call position is a value context, not a type
+                        // context: a local task pointer named like a type
+                        // declared further down stays a call.
                         Ok(Expr::Call {
                             name,
                             args,

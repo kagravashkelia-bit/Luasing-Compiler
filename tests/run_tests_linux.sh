@@ -78,6 +78,7 @@ declare -A expected=(
     [arith]='3|-3|1|-1|1048576|-4|15|9|-4|3'
     [nested_arith]='-126|100|363|14|12|14|13|5000000021|5000000011|55000000000|-3|-3|-249|-3|-3|-249|true|0'
     [global_nest]='7'
+    [local_later_type]='2'
     [utf8_invalid]='2|255|97|1|255|a|1|2|128|97|128|1|3|195|40|120|2|x|(|3|3|128|128|97|2|97|195|195|0|3|237|160|128|2|225|128512|1|6|192|128|244|128|1|255|SECRET-0123456789-abcdefghij'
     [arrays]='6|112|7'
     [strs]='11|equal|AB'
@@ -259,6 +260,8 @@ declare -A rejects=(
     [sec_alias_blowup]='expands to'
     [sec_alias_depth]='nested 65 levels deep (compiler limit: 64)'
     [sec_global_nest]='global initializer is nested too deeply (compiler limit: 96)'
+    [sec_local_enum_name]="cannot be the enum 'Color'"
+    [sec_local_record_name]="cannot be the record 'P'"
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"

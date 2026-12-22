@@ -100,6 +100,7 @@ $lang = [ordered]@{
     'compare'    = @('true', 'true', 'false', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'false', 'false', 'true', 'true', 'if ok');
     'nested_arith' = @('-126', '100', '363', '14', '12', '14', '13', '5000000021', '5000000011', '55000000000', '-3', '-3', '-249', '-3', '-3', '-249', 'true', '0');
     'global_nest' = @('7');
+    'local_later_type' = @('2');
     'utf8_invalid' = @('2', '255', '97', '1', '255', 'a', '1', '2', '128', '97', '128', '1', '3', '195', '40', '120', '2', 'x', '(', '3', '3', '128', '128', '97', '2', '97', '195', '195', '0', '3', '237', '160', '128', '2', '225', '128512', '1', '6', '192', '128', '244', '128', '1', '255', 'SECRET-0123456789-abcdefghij');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
     'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
@@ -257,7 +258,9 @@ $rejects = [ordered]@{
     'sec_old_function'  = 'use ''task'' for functions';
     'sec_alias_blowup'  = 'expands to';
     'sec_alias_depth'   = 'nested 65 levels deep (compiler limit: 64)';
-    'sec_global_nest'   = 'global initializer is nested too deeply (compiler limit: 96)'
+    'sec_global_nest'   = 'global initializer is nested too deeply (compiler limit: 96)';
+    'sec_local_enum_name' = "cannot be the enum 'Color'";
+    'sec_local_record_name' = "cannot be the record 'P'"
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"

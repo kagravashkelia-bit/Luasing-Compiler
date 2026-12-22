@@ -1,0 +1,10 @@
+record P
+ v: integer
+end
+task inc(x: integer) -> integer
+ give x + 1
+end
+task main()
+ make P: task(integer) -> integer = inc
+ say(P(1))
+end
