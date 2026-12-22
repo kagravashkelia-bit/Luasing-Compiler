@@ -411,7 +411,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // path
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // content
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
-        self.asm.mov_ri(Reg::Rdx, 0x40000000); // GENERIC_WRITE
+        // FILE_APPEND_DATA (0x4): every write lands at the current end of
+        // the file atomically, with no separate seek that could fail.
+        self.asm.mov_ri(Reg::Rdx, 4);
         self.asm.xor_rr(Reg::R8, Reg::R8);
         self.asm.xor_rr(Reg::R9, Reg::R9);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 4); // OPEN_ALWAYS
@@ -421,12 +423,6 @@ impl<'a> RuntimeGen<'a> {
         self.asm.cmp_ri(Reg::Rax, -1);
         self.asm.jcc(Cond::E, &fail);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // handle
-                                                             // Seek to the end: FILE_END = 2.
-        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
-        self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
-        self.asm.xor_rr(Reg::R8, Reg::R8);
-        self.asm.mov_ri(Reg::R9, 2);
-        self.call_import("kernel32.dll", "SetFilePointerEx");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
         self.asm.call_label("__rt_strlen_bytes");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax); // length
@@ -515,9 +511,20 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::A, "__rt_read_file_large_close");
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::E, "__rt_read_file_empty_close");
+        // Read in a loop until the announced size is reached or ReadFile
+        // reports end of file: a single ReadFile can return a partial chunk
+        // (pipes, filters, files changing size).
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -56), 0); // total read
+        self.asm.label("__rt_read_file_loop");
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -56));
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -40));
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
+        self.asm.jcc(Cond::Ae, "__rt_read_file_loop_done");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -16));
-        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -40));
+        self.asm.add_rr(Reg::Rdx, Reg::Rax);
+        self.asm.mov_rr(Reg::R8, Reg::R11);
+        self.asm.sub_rr(Reg::R8, Reg::Rax);
         self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -48));
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -48), 0);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
@@ -525,10 +532,16 @@ impl<'a> RuntimeGen<'a> {
         self.asm.test_eax();
         self.asm.jcc(Cond::E, "__rt_read_file_io_close");
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -48));
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::Rax);
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_read_file_loop_done");
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -56));
+        self.asm.add_rr(Reg::R11, Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -56), Reg::R11);
+        self.asm.jmp_label("__rt_read_file_loop");
+        self.asm.label("__rt_read_file_loop_done");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
         self.call_import("kernel32.dll", "CloseHandle");
-        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -56));
         self.epilogue();
         self.asm.label("__rt_read_file_empty_close");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
