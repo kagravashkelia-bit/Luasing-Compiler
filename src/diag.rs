@@ -178,8 +178,8 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     if lower.contains("not mutable") {
         return Some("add `mut` to the parameter declaration: `fn f(mut name: type)`".to_string());
     }
-    if lower.contains("is 'constant'") {
-        return Some("declare it with `var` instead of `const` if it must change".to_string());
+    if lower.contains("is 'constant'") || lower.contains("it is declared 'const'") {
+        return Some("declare it with its type (without `const`) if it must change".to_string());
     }
     if lower.contains("duplicate function") {
         return Some("rename one of the functions".to_string());

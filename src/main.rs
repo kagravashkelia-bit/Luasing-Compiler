@@ -2,7 +2,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use luasing::{compile_file, Target, VERSION};
+use luasing::{compile_file_with_warnings, Target, VERSION};
 const HELP: &str = concat!(
     "Luasing compiler (lsgc) ",
     env!("CARGO_PKG_VERSION"),
@@ -12,7 +12,7 @@ const HELP: &str = concat!(
     "  lsgc <file.lsg> [options]\n\n",
     "OPTIONS:\n",
     "  -o <path>              Output executable path.\n",
-    "  --target <target>      win-x64, linux-x64 or uefi-x64.\n",
+    "  --target <target>      win-x64, linux-x64, uefi-x64 or native.\n",
     "                         Default: the OS lsgc runs on (native).\n",
     "  --triton               Extra optimizations. Off by default: magic-number\n",
     "                         division/remainder by a constant. Bounds checks\n",
@@ -56,12 +56,28 @@ fn main() {
         .output
         .clone()
         .unwrap_or_else(|| default_output(&opts.input, opts.target));
+    if opts.input.is_dir() {
+        fail(
+            &format!(
+                "{} is a directory, not a .lsg source file",
+                opts.input.display()
+            ),
+            2,
+        );
+    }
     if same_file(&opts.input, &output) {
         fail("the output cannot be the same file as the input", 2);
     }
-    if let Err(e) = compile_file(&opts.input, &output, opts.target, opts.triton) {
-        eprintln!("error: {e}");
-        process::exit(1);
+    match compile_file_with_warnings(&opts.input, &output, opts.target, opts.triton) {
+        Ok(warnings) => {
+            for w in warnings {
+                eprintln!("warning: {w}");
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
     }
     let _ = opts.triton;
     let size = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);

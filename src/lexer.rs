@@ -14,6 +14,10 @@ pub enum TemplatePart {
 pub enum TokenKind {
     Ident(String),
     Int(i64),
+    /// The decimal literal `9223372036854775808`: only valid right after a
+    /// unary `-`, where it becomes `INT64_MIN`. Anywhere else it is rejected
+    /// as out of range.
+    IntMin,
     /// A real (f64) literal.
     RealLit(f64),
     Str(String),
@@ -298,7 +302,6 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 i += 2;
             }
             let digits_start = i;
-            let mut value: i64 = 0;
             let mut any = false;
             while i < bytes.len() {
                 let b = bytes[i];
@@ -316,16 +319,6 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                     break;
                 }
                 any = true;
-                value = value
-                    .checked_mul(radix as i64)
-                    .and_then(|v| v.checked_add(digit as i64))
-                    .ok_or_else(|| {
-                        format_error(
-                            source,
-                            Span::new(start, i + 1),
-                            "integer literal out of range (signed 64-bit)",
-                        )
-                    })?;
                 i += 1;
             }
             if !any {
@@ -335,12 +328,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "malformed integer literal",
                 ));
             }
-            if i == digits_start {
-                unreachable!();
-            }
             // Float literal: if a '.' or exponent follows, parse as real.
             // `..` starts a range, so `0..10` is two integers around DotDot,
-            // not a malformed real literal.
+            // not a malformed real literal. This check happens before the
+            // integer range check so real literals of any magnitude work.
             let dotdot = i < bytes.len()
                 && bytes[i] == b'.'
                 && bytes.get(i + 1) == Some(&b'.');
@@ -386,8 +377,48 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 i = k;
                 continue;
             }
+            // Integer literal: accumulate with range checking. Decimal
+            // accepts exactly 9223372036854775808 as `IntMin` (for the
+            // `-9223372036854775808` spelling of INT64_MIN).
+            let mut value: u64 = 0;
+            let mut overflow = false;
+            for &b in &bytes[digits_start..i] {
+                if b == b'_' {
+                    continue;
+                }
+                let digit = match b {
+                    b'0'..=b'9' => (b - b'0') as u64,
+                    b'a'..=b'f' => (b - b'a' + 10) as u64,
+                    b'A'..=b'F' => (b - b'A' + 10) as u64,
+                    _ => unreachable!(),
+                };
+                match value
+                    .checked_mul(radix as u64)
+                    .and_then(|v| v.checked_add(digit))
+                {
+                    Some(v) => value = v,
+                    None => {
+                        overflow = true;
+                        break;
+                    }
+                }
+            }
+            if !overflow && radix == 10 && value == 1u64 << 63 {
+                tokens.push(Token {
+                    kind: TokenKind::IntMin,
+                    span: Span::new(start, i),
+                });
+                continue;
+            }
+            if overflow || value > i64::MAX as u64 {
+                return Err(format_error(
+                    source,
+                    Span::new(start, i),
+                    "integer literal out of range (signed 64-bit)",
+                ));
+            }
             tokens.push(Token {
-                kind: TokenKind::Int(value),
+                kind: TokenKind::Int(value as i64),
                 span: Span::new(start, i),
             });
             continue;

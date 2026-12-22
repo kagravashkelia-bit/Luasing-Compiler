@@ -1,12 +1,15 @@
 use crate::ast::*;
 use crate::diag::{format_error, Span};
 use crate::lexer::{Token, TokenKind};
+use crate::stdlib::prelude;
 const MAX_DEPTH: usize = 96;
 const MAX_ARRAY: usize = 1024 * 1024;
 /// `integer[N]` elements are 8 bytes each, so the 1 MiB frame limit allows
 /// at most 131072 of them.
 const MAX_INT_ARRAY: usize = (1024 * 1024) / 8;
 const MAX_PARAMS: usize = 4;
+/// Built-in names and standard-library helpers written in Luasing. A user
+/// function cannot reuse these names.
 const RESERVED_BUILTINS: &[&str] = &[
     "print",
     "println",
@@ -21,6 +24,7 @@ const RESERVED_BUILTINS: &[&str] = &[
     "read_line",
     "read_password",
     "read_file",
+    "write",
     "write_file",
     "file_exists",
     "create_vault",
@@ -29,26 +33,15 @@ const RESERVED_BUILTINS: &[&str] = &[
     "abs",
     "min",
     "max",
-    "write",
-    "write_line",
-    "write_error",
-    "length",
-    "texts_equal",
-    "bytes_to_text",
-    "argument_count",
-    "argument",
-    "absolute",
-    "minimum",
-    "maximum",
-    "trim",
-    "trim_start",
-    "trim_end",
-    "chomp",
-    "replace",
-    "upper",
-    "lower",
-    "split",
-    "split_lines",
+    "concat",
+    "to_string",
+    "starts_with",
+    "ends_with",
+    "contains",
+    "index_of",
+    "system",
+    "write_text",
+    "substr",
     "slice",
     "read_text",
     "write_text_file",
@@ -65,6 +58,14 @@ const RESERVED_BUILTINS: &[&str] = &[
     "getenv",
     "random_integer",
     "time_ms",
+    "trim",
+    "trim_start",
+    "trim_end",
+    "chomp",
+    "replace",
+    "upper",
+    "lower",
+    "to_char",
 ];
 
 pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
@@ -104,119 +105,6 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
     Ok(program)
 }
 
-/// Standard-library helpers written in Luasing itself. A helper is only
-/// added when the program does not define a function with its name, so an
-/// existing program that never calls them compiles to the same code as
-/// before.
-fn prelude() -> Option<&'static str> {
-    Some(PRELUDE)
-}
-const PRELUDE: &str = r#"
-fn trim(s: text) -> text
-    return trim_end(trim_start(s))
-end
-
-fn trim_start(s: text) -> text
-integer n = len(s)
-integer i = 0
-    loop
-        if i >= n
-            break
-        end
-integer c = s[i]
-        if c == 32 || c == 9 || c == 10 || c == 13
-            i = i + 1
-        else
-            break
-        end
-    end
-    return substr(s, i, n - i)
-end
-
-fn trim_end(s: text) -> text
-integer n = len(s)
-    loop
-        if n <= 0
-            break
-        end
-integer c = s[n - 1]
-        if c == 32 || c == 9 || c == 10 || c == 13
-            n = n - 1
-        else
-            break
-        end
-    end
-    return substr(s, 0, n)
-end
-
-fn chomp(s: text) -> text
-integer n = len(s)
-    if n > 0 && s[n - 1] == 10
-        n = n - 1
-        if n > 0 && s[n - 1] == 13
-            n = n - 1
-        end
-    end
-    return substr(s, 0, n)
-end
-
-fn replace(s: text, old: text, new: text) -> text
-text out = ""
-integer n = len(s)
-integer m = len(old)
-integer i = 0
-    if m == 0
-        return s
-    end
-    while i < n
-        if i + m <= n && substr(s, i, m) == old
-            out = out + new
-            i = i + m
-        else
-            out = out + substr(s, i, 1)
-            i = i + 1
-        end
-    end
-    return out
-end
-
-fn upper(s: text) -> text
-text out = ""
-integer n = len(s)
-integer i = 0
-    while i < n
-integer c = s[i]
-        if c >= 97 && c <= 122
-            c = c - 32
-        end
-        out = out + to_char(c)
-        i = i + 1
-    end
-    return out
-end
-
-fn lower(s: text) -> text
-text out = ""
-integer n = len(s)
-integer i = 0
-    while i < n
-integer c = s[i]
-        if c >= 65 && c <= 90
-            c = c + 32
-        end
-        out = out + to_char(c)
-        i = i + 1
-    end
-    return out
-end
-
-fn to_char(c: integer) -> text
-bytes[8] b = zero
-    b[0] = c
-    b[1] = 0
-    return to_text(b)
-end
-"#;
 struct Parser<'a> {
     tokens: Vec<Token>,
     source: &'a str,
@@ -402,6 +290,12 @@ impl<'a> Parser<'a> {
                 self.advance();
                 ConstValue::Integer(*v)
             }
+            (Type::Int, TokenKind::IntMin) => {
+                return Err(self.err(
+                    tok.span,
+                    "9223372036854775808 does not fit in 64 bits; write -9223372036854775808 for the minimum integer",
+                ))
+            }
             (Type::Int, TokenKind::Minus) => {
                 self.advance();
                 let num = self.peek().clone();
@@ -417,6 +311,10 @@ impl<'a> Parser<'a> {
                                 ))
                             }
                         }
+                    }
+                    TokenKind::IntMin => {
+                        self.advance();
+                        ConstValue::Integer(i64::MIN)
                     }
                     _ => {
                         return Err(self.err(
@@ -448,6 +346,7 @@ impl<'a> Parser<'a> {
                         let neg = self.eat(TokenKind::Minus);
                         let v = match self.peek().kind {
                             TokenKind::Int(v) => v,
+                            TokenKind::IntMin if neg => i64::MIN,
                             _ => {
                                 return Err(self.err(
                                     self.peek().span,
@@ -457,7 +356,7 @@ impl<'a> Parser<'a> {
                         };
                         let vspan = self.peek().span;
                         self.advance();
-                        let v = if neg {
+                        let v = if neg && v != i64::MIN {
                             match v.checked_neg() {
                                 Some(n) => n,
                                 None => {
@@ -584,6 +483,7 @@ impl<'a> Parser<'a> {
             ret,
             body,
             span: start.join(end),
+            from_prelude: self.prelude,
         })
     }
 
@@ -1020,6 +920,13 @@ impl<'a> Parser<'a> {
                     let tok = self.advance();
                     let v = match tok.kind {
                         TokenKind::Int(v) => v,
+                        TokenKind::IntMin if neg => i64::MIN,
+                        TokenKind::IntMin => {
+                            return Err(self.err(
+                                tok.span,
+                                "9223372036854775808 does not fit in 64 bits; write -9223372036854775808 for the minimum integer",
+                            ))
+                        }
                         _ => {
                             return Err(self.err(
                                 tok.span,
@@ -1027,7 +934,7 @@ impl<'a> Parser<'a> {
                             ))
                         }
                     };
-                    let v = if neg {
+                    let v = if neg && v != i64::MIN {
                         match v.checked_neg() {
                             Some(n) => n,
                             None => {
@@ -1142,23 +1049,10 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        match out.len() {
-            0 => Ok(Expr::Str(String::new(), span)),
-            1 => Ok(out.remove(0)),
-            _ => {
-                let mut it = out.into_iter();
-                let mut acc = it.next().unwrap();
-                for e in it {
-                    let s = acc.span().join(e.span());
-                    acc = Expr::Binary {
-                        op: BinOp::Add,
-                        lhs: Box::new(acc),
-                        rhs: Box::new(e),
-                        span: s,
-                    };
-                }
-                Ok(acc)
-            }
+        if out.is_empty() {
+            Ok(Expr::Str(String::new(), span))
+        } else {
+            Ok(Expr::Interp(out, span))
         }
     }
 
@@ -1166,6 +1060,7 @@ impl<'a> Parser<'a> {
         matches!(
             self.peek().kind,
             TokenKind::Int(_)
+                | TokenKind::IntMin
                 | TokenKind::Str(_)
                 | TokenKind::StrTemplate(_)
                 | TokenKind::Ident(_)
@@ -1420,6 +1315,14 @@ impl<'a> Parser<'a> {
         let start = self.peek().span;
         self.enter(start)?;
         if self.eat(TokenKind::Minus) {
+            // `-9223372036854775808` is the one negative literal that does
+            // not fit as a positive `i64`: consume it directly as INT64_MIN.
+            if self.is(&TokenKind::IntMin) {
+                let tok = self.advance();
+                let span = start.join(tok.span);
+                self.leave();
+                return Ok(Expr::Int(i64::MIN, span));
+            }
             let e = self.unary()?;
             let span = start.join(e.span());
             self.leave();
@@ -1452,6 +1355,10 @@ impl<'a> Parser<'a> {
         let tok = self.advance();
         match tok.kind {
             TokenKind::Int(v) => Ok(Expr::Int(v, tok.span)),
+            TokenKind::IntMin => Err(self.err(
+                tok.span,
+                "9223372036854775808 does not fit in 64 bits; write -9223372036854775808 for the minimum integer",
+            )),
             TokenKind::RealLit(v) => Ok(Expr::Real(v, tok.span)),
             TokenKind::True => Ok(Expr::Bool(true, tok.span)),
             TokenKind::False => Ok(Expr::Bool(false, tok.span)),
@@ -1607,7 +1514,7 @@ fn rewrite_for_continues(block: &Block, var: &str) -> Block {
 fn describe(kind: &TokenKind) -> String {
     match kind {
         TokenKind::Ident(name) => format!("'{name}'"),
-        TokenKind::Int(_) => "a number".into(),
+        TokenKind::Int(_) | TokenKind::IntMin => "a number".into(),
         TokenKind::RealLit(_) => "a real number".into(),
         TokenKind::Real => "'real'".into(),
         TokenKind::Str(_) | TokenKind::StrTemplate(_) => "a text literal".into(),

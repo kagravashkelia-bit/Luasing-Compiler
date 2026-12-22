@@ -1,0 +1,987 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::asm::{Asm, Cond, Mem, Reg};
+use crate::ast::*;
+use crate::diag::{format_error, Span};
+use crate::elf;
+use crate::pe::{self, DataSection};
+use crate::runtime::{self, Builtin, ParamTy, TrapKind};
+use crate::Target;
+const MAX_FRAME: usize = 1024 * 1024;
+
+/// Callee-saved registers a function can pin scalar variables to, in order.
+/// Saved in the prologue (before `mov rbp, rsp`) only when actually used.
+const PINNED_POOL: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+
+/// How many pool registers this function will pin: one per scalar variable
+/// (parameters included), capped at the pool size. Counting here lets the
+/// prologue save exactly the registers the epilogue restores.
+fn count_pinnable_scalars(f: &Function) -> usize {
+    fn count_block(b: &Block, n: &mut usize) {
+        for s in &b.statements {
+            match s {
+                Stmt::Let { ty, value, .. } => {
+                    let is_array =
+                        ty.as_ref().is_some_and(|t| t.is_array()) || array_shape(value).is_some();
+                    if !is_array {
+                        *n += 1;
+                    }
+                }
+                Stmt::If {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    count_block(then_block, n);
+                    if let Some(e) = else_block {
+                        count_block(e, n);
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::Loop { body, .. } => count_block(body, n),
+                Stmt::Match {
+                    arms, else_block, ..
+                } => {
+                    for arm in arms {
+                        count_block(&arm.body, n);
+                    }
+                    if let Some(e) = else_block {
+                        count_block(e, n);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut n = f
+        .params
+        .iter()
+        .filter(|p| !p.ty.is_array() && !p.mutable)
+        .count();
+    count_block(&f.body, &mut n);
+    n.min(PINNED_POOL.len())
+}
+/// Profundidad maxima al plegar copias de variables y expresiones constantes.
+const MAX_FOLD_DEPTH: usize = 16;
+
+/// Operador equivalente con los lados intercambiados (None si no lo hay).
+fn swap_operands(op: BinOp) -> Option<BinOp> {
+    Some(match op {
+        BinOp::Add
+        | BinOp::Mul
+        | BinOp::BitAnd
+        | BinOp::BitOr
+        | BinOp::BitXor
+        | BinOp::Eq
+        | BinOp::NotEq => op,
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Ge => BinOp::Le,
+        _ => return None,
+    })
+}
+const MAX_STACK_DEPTH: usize = 512;
+
+/// Magic-number constants for signed division by the constant `d`, using
+/// the high half of a 64-bit product (Granlund-Montgomery). Returns
+/// `(m, s)` such that `q = ((m * x) >> 64 >> s) - (x >> 63)` equals
+/// `x / d` (truncating) for every i64 `x`. `None` for d = 0, +/-1 and
+/// powers of two, which the shift sequence already handles exactly.
+fn magic_signed(d: i64) -> Option<(u64, u8)> {
+    if d == 0 || d == 1 || d == -1 || d.unsigned_abs().is_power_of_two() {
+        return None;
+    }
+    let ad = d.unsigned_abs() as u128;
+    for s in 0..63u32 {
+        let pow = 1u128 << (64 + s);
+        let m = pow / ad + 1;
+        // Correctness for |x| <= 2^63 needs the rounding error of the
+        // multiplier to stay below 2^(s+1) (Hacker's Delight, 10-3).
+        if m * ad - pow <= (1u128 << (s + 1)) {
+            return Some((m as u64, s as u8));
+        }
+    }
+    None
+}
+
+pub fn compile(
+    program: Program,
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<Vec<u8>, String> {
+    compile_inner(program, source, target, triton).map(|(image, _)| image)
+}
+
+/// Compile and also report the non-fatal diagnostics (deprecations), in
+/// source order.
+pub fn compile_with_warnings(
+    program: Program,
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    let (image, warnings) = compile_inner(program, source, target, triton)?;
+    Ok((image, warnings.into_iter().collect()))
+}
+
+fn compile_inner(
+    program: Program,
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    let mut funcs: HashMap<String, FnSig> = HashMap::new();
+    let mut order: Vec<FnSig> = Vec::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        if Builtin::from_name(&f.name).is_some() {
+            return Err(format_error(
+                source,
+                f.span,
+                &format!("the name {} is reserved for a built-in function", f.name),
+            ));
+        }
+        if f.ret.is_array() {
+            return Err(format_error(
+                source,
+                f.span,
+                "a function cannot return an array; return an 'integer' or use a 'mutable' buffer",
+            ));
+        }
+        let sig = FnSig {
+            name: f.name.clone(),
+            params: f.params.iter().map(|p| p.ty.clone()).collect(),
+            mut_params: f.params.iter().map(|p| p.mutable).collect(),
+            ret: f.ret.clone(),
+            label: format!("__fn_{i}"),
+            span: f.span,
+        };
+        funcs.insert(f.name.clone(), sig.clone());
+        order.push(sig);
+    }
+    let mut consts: HashMap<String, ConstItem> = HashMap::new();
+    for k in program.consts.iter() {
+        if Builtin::from_name(&k.name).is_some() {
+            return Err(format_error(
+                source,
+                k.span,
+                &format!("the name {} is reserved for a built-in function", k.name),
+            ));
+        }
+        consts.insert(k.name.clone(), k.clone());
+    }
+    let main_sig = funcs
+        .get("main")
+        .cloned()
+        .ok_or_else(|| format_error(source, Span::new(0, 0), "missing 'function main'"))?;
+    if !main_sig.params.is_empty() {
+        return Err(format_error(
+            source,
+            main_sig.span,
+            "main cannot take parameters; use 'argc()' and 'arg(i)'",
+        ));
+    }
+    if !matches!(main_sig.ret, Type::Int | Type::Void) {
+        return Err(format_error(
+            source,
+            main_sig.span,
+            "main must return 'integer' or 'nothing'",
+        ));
+    }
+    let mut c = Compiler {
+        source,
+        target,
+        triton,
+        asm: Asm::new(),
+        data: DataSection::new(),
+        funcs,
+        consts,
+        const_arrays: HashMap::new(),
+        strings: HashMap::new(),
+        string_count: 0,
+        label_count: 0,
+        used: BTreeSet::new(),
+        traps: BTreeSet::new(),
+        warnings: Vec::new(),
+        extra_helpers: BTreeSet::new(),
+    };
+    // Emit only the prelude helpers that are reachable from user code.
+    // User functions are always compiled (and type-checked) as before.
+    let mut reachable: HashSet<String> = program
+        .functions
+        .iter()
+        .filter(|f| !f.from_prelude)
+        .map(|f| f.name.clone())
+        .collect();
+    let mut pending: Vec<String> = reachable.iter().cloned().collect();
+    while let Some(name) = pending.pop() {
+        if let Some(f) = program.functions.iter().find(|f| f.name == name) {
+            let mut calls = Vec::new();
+            collect_calls_block(&f.body, &mut calls);
+            for called in calls {
+                if program.functions.iter().any(|f| f.name == called)
+                    && reachable.insert(called.clone())
+                {
+                    pending.push(called);
+                }
+            }
+        }
+    }
+    for (i, f) in program.functions.iter().enumerate() {
+        if f.from_prelude && !reachable.contains(&f.name) {
+            continue;
+        }
+        let sig = order[i].clone();
+        let is_main = f.name == "main";
+        compile_function(&mut c, f, &sig, is_main)?;
+    }
+    let req = runtime::EmitRequest {
+        target,
+        used: c.used.clone(),
+        traps: c.traps.clone(),
+        main_label: main_sig.label.clone(),
+        main_void: matches!(main_sig.ret, Type::Void),
+        extra_helpers: c.extra_helpers.clone(),
+    };
+    let imports = runtime::emit(&mut c.asm, &mut c.data, &req)?;
+    let entry = c
+        .asm
+        .label_offset("__entry")
+        .ok_or_else(|| "internal error: missing entry point".to_string())?;
+    let image = match target {
+        Target::LinuxX64 => elf::build(c.asm, c.data, target.name(), entry)?,
+        Target::WinX64 | Target::UefiX64 => pe::build(c.asm, c.data, imports, target, entry)?,
+    };
+    Ok((image, c.warnings))
+}
+
+#[derive(Clone)]
+struct FnSig {
+    name: String,
+    params: Vec<Type>,
+    /// Parallel to `params`: a `mut` scalar is an out-parameter, and a `mut`
+    /// array is written in place.
+    mut_params: Vec<bool>,
+    ret: Type,
+    label: String,
+    span: Span,
+}
+
+struct Compiler<'a> {
+    source: &'a str,
+    target: Target,
+    triton: bool,
+    asm: Asm,
+    data: DataSection,
+    funcs: HashMap<String, FnSig>,
+    /// Top-level constants, by name. Each is folded into every use, so nothing
+    /// is emitted for a constant that is never read. An integer-array constant
+    /// additionally gets a label in `const_arrays` the first time it is used.
+    consts: HashMap<String, ConstItem>,
+    const_arrays: HashMap<String, String>,
+    strings: HashMap<String, String>,
+    string_count: usize,
+    label_count: usize,
+    used: BTreeSet<Builtin>,
+    traps: BTreeSet<TrapKind>,
+    /// Non-fatal diagnostics (deprecations), in emission order.
+    warnings: Vec<String>,
+    /// Internal runtime helpers referenced directly by generated code
+    /// (for example `__rt_text_index` or `__rt_f64_to_str`).
+    extra_helpers: BTreeSet<String>,
+}
+
+impl<'a> Compiler<'a> {
+    fn err(&self, span: Span, message: &str) -> String {
+        format_error(self.source, span, message)
+    }
+
+    /// 1-based line of a span in the source, for warnings.
+    fn line_of(&self, span: Span) -> usize {
+        self.source[..span.start.min(self.source.len())]
+            .matches('\n')
+            .count()
+            + 1
+    }
+
+    /// Record a deprecation warning once per (line, message).
+    fn warn_deprecated(&mut self, span: Span, message: &str) {
+        let w = format!("line {}: {}", self.line_of(span), message);
+        if !self.warnings.contains(&w) {
+            self.warnings.push(w);
+        }
+    }
+
+    fn next_label(&mut self, prefix: &str) -> String {
+        let n = self.label_count;
+        self.label_count += 1;
+        format!("__l_{}_{}", prefix, n)
+    }
+
+    /// Intern a per-site trap message that identifies the source line and
+    /// function, so a runtime abort points back at the failing statement.
+    fn trap_label(&mut self, kind: TrapKind, line: usize, func: &str) -> String {
+        let n = self.label_count;
+        self.label_count += 1;
+        let label = format!("__trap_msg_{n}");
+        let base = match kind {
+            TrapKind::Bounds => "index out of range",
+            TrapKind::Division => "invalid division",
+            TrapKind::Shift => "invalid shift",
+            TrapKind::Arena => "text memory exhausted",
+            TrapKind::Overflow => "integer overflow",
+            TrapKind::Stack => "call stack exhausted",
+        };
+        let msg = format!("error: {base} (line {line} in fn {func})\n");
+        let mut bytes = msg.into_bytes();
+        bytes.push(0);
+        // Adding read-only data cannot fail for a unique label; ignore a
+        // theoretical duplicate that the counter makes impossible.
+        let _ = self.data.add_rdata(&label, &bytes, 1);
+        label
+    }
+
+    fn intern(&mut self, text: &str) -> Result<String, String> {
+        if let Some(label) = self.strings.get(text) {
+            return Ok(label.clone());
+        }
+        if text.as_bytes().contains(&0) {
+            return Err("text cannot contain a NUL byte".to_string());
+        }
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        let label = format!("__ls_str_{}", self.string_count);
+        self.string_count += 1;
+        self.data.add_rdata(&label, &bytes, 1)?;
+        self.strings.insert(text.to_string(), label.clone());
+        Ok(label)
+    }
+}
+
+struct LoopCtx {
+    break_label: String,
+    continue_label: String,
+}
+
+#[derive(Clone)]
+struct VarInfo {
+    ty: Type,
+    offset: usize,
+    mutable: bool,
+    param_array: bool,
+    /// A scalar `mut` parameter: the stack slot holds a pointer to the
+    /// caller's occurrence, and every read and write goes through it. This is
+    /// the same indirection the caller already does cheaply against its own
+    /// frame, so it never forces the caller to allocate.
+    param_out: bool,
+    /// A callee-saved register holding this scalar for the whole function
+    /// (None = the authoritative copy lives in the stack slot). Registers
+    /// survive calls, so hot loop variables never touch memory.
+    reg: Option<Reg>,
+    /// Set for a top-level integer-array constant: the data lives in a
+    /// read-only section under this label instead of in the frame, so
+    /// `array_base` loads its address rather than taking a frame offset.
+    const_label: Option<String>,
+}
+
+fn compile_function(
+    c: &mut Compiler,
+    f: &Function,
+    sig: &FnSig,
+    is_main: bool,
+) -> Result<(), String> {
+    // Pass 1 in a scratch buffer whose labels start empty.
+    let mut scratch = Asm::new();
+    std::mem::swap(&mut c.asm, &mut scratch);
+    let first = compile_function_body(c, f, sig, is_main);
+    let first_labels = c.asm.labels_snapshot();
+    let first_fixups = c.asm.fixup_targets();
+    let first_fixup_ends = c.asm.fixup_ends();
+    let _first_bytes = c.asm.swap_out_code();
+    c.asm = scratch;
+    let _ = (first_labels, first_fixups, first_fixup_ends);
+    let (pins, _temp_save_at, _body_start, _epilogue, frame_size, _stack_used) = first?;
+    // The output assembler keeps the labels of previously compiled
+    // functions; only the scratch pass is discarded.
+    compile_function_final(c, f, sig, is_main, pins, frame_size)
+}
+
+fn make_fc<'a, 'b>(
+    c: &'b mut Compiler<'a>,
+    sig: &FnSig,
+    epilogue: String,
+    is_main: bool,
+) -> FnCompiler<'a, 'b> {
+    FnCompiler {
+        c,
+        sig: sig.clone(),
+        scopes: Vec::new(),
+        stack_used: 0,
+        epilogue,
+        loops: Vec::new(),
+        nonneg_vars: std::collections::HashSet::new(),
+        depth: 0,
+        is_main,
+        literal_lets: HashMap::new(),
+        alias_lets: HashMap::new(),
+        cache_saves: Vec::new(),
+        reg_vars: Vec::new(),
+        pin_temps: false,
+        cur_span: Span::new(0, 0),
+    }
+}
+
+/// The frame size of a function: aligned locals plus 8 bytes of alignment
+/// padding when the pinned-scalar push count is odd.
+fn frame_for(pins: usize, stack_used: usize) -> usize {
+    let pad = if pins % 2 == 1 { 8 } else { 0 };
+    align_up(stack_used, 16) + pad
+}
+
+fn compile_function_body(
+    c: &mut Compiler,
+    f: &Function,
+    sig: &FnSig,
+    is_main: bool,
+) -> Result<(usize, usize, usize, String, usize, usize), String> {
+    let pins = count_pinnable_scalars(f);
+    for r in PINNED_POOL.iter().take(pins) {
+        c.asm.push_r(*r);
+    }
+    // Reserved placeholder for saving the expression temporaries (four nops;
+    // overwritten by the real pushes in the final prologue). Nops keep every
+    // recorded label/fixup offset stable.
+    let temp_save_at = c.asm.pos();
+    c.asm.raw(&[0x90, 0x90, 0x90, 0x90]);
+    c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+    let body_start = c.asm.pos();
+    let epilogue = format!("{}_ret", sig.label);
+    let mut fc = make_fc(c, sig, epilogue.clone(), is_main);
+    fc.bind_params(&f.params)?;
+    fc.compile_block(&f.body)?;
+    fc.finish(&f.body)?;
+    let frame = frame_for(pins, fc.stack_used);
+    Ok((
+        pins,
+        temp_save_at,
+        body_start,
+        epilogue,
+        frame,
+        fc.stack_used,
+    ))
+}
+
+/// Compile one function in place: final prologue (with the known frame
+/// size), body, epilogue.
+fn compile_function_final(
+    c: &mut Compiler,
+    f: &Function,
+    sig: &FnSig,
+    is_main: bool,
+    pins: usize,
+    frame_size: usize,
+) -> Result<(), String> {
+    c.asm.label(&sig.label);
+    emit_function_prologue(c, pins, frame_size, sig);
+    let epilogue = format!("{}_ret", sig.label);
+    let mut fc = make_fc(c, sig, epilogue, is_main);
+    fc.bind_params(&f.params)?;
+    fc.compile_block(&f.body)?;
+    fc.finish(&f.body)?;
+    debug_assert_eq!(frame_for(pins, fc.stack_used), frame_size);
+    Ok(())
+}
+
+/// Emit the final prologue: saved rbp, pinned registers, frame pointer, a
+/// stack-budget check against `__rt_stack_limit` (set once by the entry
+/// point), stack probe when the frame is at least one page, and the frame
+/// allocation.
+///
+/// The check validates the actual number of stack bytes the function will
+/// use, so large frames trap with code 75 instead of faulting the process.
+/// `frame_size` already includes the 8-byte alignment padding for an odd
+/// pinned count (see `frame_for`).
+fn emit_function_prologue(c: &mut Compiler, pins: usize, frame_size: usize, sig: &FnSig) {
+    c.asm.push_r(Reg::Rbp);
+    for r in PINNED_POOL.iter().take(pins) {
+        c.asm.push_r(*r);
+    }
+    c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+    // Check the frame against the stack budget before touching the stack.
+    let stack_ok = c.next_label("stack_ok");
+    c.asm.mov_rr(Reg::Rax, Reg::Rsp);
+    c.asm.sub_ri(Reg::Rax, frame_size as i64);
+    c.asm.mov_rm(Reg::R10, Mem::rip("__rt_stack_limit"));
+    c.asm.cmp_rr(Reg::Rax, Reg::R10);
+    c.asm.jcc(Cond::Ae, &stack_ok);
+    c.traps.insert(TrapKind::Stack);
+    let msg = c.trap_label(
+        TrapKind::Stack,
+        c.line_of(sig.span),
+        &sig.name,
+    );
+    c.asm.mov_ri(Reg::Rcx, runtime::trap_code(TrapKind::Stack));
+    c.asm.lea(Reg::Rdx, Mem::rip(&msg));
+    // This trap call bypasses call_label; keep the stack aligned for the
+    // runtime helper's normal ABI expectations.
+    c.asm.and_ri(Reg::Rsp, -16);
+    c.asm.sub_rsp(32);
+    c.asm.call_label("__rt_trap");
+    c.asm.ud2();
+    c.asm.label(&stack_ok);
+    if frame_size < 4096 {
+        if frame_size > 0 {
+            c.asm.sub_rsp(frame_size as i32);
+        }
+        return;
+    }
+    // Windows grows the stack one guard page at a time: a single large
+    // `sub rsp, N` followed by a write below the guard page faults. Walk
+    // down one page at a time, writing to each page as it is reached; every
+    // write lands exactly on the current guard page, which commits it and
+    // moves the guard down. All jumps are short and internal to the probe,
+    // so later code does not shift them.
+    let mut probe = Vec::with_capacity(48);
+    probe.extend_from_slice(&[0x41, 0xBA]); // mov r10d, frame
+    probe.extend_from_slice(&(frame_size as u32).to_le_bytes());
+    probe.extend_from_slice(&[0x41, 0x81, 0xFA]); // cmp r10d, 4096
+    probe.extend_from_slice(&4096u32.to_le_bytes());
+    probe.extend_from_slice(&[0x72, 30]); // jb done
+                                          // loop: (offset 15)
+    probe.extend_from_slice(&[0x48, 0x81, 0xEC]); // sub rsp, 4096
+    probe.extend_from_slice(&4096u32.to_le_bytes());
+    probe.extend_from_slice(&[0xC7, 0x04, 0x24, 0, 0, 0, 0]); // mov dword [rsp], 0
+    probe.extend_from_slice(&[0x41, 0x81, 0xEA]); // sub r10d, 4096
+    probe.extend_from_slice(&4096u32.to_le_bytes());
+    probe.extend_from_slice(&[0x41, 0x81, 0xFA]); // cmp r10d, 4096
+    probe.extend_from_slice(&4096u32.to_le_bytes());
+    probe.extend_from_slice(&[0x73, 0xE2]); // jae loop
+    probe.extend_from_slice(&[0x4C, 0x29, 0xD4]); // sub rsp, r10
+    c.asm.raw(&probe);
+}
+/// Fold/range cache entries for one name, saved when a variable of that
+/// name is declared in a nested scope and restored when the scope ends.
+struct CacheSave {
+    name: String,
+    literal: Option<i64>,
+    alias: Option<String>,
+    nonneg: bool,
+}
+
+struct FnCompiler<'a, 'b> {
+    c: &'b mut Compiler<'a>,
+    sig: FnSig,
+    /// Span of the statement currently being compiled, used to attach a
+    /// source line to runtime trap messages.
+    cur_span: Span,
+    scopes: Vec<HashMap<String, VarInfo>>,
+    /// Parallel to `scopes`: cache entries shadowed by declarations in
+    /// each scope, restored by `pop_scope`.
+    cache_saves: Vec<Vec<CacheSave>>,
+    stack_used: usize,
+    epilogue: String,
+    loops: Vec<LoopCtx>,
+    nonneg_vars: std::collections::HashSet<String>,
+    depth: usize,
+    is_main: bool,
+    /// `let x = <constante>`: el compilador usa la constante en cada lectura.
+    literal_lets: HashMap<String, i64>,
+    /// `let b = a` (copias de escalares): origen de la copia para plegarla.
+    alias_lets: HashMap<String, String>,
+    /// Callee-saved registers pinned to scalar variables, in assignment order.
+    reg_vars: Vec<Reg>,
+    /// Use dedicated scratch registers (unit tests) instead of R10/R11.
+    pin_temps: bool,
+}
+
+
+mod call;
+mod cond;
+mod expr;
+mod stmt;
+mod vars;
+
+impl<'a, 'b> FnCompiler<'a, 'b> {
+    /// Validate and emit the shared epilogue (used by both compile passes).
+    fn finish(&mut self, body: &Block) -> Result<(), String> {
+        let f_span = body.span;
+        if self.depth != 0 {
+            return Err(self
+                .c
+                .err(f_span, "internal error: stack imbalance in expression"));
+        }
+        let needs_zero = matches!(self.sig.ret, Type::Void) || self.is_main;
+        if self.sig.ret != Type::Void && !self.is_main && !block_guarantees_return(body) {
+            return Err(self
+                .c
+                .err(f_span, "the function must return a value on every path"));
+        }
+        if needs_zero {
+            self.c.asm.xor_eax_eax();
+        }
+        let ep = self.epilogue.clone();
+        self.c.asm.label(&ep);
+        // rbp points at the saved pinned registers: restore them in reverse
+        // push order, then the saved rbp. RAX (the return value) is kept.
+        self.c.asm.lea(Reg::Rsp, Mem::base(Reg::Rbp, 0));
+        for r in self.reg_vars.clone().iter().rev() {
+            self.c.asm.pop_r(*r);
+        }
+        self.c.asm.pop_r(Reg::Rbp);
+        self.c.asm.ret();
+        Ok(())
+    }
+
+    fn bind_params(&mut self, params: &[Param]) -> Result<(), String> {
+        let mut scope = HashMap::new();
+        for (i, p) in params.iter().enumerate() {
+            if scope.contains_key(&p.name) {
+                return Err(self.c.err(p.span, "duplicate parameter"));
+            }
+            let offset = self.alloc_scalar(p.span)?;
+            let reg = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9][i];
+            let is_array = p.ty.is_array();
+            // An array parameter holds a pointer to the caller's storage, and
+            // so does a scalar `mut` parameter; both must stay in the slot.
+            let param_out = p.mutable && !is_array;
+            let pinned = if is_array || param_out {
+                None
+            } else {
+                self.next_pinned_reg()
+            };
+            match pinned {
+                Some(pr) => self.c.asm.mov_rr(pr, reg),
+                None => self.store_slot(offset, reg),
+            }
+            scope.insert(
+                p.name.clone(),
+                VarInfo {
+                    ty: p.ty.clone(),
+                    offset,
+                    mutable: is_array && p.mutable || param_out,
+                    param_array: is_array,
+                    param_out,
+                    reg: pinned,
+                    const_label: None,
+                },
+            );
+        }
+        self.scopes.push(scope);
+        self.cache_saves.push(Vec::new());
+        Ok(())
+    }
+
+    fn push_reg(&mut self, reg: Reg, span: Span) -> Result<(), String> {
+        self.c.asm.push_r(reg);
+        self.depth += 1;
+        if self.depth > MAX_STACK_DEPTH {
+            return Err(self.c.err(span, "expression too deep for the stack"));
+        }
+        Ok(())
+    }
+
+    fn push_rax(&mut self, span: Span) -> Result<(), String> {
+        self.push_reg(Reg::Rax, span)
+    }
+
+    fn pop_reg(&mut self, reg: Reg, span: Span) -> Result<(), String> {
+        if self.depth == 0 {
+            return Err(self.c.err(span, "internal error: empty expression stack"));
+        }
+        self.c.asm.pop_r(reg);
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn call_label(&mut self, label: &str) {
+        let pad = self.depth % 2 == 1;
+        if self.c.target == Target::LinuxX64 {
+            // System V has no shadow space; only keep 16-byte alignment.
+            if pad {
+                self.c.asm.sub_rsp(8);
+            }
+            self.c.asm.call_label(label);
+            if pad {
+                self.c.asm.add_rsp(8);
+            }
+            return;
+        }
+        if pad {
+            self.c.asm.sub_rsp(8);
+        }
+        self.c.asm.sub_rsp(32);
+        self.c.asm.call_label(label);
+        self.c.asm.add_rsp(if pad { 40 } else { 32 });
+    }
+
+    fn emit_trap(&mut self, kind: TrapKind) {
+        self.c.traps.insert(kind);
+        let line = self.c.line_of(self.cur_span);
+        let func = self.sig.name.clone();
+        let msg = self.c.trap_label(kind, line, &func);
+        self.c.asm.mov_ri(Reg::Rcx, runtime::trap_code(kind));
+        self.c.asm.lea(Reg::Rdx, Mem::rip(&msg));
+        self.call_label("__rt_trap");
+        self.c.asm.ud2();
+    }
+
+    fn emit_overflow_check(&mut self) {
+        let overflow = self.c.next_label("overflow");
+        let done = self.c.next_label("overflow_done");
+        self.c.asm.jcc(Cond::O, &overflow);
+        self.c.asm.jmp_label(&done);
+        self.c.asm.label(&overflow);
+        self.emit_trap(TrapKind::Overflow);
+        self.c.asm.label(&done);
+    }
+
+}
+
+fn assign_to_bin(op: AssignOp) -> Option<BinOp> {
+    Some(match op {
+        AssignOp::Set => return None,
+        AssignOp::Add => BinOp::Add,
+        AssignOp::Sub => BinOp::Sub,
+        AssignOp::Mul => BinOp::Mul,
+        AssignOp::Div => BinOp::Div,
+        AssignOp::Rem => BinOp::Rem,
+        AssignOp::BitAnd => BinOp::BitAnd,
+        AssignOp::BitOr => BinOp::BitOr,
+        AssignOp::BitXor => BinOp::BitXor,
+        AssignOp::Shl => BinOp::Shl,
+        AssignOp::Shr => BinOp::Shr,
+    })
+}
+
+fn bin_to_assign(op: BinOp) -> Option<AssignOp> {
+    Some(match op {
+        BinOp::Add => AssignOp::Add,
+        BinOp::Sub => AssignOp::Sub,
+        BinOp::Mul => AssignOp::Mul,
+        BinOp::Div => AssignOp::Div,
+        BinOp::Rem => AssignOp::Rem,
+        BinOp::BitAnd => AssignOp::BitAnd,
+        BinOp::BitOr => AssignOp::BitOr,
+        BinOp::BitXor => AssignOp::BitXor,
+        BinOp::Shl => AssignOp::Shl,
+        BinOp::Shr => AssignOp::Shr,
+        _ => return None,
+    })
+}
+
+fn builtin_param_ok(actual: &Type, expected: ParamTy) -> bool {
+    match expected {
+        ParamTy::Int => *actual == Type::Int,
+        ParamTy::Bool => *actual == Type::Bool,
+        ParamTy::Str => *actual == Type::Str,
+        ParamTy::Bytes => matches!(actual, Type::Array(_)),
+    }
+}
+
+fn array_shape(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::ArrayLit(elems, _) => Some(elems.len()),
+        Expr::ArrayRepeat(_, n, _) => Some(*n),
+        _ => None,
+    }
+}
+
+fn align_up(v: usize, a: usize) -> usize {
+    if a == 0 {
+        v
+    } else {
+        (v + a - 1) & !(a - 1)
+    }
+}
+
+/// Collect every function name called from a block (for prelude reachability).
+fn collect_calls_block(block: &Block, out: &mut Vec<String>) {
+    for stmt in &block.statements {
+        collect_calls_stmt(stmt, out);
+    }
+}
+
+fn collect_calls_stmt(stmt: &Stmt, out: &mut Vec<String>) {
+    match stmt {
+        Stmt::Let { value, .. } => collect_calls_expr(value, out),
+        Stmt::Assign { value, .. } => collect_calls_expr(value, out),
+        Stmt::IndexAssign { index, value, .. } => {
+            collect_calls_expr(index, out);
+            collect_calls_expr(value, out);
+        }
+        Stmt::Expr { expr, .. } => collect_calls_expr(expr, out),
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+            ..
+        } => {
+            collect_calls_expr(cond, out);
+            collect_calls_block(then_block, out);
+            if let Some(eb) = else_block {
+                collect_calls_block(eb, out);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_calls_expr(cond, out);
+            collect_calls_block(body, out);
+        }
+        Stmt::Loop { body, .. } => collect_calls_block(body, out),
+        Stmt::Match {
+            value,
+            arms,
+            else_block,
+            ..
+        } => {
+            collect_calls_expr(value, out);
+            for arm in arms {
+                collect_calls_block(&arm.body, out);
+            }
+            if let Some(eb) = else_block {
+                collect_calls_block(eb, out);
+            }
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                collect_calls_expr(v, out);
+            }
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => {}
+    }
+}
+
+fn collect_calls_expr(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Call { name, args, .. } => {
+            out.push(name.clone());
+            for a in args {
+                collect_calls_expr(a, out);
+            }
+        }
+        Expr::Interp(parts, _) | Expr::ArrayLit(parts, _) => {
+            for p in parts {
+                collect_calls_expr(p, out);
+            }
+        }
+        Expr::ArrayRepeat(e, _, _) | Expr::Unary { expr: e, .. } => collect_calls_expr(e, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_calls_expr(lhs, out);
+            collect_calls_expr(rhs, out);
+        }
+        Expr::Index { index, .. } => collect_calls_expr(index, out),
+        Expr::Assign { value, .. } => collect_calls_expr(value, out),
+        Expr::IndexAssign { index, value, .. } => {
+            collect_calls_expr(index, out);
+            collect_calls_expr(value, out);
+        }
+        Expr::Int(..)
+        | Expr::Real(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::Var(..) => {}
+    }
+}
+
+fn block_guarantees_return(block: &Block) -> bool {
+    block.statements.iter().any(stmt_guarantees_return)
+}
+
+fn stmt_guarantees_return(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return { .. } => true,
+        Stmt::If {
+            then_block,
+            else_block: Some(eb),
+            ..
+        } => block_guarantees_return(then_block) && block_guarantees_return(eb),
+        Stmt::Match {
+            arms,
+            else_block: Some(eb),
+            ..
+        } => {
+            !arms.is_empty()
+                && arms.iter().all(|a| block_guarantees_return(&a.body))
+                && block_guarantees_return(eb)
+        }
+        _ => false,
+    }
+}
+#[cfg(test)]
+mod codegen_unit_tests {
+    use super::*;
+    use crate::asm::Reg;
+
+    fn dump(src: &str, reg: Reg) -> Vec<u8> {
+        let tokens = crate::lexer::lex(src).unwrap();
+        let program = crate::parser::parse(tokens, src).unwrap();
+        let mut c = Compiler {
+            source: src,
+            target: Target::WinX64,
+            asm: Asm::new(),
+            data: crate::pe::DataSection::new(),
+            funcs: HashMap::new(),
+            consts: HashMap::new(),
+            const_arrays: HashMap::new(),
+            strings: HashMap::new(),
+            string_count: 0,
+            label_count: 0,
+            used: BTreeSet::new(),
+            traps: BTreeSet::new(),
+            triton: false,
+            warnings: Vec::new(),
+            extra_helpers: BTreeSet::new(),
+        };
+        let f = &program.functions[0];
+        let sig = FnSig {
+            name: f.name.clone(),
+            params: vec![],
+            mut_params: vec![],
+            ret: Type::Void,
+            label: "__fn_0".to_string(),
+            span: f.span,
+        };
+        let mut fc = FnCompiler {
+            c: &mut c,
+            sig,
+            scopes: Vec::new(),
+            stack_used: 0,
+            epilogue: "ret".to_string(),
+            loops: Vec::new(),
+            nonneg_vars: std::collections::HashSet::new(),
+            depth: 0,
+            is_main: false,
+            literal_lets: HashMap::new(),
+            alias_lets: HashMap::new(),
+            cache_saves: Vec::new(),
+            reg_vars: Vec::new(),
+            pin_temps: true,
+            cur_span: Span::new(0, 0),
+        };
+        fc.bind_params(&f.params).unwrap();
+        fc.push_scope();
+        fc.compile_stmt(&f.body.statements[0]).unwrap();
+        fc.c.asm.code.clear();
+        let body = match &f.body.statements[1] {
+            Stmt::Assign { value, .. } => value.clone(),
+            _ => panic!("not an assign"),
+        };
+        let _ = &body;
+        fc.emit_int_expr_into(&body, reg).unwrap();
+        fc.c.asm.code.clone()
+    }
+
+    #[test]
+    fn emit_arith_seq() {
+        let src = "fn main()\n    integer i = 5\n    i = i % 3\nend\n";
+        let bytes = dump(src, Reg::Rbx);
+        // Expected: mov rax, rbx; mov r10d, 3; cqo; idiv r10; mov rbx, rdx
+        let expected: Vec<u8> = vec![
+            0x48, 0x89, 0xD8, // mov rax, rbx
+            0x41, 0xBA, 0x03, 0x00, 0x00, 0x00, // mov r10d, 3
+            0x48, 0x99, // cqo
+            0x49, 0xF7, 0xFA, // idiv r10
+            0x48, 0x89, 0xD3, // mov rbx, rdx
+        ];
+        assert_eq!(bytes, expected);
+    }
+}

@@ -68,6 +68,9 @@ pub struct Function {
     pub ret: Type,
     pub body: Block,
     pub span: Span,
+    /// True for a standard-library helper injected by the parser. Unused
+    /// prelude helpers are not emitted, so small programs stay small.
+    pub from_prelude: bool,
 }
 
 #[derive(Clone, Debug)]

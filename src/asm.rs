@@ -320,6 +320,16 @@ impl Asm {
             self.code.extend_from_slice(&(value as u32).to_le_bytes());
             return;
         }
+        // `mov r/m64, imm32` (opcode C7 /0) sign-extends: 7 bytes instead of
+        // 10 for negative values that fit in a signed 32-bit integer.
+        if (i32::MIN as i64..=i32::MAX as i64).contains(&value) {
+            let r = dst.num();
+            self.rex(true, 0, 0, r, false);
+            self.code.push(0xC7);
+            self.code.push(0xC0 | (r & 7));
+            self.code.extend_from_slice(&(value as i32).to_le_bytes());
+            return;
+        }
         let r = dst.num();
         self.rex(true, 0, 0, r, false);
         self.code.push(0xB8 | (r & 7));
@@ -722,9 +732,10 @@ impl Asm {
         self.code
             .extend_from_slice(&[0x66, 0x0F, 0x2E, 0xC0 | ((a & 7) << 3) | (b & 7)]);
     }
-    /// `cvtsi2sd xmm, r64`: signed integer to double.
+    /// `cvtsi2sd xmm, r64`: signed integer to double (REX.W selects the
+    /// 64-bit source; without it the instruction only reads the low 32 bits).
     pub fn cvtsi2sd(&mut self, xmm: u8, src: Reg) {
-        self.emit_rm(&[0xF2], &[0x0F, 0x2A], false, xmm, Rm::Reg(src), false);
+        self.emit_rm(&[0xF2], &[0x0F, 0x2A], true, xmm, Rm::Reg(src), false);
     }
     /// `cvttsd2si r64, xmm`: double to signed integer, truncated.
     /// ModRM.reg is the destination GPR and r/m is the source XMM register,
@@ -741,7 +752,7 @@ impl Asm {
     }
     /// `cvtsi2sd xmm, m64` from a memory operand.
     pub fn cvtsi2sd_mem(&mut self, xmm: u8, mem: Mem) {
-        self.emit_rm(&[0xF2], &[0x0F, 0x2A], false, xmm, Rm::Mem(mem), false);
+        self.emit_rm(&[0xF2], &[0x0F, 0x2A], true, xmm, Rm::Mem(mem), false);
     }
 
     pub fn sub_rsp(&mut self, amount: i32) {

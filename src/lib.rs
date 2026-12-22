@@ -14,6 +14,7 @@ pub mod lexer;
 pub mod parser;
 pub mod pe;
 pub mod runtime;
+pub mod stdlib;
 
 use std::path::Path;
 
@@ -67,8 +68,18 @@ impl Target {
 }
 
 /// Compile one source buffer completely in memory. On success the returned
-/// bytes are a ready-to-run PE image.
+/// bytes are a ready-to-run executable image.
 pub fn compile_source(source: &str, target: Target, triton: bool) -> Result<Vec<u8>, String> {
+    compile_source_with_warnings(source, target, triton).map(|(image, _)| image)
+}
+
+/// Compile one source buffer and also return the non-fatal diagnostics
+/// (for example deprecation warnings).
+pub fn compile_source_with_warnings(
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<(Vec<u8>, Vec<String>), String> {
     if source.len() > 8 * 1024 * 1024 {
         return Err(crate::diag::format_error(
             source,
@@ -78,7 +89,7 @@ pub fn compile_source(source: &str, target: Target, triton: bool) -> Result<Vec<
     }
     let tokens = lexer::lex(source)?;
     let program = parser::parse(tokens, source)?;
-    codegen::compile(program, source, target, triton)
+    codegen::compile_with_warnings(program, source, target, triton)
 }
 
 /// Compile a file into an output path. The output is only written after a
@@ -89,9 +100,27 @@ pub fn compile_file(
     target: Target,
     triton: bool,
 ) -> Result<(), String> {
+    compile_file_with_warnings(input, output, target, triton).map(|_| ())
+}
+
+/// Compile a file into an output path and return the non-fatal warnings.
+pub fn compile_file_with_warnings(
+    input: &Path,
+    output: &Path,
+    target: Target,
+    triton: bool,
+) -> Result<Vec<String>, String> {
+    let metadata = std::fs::metadata(input)
+        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
+    if metadata.is_dir() {
+        return Err(format!(
+            "{} is a directory, not a .lsg source file",
+            input.display()
+        ));
+    }
     let source = std::fs::read_to_string(input)
         .map_err(|e| format!("could not read {}: {e}", input.display()))?;
-    let image = compile_source(&source, target, triton)?;
+    let (image, warnings) = compile_source_with_warnings(&source, target, triton)?;
     std::fs::write(output, &image)
         .map_err(|e| format!("could not write {}: {e}", output.display()))?;
 
@@ -110,5 +139,5 @@ pub fn compile_file(
         })?;
     }
 
-    Ok(())
+    Ok(warnings)
 }

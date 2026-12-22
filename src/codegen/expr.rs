@@ -1,0 +1,1621 @@
+use super::*;
+
+impl<'a, 'b> FnCompiler<'a, 'b> {
+    /// Allow `integer` where a `real` is expected: convert the value in RAX
+    /// to a double in XMM0. Returns the (possibly converted) actual type.
+    pub(crate) fn coerce_int_to_real(&mut self, actual: Type, expected: &Type) -> Type {
+        if actual == Type::Int && *expected == Type::Real {
+            self.c.asm.cvtsi2sd(0, Reg::Rax);
+            Type::Real
+        } else {
+            actual
+        }
+    }
+
+    pub(crate) fn expect_type(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        span: Span,
+        what: &str,
+    ) -> Result<(), String> {
+        if actual == expected {
+            return Ok(());
+        }
+        Err(self.c.err(
+            span,
+            &format!(
+                "{}: expected {} but got {}",
+                what,
+                expected.name(),
+                actual.name()
+            ),
+        ))
+    }
+
+    /// Read a top-level constant as an expression. Scalars are folded to an
+    /// immediate; text becomes a pointer to an interned literal; an integer
+    /// array becomes the address of its read-only data.
+    /// Load a top-level constant into `dst`, for the register-oriented paths
+    /// that cannot simply fall through to `compile_const_value`.
+    pub(crate) fn load_const_into(&mut self, name: &str, span: Span, dst: Reg) -> Result<(), String> {
+        match self.c.consts.get(name).map(|k| k.value.clone()) {
+            Some(ConstValue::Integer(v)) => {
+                self.c.asm.mov_ri(dst, v);
+                Ok(())
+            }
+            Some(ConstValue::Boolean(b)) => {
+                self.c.asm.mov_ri(dst, if b { 1 } else { 0 });
+                Ok(())
+            }
+            Some(ConstValue::Text(t)) => {
+                let label = self.c.intern(&t)?;
+                self.c.asm.lea(dst, Mem::rip(&label));
+                Ok(())
+            }
+            Some(ConstValue::IntArray(_)) => {
+                let var = self
+                    .const_array_var(name)
+                    .ok_or_else(|| self.c.err(span, "internal error: bad array constant"))?;
+                self.array_base(&var, dst);
+                Ok(())
+            }
+            None => Err(self.c.err(span, &format!("undeclared variable: {}", name))),
+        }
+    }
+
+    pub(crate) fn compile_const_value(&mut self, name: &str, span: Span) -> Result<Type, String> {
+        let Some(item) = self.c.consts.get(name).cloned() else {
+            return Err(self.c.err(span, &format!("undeclared variable: {}", name)));
+        };
+        match item.value {
+            ConstValue::Integer(v) => {
+                self.c.asm.mov_ri(Reg::Rax, v);
+                Ok(Type::Int)
+            }
+            ConstValue::Boolean(b) => {
+                self.c.asm.mov_ri(Reg::Rax, if b { 1 } else { 0 });
+                Ok(Type::Bool)
+            }
+            ConstValue::Text(t) => {
+                let label = self.c.intern(&t)?;
+                self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                Ok(Type::Str)
+            }
+            ConstValue::IntArray(_) => {
+                let var = self
+                    .const_array_var(name)
+                    .ok_or_else(|| self.c.err(span, "internal error: bad array constant"))?;
+                self.array_base(&var, Reg::Rax);
+                Ok(var.ty)
+            }
+        }
+    }
+
+    pub(crate) fn compile_expr(&mut self, expr: &Expr) -> Result<Type, String> {
+        match expr {
+            Expr::Assign {
+                name,
+                op,
+                value,
+                span,
+            } => {
+                self.compile_assign(name, *op, value, *span)?;
+                self.normalize_assigned(*op)?;
+                Ok(Type::Int)
+            }
+            Expr::IndexAssign {
+                name,
+                index,
+                op,
+                value,
+                span,
+            } => {
+                self.compile_index_assign(name, index, *op, value, *span)?;
+                Ok(Type::Int)
+            }
+            Expr::Int(v, _) => {
+                self.c.asm.mov_ri(Reg::Rax, *v);
+                Ok(Type::Int)
+            }
+            Expr::Real(v, _) => {
+                // Load the f64 bit pattern into RAX, then into XMM0.
+                let bits = v.to_bits() as i64;
+                self.c.asm.mov_ri(Reg::R10, bits);
+                self.c.asm.movq_xmm_r(0, Reg::R10);
+                Ok(Type::Real)
+            }
+            Expr::Bool(b, _) => {
+                self.c.asm.mov_ri(Reg::Rax, if *b { 1 } else { 0 });
+                Ok(Type::Bool)
+            }
+            Expr::Str(s, _) => {
+                let label = self.c.intern(s)?;
+                self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                Ok(Type::Str)
+            }
+            Expr::Var(name, span) => {
+                let Some(var) = self.lookup(name) else {
+                    return self.compile_const_value(name, *span);
+                };
+                if var.ty.is_array() {
+                    let ty = var.ty.clone();
+                    self.array_base(&var, Reg::Rax);
+                    Ok(ty)
+                } else if let Some(k) = self.fold_int(name) {
+                    self.c.asm.mov_ri(Reg::Rax, k);
+                    Ok(var.ty.clone())
+                } else if var.ty == Type::Real {
+                    self.load_real_var(&var, 0);
+                    Ok(var.ty.clone())
+                } else {
+                    self.load_var(&var, Reg::Rax);
+                    Ok(var.ty.clone())
+                }
+            }
+            Expr::Interp(parts, span) => {
+                if parts.is_empty() {
+                    return Err(self.c.err(*span, "internal error: empty interpolation"));
+                }
+                let mut it = parts.iter();
+                let first = it.next().unwrap();
+                self.compile_interp_part(first)?;
+                for part in it {
+                    self.push_rax(*span)?;
+                    self.compile_interp_part(part)?;
+                    self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+                    self.pop_reg(Reg::Rcx, *span)?;
+                    self.c.used.insert(Builtin::Concat);
+                    self.c.traps.insert(TrapKind::Arena);
+                    self.call_label(&Builtin::Concat.label());
+                }
+                Ok(Type::Str)
+            }
+            Expr::ArrayLit(_, span) | Expr::ArrayRepeat(_, _, span) => Err(self.c.err(
+                *span,
+                "an array literal can only initialize a local variable",
+            )),
+            Expr::Unary { op, expr, span } => self.compile_unary(*op, expr, *span),
+            Expr::Binary { op, lhs, rhs, span } => self.compile_binary(*op, lhs, rhs, *span),
+            Expr::Call { name, args, span } => self.compile_call(name, args, *span),
+            Expr::Index { name, index, span } => {
+                let var = match self.lookup(name) {
+                    Some(v) => v,
+                    None => match self.const_array_var(name) {
+                        Some(v) => v,
+                        None => {
+                            return Err(
+                                self.c.err(*span, &format!("undeclared variable: {}", name))
+                            )
+                        }
+                    },
+                };
+                let (len, elem) = match var.ty {
+                    Type::Array(n) => (n, 1),
+                    Type::IntArray(n) => (n, 8),
+                    Type::Str => {
+                        // s[i] is the i-th byte of the text as an integer
+                        // (bounds-checked at run time).
+                        let t = self.compile_expr(index)?;
+                        if t != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.load_var(&var, Reg::Rdx);
+                        self.text_bounds_check();
+                        // text_bounds_check leaves index in RCX and text in
+                        // RDX; the UTF-8 helper takes text in RCX, index in RDX.
+                        self.c.asm.mov_rr(Reg::R11, Reg::Rcx);
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rdx);
+                        self.c.asm.mov_rr(Reg::Rdx, Reg::R11);
+                        self.c
+                            .extra_helpers
+                            .insert("__rt_text_index".to_string());
+                        self.call_label("__rt_text_index");
+                        return Ok(Type::Int);
+                    }
+                    _ => return Err(self.c.err(*span, &format!("{} is not an array", name))),
+                };
+                let t = self.compile_expr(index)?;
+                if t != Type::Int {
+                    return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                }
+                self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                self.array_base(&var, Reg::Rdx);
+                // `x % k` with a positive literal k <= len is in [0, k) by
+                // construction (truncated remainder signs follow x, but the
+                // unsigned compare below would still trap a negative result;
+                // only skip the check when the remainder is provably in
+                // range: k divides len-range and x may be negative, so we
+                // require the *literal* form and check the sign bit cheaply
+                // by keeping the unsigned compare but skipping the trap block
+                // when k == len and the value came from a non-negative source
+                // is not provable in general -- so we keep the check unless
+                // the index is a small non-negative constant or a remainder
+                // by a power of two applied to a value already masked).
+                // Practical fast path: constant indices in range.
+                let const_idx = self.const_int_checked(index);
+                let in_range = const_idx.is_some_and(|v| v >= 0 && (v as usize) < len);
+                // --triton: when the index is `loop_counter % k` with k == len
+                // and the counter is provably non-negative, the remainder is in
+                // [0, len) by construction, so the bounds check is redundant.
+                // Keep bounds checks even under --triton; overflow makes
+                // remainder/non-negativity proofs unsafe.
+                let triton_skip = false;
+                if !in_range && !triton_skip {
+                    self.bounds_check(len);
+                }
+                if elem == 8 {
+                    self.c
+                        .asm
+                        .mov_rm(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, 8, 0));
+                } else {
+                    self.c
+                        .asm
+                        .movzx_rm8(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, 1, 0));
+                }
+                Ok(Type::Int)
+            }
+        }
+    }
+
+    /// Evaluate `e` and leave a pointer to its text form in RAX. Integers,
+    /// reals and booleans are converted automatically for interpolation.
+    pub(crate) fn compile_interp_part(&mut self, e: &Expr) -> Result<(), String> {
+        let t = self.compile_expr(e)?;
+        match t {
+            Type::Str => Ok(()),
+            Type::Int => {
+                self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                self.c.used.insert(Builtin::ToString);
+                self.c.traps.insert(TrapKind::Arena);
+                self.call_label(&Builtin::ToString.label());
+                Ok(())
+            }
+            Type::Bool => {
+                let true_label = self.c.intern("true")?;
+                let false_label = self.c.intern("false")?;
+                let false_jump = self.c.next_label("interp_false");
+                let end_jump = self.c.next_label("interp_end");
+                self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+                self.c.asm.jcc(Cond::E, &false_jump);
+                self.c.asm.lea(Reg::Rax, Mem::rip(&true_label));
+                self.c.asm.jmp_label(&end_jump);
+                self.c.asm.label(&false_jump);
+                self.c.asm.lea(Reg::Rax, Mem::rip(&false_label));
+                self.c.asm.label(&end_jump);
+                Ok(())
+            }
+            Type::Real => {
+                self.c.asm.movq_r_xmm(Reg::Rcx, 0);
+                self.c
+                    .extra_helpers
+                    .insert("__rt_f64_to_str".to_string());
+                self.c.traps.insert(TrapKind::Arena);
+                self.c.asm.call_label("__rt_f64_to_str");
+                Ok(())
+            }
+            other => Err(self.c.err(
+                e.span(),
+                &format!(
+                    "cannot interpolate a value of type {}; use integer, real, boolean or text",
+                    other.name()
+                ),
+            )),
+        }
+    }
+
+    pub(crate) fn compile_unary(&mut self, op: UnOp, expr: &Expr, span: Span) -> Result<Type, String> {
+        if let Some(k) = self.const_int_checked(expr) {
+            let folded = match op {
+                UnOp::Neg => k.checked_neg(),
+                UnOp::Not => Some((k == 0) as i64),
+            };
+            if let Some(v) = folded {
+                self.c.asm.mov_ri(Reg::Rax, v);
+                return Ok(if op == UnOp::Not {
+                    Type::Bool
+                } else {
+                    Type::Int
+                });
+            }
+        }
+        let t = self.compile_expr(expr)?;
+        match op {
+            UnOp::Neg => {
+                if t == Type::Real {
+                    // Flip the sign bit of the f64 in XMM0.
+                    self.c.asm.movq_r_xmm(Reg::R10, 0);
+                    self.c.asm.mov_ri(Reg::R11, i64::MIN);
+                    self.c.asm.xor_rr(Reg::R10, Reg::R11);
+                    self.c.asm.movq_xmm_r(0, Reg::R10);
+                    return Ok(Type::Real);
+                }
+                if t != Type::Int {
+                    return Err(self
+                        .c
+                        .err(span, "the '-' operator only accepts 'integer' or 'real'"));
+                }
+                self.c.asm.neg_r(Reg::Rax);
+                Ok(Type::Int)
+            }
+            UnOp::Not => {
+                if t != Type::Bool {
+                    return Err(self
+                        .c
+                        .err(span, "the 'not' operator only accepts 'boolean'"));
+                }
+                self.c.asm.xor_ri(Reg::Rax, 1);
+                Ok(Type::Bool)
+            }
+        }
+    }
+
+    /// `x` si se puede sustituir por su valor sin perder semantica.
+    pub(crate) fn resolve_fold<'c>(&'c self, name: &'c str, depth: usize) -> Option<&'c str> {
+        if depth > MAX_FOLD_DEPTH {
+            return None;
+        }
+        if let Some(src) = self.alias_lets.get(name) {
+            // Solo se pliegan copias inmutables de variables inmutables.
+            if self.lookup(name).map(|v| v.mutable).unwrap_or(true) {
+                return None;
+            }
+            if let Some(v) = self.lookup(src) {
+                if v.mutable {
+                    return None;
+                }
+            }
+            return self.resolve_fold(src, depth + 1);
+        }
+        if self.literal_lets.contains_key(name)
+            && self.lookup(name).map(|v| v.mutable).unwrap_or(true)
+        {
+            return None;
+        }
+        Some(name)
+    }
+
+    /// Nombre de la variable que realmente hay que leer (pliegue de copias).
+    pub(crate) fn fold_name<'c>(&'c self, name: &'c str) -> &'c str {
+        self.resolve_fold(name, 0).unwrap_or(name)
+    }
+
+    pub(crate) fn fold_int(&self, name: &str) -> Option<i64> {
+        let folded = self.resolve_fold(name, 0)?;
+        self.literal_lets.get(folded).copied()
+    }
+
+    /// Tipo estatico de una expresion sin efectos; None si no es plegable.
+    pub(crate) fn static_ty(&self, e: &Expr) -> Option<Type> {
+        match e {
+            Expr::Int(..) => Some(Type::Int),
+            Expr::Real(..) => Some(Type::Real),
+            Expr::Bool(..) => Some(Type::Bool),
+            Expr::Str(..) => Some(Type::Str),
+            Expr::Interp(..) => Some(Type::Str),
+            Expr::Var(name, _) => self
+                .lookup(self.fold_name(name))
+                .map(|v| v.ty.clone())
+                .filter(|t| !t.is_array()),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr,
+                ..
+            } => {
+                if self.static_ty(expr) == Some(Type::Real) {
+                    Some(Type::Real)
+                } else if self.static_ty(expr) == Some(Type::Int) {
+                    Some(Type::Int)
+                } else {
+                    None
+                }
+            }
+            Expr::Unary {
+                op: UnOp::Not,
+                expr,
+                ..
+            } => (self.static_ty(expr) == Some(Type::Bool)).then_some(Type::Bool),
+            Expr::Index { name, .. } => self.lookup(name).and_then(|v| {
+                if v.ty.is_array() {
+                    Some(Type::Int)
+                } else {
+                    None
+                }
+            }),
+            Expr::Call { name, .. } => {
+                if let Some(b) = Builtin::from_name(name) {
+                    Some(b.spec().ret)
+                } else {
+                    self.c.funcs.get(name).map(|s| s.ret.clone())
+                }
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let a = self.static_ty(lhs)?;
+                let b = self.static_ty(rhs)?;
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                        if a == Type::Real && b == Type::Real {
+                            Some(Type::Real)
+                        } else if a == Type::Int && b == Type::Int {
+                            Some(Type::Int)
+                        } else {
+                            None
+                        }
+                    }
+                    BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr => (a == Type::Int && b == Type::Int).then_some(Type::Int),
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        if (a == Type::Real && b == Type::Real)
+                            || (a == Type::Int && b == Type::Int)
+                            || (a == Type::Str && b == Type::Str)
+                        {
+                            Some(Type::Bool)
+                        } else {
+                            None
+                        }
+                    }
+                    BinOp::Eq | BinOp::NotEq => (a == b
+                        && matches!(a, Type::Int | Type::Bool | Type::Real))
+                    .then_some(Type::Bool),
+                    BinOp::And | BinOp::Or => {
+                        (a == Type::Bool && b == Type::Bool).then_some(Type::Bool)
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Coste de evaluar una expresion sin efectos: 0 = constante, 1 = una
+    /// instruccion (literal, variable o comparacion de un literal), 2 = resto.
+    pub(crate) fn expr_cost(&self, e: &Expr) -> u8 {
+        match e {
+            Expr::Int(..) | Expr::Real(..) | Expr::Bool(..) => 0,
+            Expr::Var(name, _) => {
+                if self.fold_int(name).is_some() {
+                    0
+                } else {
+                    1
+                }
+            }
+            Expr::Index { .. }
+            | Expr::Call { .. }
+            | Expr::Str(..)
+            | Expr::Interp(..)
+            | Expr::ArrayLit(..)
+            | Expr::ArrayRepeat(..)
+            | Expr::Assign { .. }
+            | Expr::IndexAssign { .. }
+            | Expr::Unary { .. } => 2,
+            Expr::Binary { op, lhs, rhs, .. } => {
+                if self.const_int_checked(e).is_some() {
+                    return 0;
+                }
+                if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                    && matches!(lhs.as_ref(), Expr::Var(..))
+                    && matches!(rhs.as_ref(), Expr::Int(..))
+                {
+                    return 1;
+                }
+                2
+            }
+        }
+    }
+
+    /// Plegado completo en tiempo de compilacion (mismo calculo y mismas
+    /// trampas que el codigo generado).
+    pub(crate) fn const_int_checked(&self, e: &Expr) -> Option<i64> {
+        self.const_int(e, 0)
+    }
+
+    pub(crate) fn const_int(&self, e: &Expr, depth: usize) -> Option<i64> {
+        if depth > MAX_FOLD_DEPTH {
+            return None;
+        }
+        match e {
+            Expr::Int(v, _) => Some(*v),
+            Expr::Bool(b, _) => Some(*b as i64),
+            Expr::Var(name, _) => self.fold_int(name),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr,
+                ..
+            } => self.const_int(expr, depth + 1)?.checked_neg(),
+            Expr::Unary { .. }
+            | Expr::Real(..)
+            | Expr::Str(..)
+            | Expr::Interp(..)
+            | Expr::Call { .. }
+            | Expr::Index { .. }
+            | Expr::ArrayLit(..)
+            | Expr::ArrayRepeat(..)
+            | Expr::Assign { .. }
+            | Expr::IndexAssign { .. } => None,
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let a = self.const_int(lhs, depth + 1)?;
+                let b = self.const_int(rhs, depth + 1)?;
+                Some(match op {
+                    BinOp::Add => a.checked_add(b)?,
+                    BinOp::Sub => a.checked_sub(b)?,
+                    BinOp::Mul => a.checked_mul(b)?,
+                    BinOp::Div => {
+                        if b == 0 || (a == i64::MIN && b == -1) {
+                            return None;
+                        }
+                        a.wrapping_div(b)
+                    }
+                    BinOp::Rem => {
+                        if b == 0 || (a == i64::MIN && b == -1) {
+                            return None;
+                        }
+                        a.wrapping_rem(b)
+                    }
+                    BinOp::BitAnd => a & b,
+                    BinOp::BitOr => a | b,
+                    BinOp::BitXor => a ^ b,
+                    BinOp::Shl => {
+                        if b < 0 || b > 63 {
+                            return None;
+                        }
+                        a.wrapping_shl(b as u32)
+                    }
+                    BinOp::Shr => {
+                        if b < 0 || b > 63 {
+                            return None;
+                        }
+                        a.wrapping_shr(b as u32)
+                    }
+                    BinOp::Eq => (a == b) as i64,
+                    BinOp::NotEq => (a != b) as i64,
+                    BinOp::Lt => (a < b) as i64,
+                    BinOp::Le => (a <= b) as i64,
+                    BinOp::Gt => (a > b) as i64,
+                    BinOp::Ge => (a >= b) as i64,
+                    BinOp::And => ((a != 0) && (b != 0)) as i64,
+                    BinOp::Or => ((a != 0) || (b != 0)) as i64,
+                })
+            }
+        }
+    }
+
+    /// Immediate constant usable as an ALU source (fits in an imm32 sign-extended value).
+    pub(crate) fn imm_operand(&self, e: &Expr) -> Option<i64> {
+        match e {
+            Expr::Int(v, _) if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 => Some(*v),
+            Expr::Bool(b, _) => Some(*b as i64),
+            _ => None,
+        }
+    }
+
+    /// Compile `e` into XMM0 as an f64, converting integers automatically.
+    pub(crate) fn compile_real_operand(&mut self, e: &Expr) -> Result<(), String> {
+        let t = self.compile_expr(e)?;
+        match t {
+            Type::Real => Ok(()),
+            Type::Int => {
+                self.c.asm.cvtsi2sd(0, Reg::Rax);
+                Ok(())
+            }
+            other => Err(self.c.err(
+                e.span(),
+                &format!("expected 'real', found {}", other.name()),
+            )),
+        }
+    }
+
+    pub(crate) fn compile_real_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<Type, String> {
+        self.compile_real_operand(lhs)?;
+        // Save the lhs across the rhs evaluation.
+        self.c.asm.sub_rsp(8);
+        self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rsp, 0), 0);
+        self.compile_real_operand(rhs)?;
+        self.c.asm.movsd_xmm_xmm(1, 0); // xmm1 = rhs
+        self.c.asm.movsd_xmm_mem(0, Mem::base(Reg::Rsp, 0)); // xmm0 = lhs
+        self.c.asm.add_rsp(8);
+        match op {
+            BinOp::Add => {
+                self.c.asm.addsd(0, 1);
+                Ok(Type::Real)
+            }
+            BinOp::Sub => {
+                self.c.asm.subsd(0, 1);
+                Ok(Type::Real)
+            }
+            BinOp::Mul => {
+                self.c.asm.mulsd(0, 1);
+                Ok(Type::Real)
+            }
+            BinOp::Div => {
+                self.c.asm.divsd(0, 1);
+                Ok(Type::Real)
+            }
+            BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                self.c.asm.ucomisd(0, 1);
+                // ucomisd sets CF/ZF/PF like an unsigned compare: below ->
+                // CF=1, equal -> ZF=1, greater -> CF=0 && ZF=0. PF=1 means
+                // unordered (a NaN operand): every ordered comparison is
+                // false there, and only != is true.
+                let nan = self.c.next_label("real_nan");
+                let done = self.c.next_label("real_cmp_done");
+                self.c.asm.jcc(Cond::P, &nan);
+                let cond = match op {
+                    BinOp::Eq => Cond::E,
+                    BinOp::NotEq => Cond::Ne,
+                    BinOp::Lt => Cond::B,
+                    BinOp::Le => Cond::Be,
+                    BinOp::Gt => Cond::A,
+                    _ => Cond::Ae,
+                };
+                self.c.asm.setcc_al(cond);
+                self.c.asm.jmp_label(&done);
+                self.c.asm.label(&nan);
+                if op == BinOp::NotEq {
+                    self.c.asm.mov_ri(Reg::Rax, 1);
+                } else {
+                    self.c.asm.xor_eax_eax();
+                }
+                self.c.asm.label(&done);
+                self.c.asm.movzx_eax_al();
+                Ok(Type::Bool)
+            }
+            _ => Err(self.c.err(span, "this operator does not accept 'real'")),
+        }
+    }
+
+    pub(crate) fn compile_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<Type, String> {
+        // Text ordering compares byte-wise (UTF-8 preserves code point order)
+        // through `str_cmp`.
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+            && self.static_ty(lhs) == Some(Type::Str)
+            && self.static_ty(rhs) == Some(Type::Str)
+        {
+            let lt = self.compile_expr(lhs)?;
+            if lt != Type::Str {
+                return Err(self.c.err(lhs.span(), "ordering comparisons need two 'text' values"));
+            }
+            self.push_rax(span)?;
+            let rt = self.compile_expr(rhs)?;
+            if rt != Type::Str {
+                return Err(self.c.err(rhs.span(), "ordering comparisons need two 'text' values"));
+            }
+            self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+            self.pop_reg(Reg::Rcx, span)?;
+            self.c.used.insert(Builtin::StrCmp);
+            self.call_label(&Builtin::StrCmp.label());
+            self.c.asm.cmp_ri(Reg::Rax, 0);
+            let cond = match op {
+                BinOp::Lt => Cond::L,
+                BinOp::Le => Cond::Le,
+                BinOp::Gt => Cond::G,
+                _ => Cond::Ge,
+            };
+            self.c.asm.setcc_al(cond);
+            self.c.asm.movzx_eax_al();
+            return Ok(Type::Bool);
+        }
+        // Real arithmetic and comparisons use SSE2 with XMM0 as the
+        // accumulator: evaluate lhs into XMM0, save it, evaluate rhs into
+        // XMM0, restore lhs into XMM1 and operate.
+        if (self.static_ty(lhs) == Some(Type::Real) || self.static_ty(rhs) == Some(Type::Real))
+            && !matches!(
+                op,
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::Rem
+            )
+        {
+            return self.compile_real_binary(op, lhs, rhs, span);
+        }
+        if self.static_ty(lhs).is_some() && self.static_ty(rhs).is_some() {
+            if let Some(k) = self.const_int_checked(&Expr::Binary {
+                op,
+                lhs: Box::new(lhs.clone()),
+                rhs: Box::new(rhs.clone()),
+                span,
+            }) {
+                let ty = match op {
+                    BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr => Type::Int,
+                    _ => Type::Bool,
+                };
+                self.c.asm.mov_ri(Reg::Rax, k);
+                return Ok(ty);
+            }
+        }
+        // Register fast path (no push/pop): `pinned_var <arith> imm`,
+        // `imm <arith> pinned_var`, `pinned_var <cmp> imm`, and comparison
+        // or commutative arithmetic between two pinned variables. The
+        // general path below pushes RAX to the stack for every operation,
+        // which dominates tight loops (each `i * 31 % 251` cost several
+        // push/pop pairs; the C -O2 shape is a single imul + magic-free
+        // rem by constant division). Only entered at depth 0 with pure
+        // operands, so evaluation order is irrelevant.
+        if self.depth == 0 {
+            if let Some(ty) = self.try_compile_binary_regs(op, lhs, rhs, span)? {
+                return Ok(ty);
+            }
+            // Pure arithmetic trees on either side: `(i * 3) % 7`,
+            // `acc + (i * 3 % 7)`, `(h * 131 + buf[i]) % 1000003` is NOT
+            // pure (index), so it falls through. Both operands must be
+            // pure register trees (vars/immediates/arith only): compile
+            // lhs to Rcx, rhs to R8, then the same emit_arith* helpers the
+            // general path uses ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â but with zero stack traffic. Types are
+            // checked via static_ty first so no invalid tree gets through.
+            if matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+                    | BinOp::Eq
+                    | BinOp::NotEq
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+            ) && self.expr_pure_regs(lhs)
+                && self.expr_pure_regs(rhs)
+                && self.static_ty(lhs) == Some(Type::Int)
+                && self.static_ty(rhs) == Some(Type::Int)
+            {
+                // rhs immediate? Use the imm helper (cheaper). lhs must
+                // end up in Rcx, rhs result in Rax -> R8.
+                if let Some(k) = self
+                    .imm_operand(rhs)
+                    .or_else(|| self.const_int_checked(rhs))
+                {
+                    let _ = self.compile_expr(lhs)?;
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    let aop = bin_to_assign(op);
+                    match aop {
+                        Some(a) => {
+                            self.emit_arith_imm(a, k, span)?;
+                            return Ok(Type::Int);
+                        }
+                        None => {
+                            // comparison with immediate rhs
+                            self.c.asm.cmp_ri(Reg::Rcx, k);
+                            let cond = match op {
+                                BinOp::Lt => Cond::L,
+                                BinOp::Le => Cond::Le,
+                                BinOp::Gt => Cond::G,
+                                BinOp::Ge => Cond::Ge,
+                                BinOp::Eq => Cond::E,
+                                _ => Cond::Ne,
+                            };
+                            self.c.asm.setcc_al(cond);
+                            self.c.asm.movzx_eax_al();
+                            return Ok(Type::Bool);
+                        }
+                    }
+                }
+                // General pure tree: lhs -> Rcx, rhs -> R8.
+                let _ = self.compile_expr(lhs)?;
+                // Save the left value on the stack: compiling the right
+                // operand can itself use R10/R11 (register fast path,
+                // eval_tree_reg), so a scratch register here would be
+                // clobbered by nested expressions.
+                self.push_rax(span)?;
+                let _ = self.compile_expr(rhs)?;
+                self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                self.pop_reg(Reg::Rcx, span)?;
+                if matches!(
+                    op,
+                    BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) {
+                    self.c.asm.cmp_rr(Reg::Rcx, Reg::R8);
+                    let cond = match op {
+                        BinOp::Lt => Cond::L,
+                        BinOp::Le => Cond::Le,
+                        BinOp::Gt => Cond::G,
+                        BinOp::Ge => Cond::Ge,
+                        BinOp::Eq => Cond::E,
+                        _ => Cond::Ne,
+                    };
+                    self.c.asm.setcc_al(cond);
+                    self.c.asm.movzx_eax_al();
+                    return Ok(Type::Bool);
+                }
+                let aop = bin_to_assign(op).unwrap();
+                self.emit_arith(aop, span)?;
+                return Ok(Type::Int);
+            }
+        }
+        // Para operadores conmutativos o comparaciones, evalua primero el lado
+        // mas caro y deja el literal a la derecha (menos instrucciones).
+        let text_add = op == BinOp::Add
+            && (self.static_ty(lhs) == Some(Type::Str) || self.static_ty(rhs) == Some(Type::Str));
+        let (op, lhs, rhs) = match swap_operands(op) {
+            Some(inv) if !text_add && self.expr_cost(rhs) < self.expr_cost(lhs) => (inv, rhs, lhs),
+            _ => (op, lhs, rhs),
+        };
+        if op == BinOp::And || op == BinOp::Or {
+            let lt = self.compile_expr(lhs)?;
+            if lt != Type::Bool {
+                return Err(self
+                    .c
+                    .err(lhs.span(), "'and' and 'or' only accept 'boolean'"));
+            }
+            let end = self.c.next_label("logic_end");
+            let short = self.c.next_label("logic_short");
+            self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+            if op == BinOp::And {
+                self.c.asm.jcc(Cond::E, &short);
+            } else {
+                self.c.asm.jcc(Cond::Ne, &short);
+            }
+            let rt = self.compile_expr(rhs)?;
+            if rt != Type::Bool {
+                return Err(self
+                    .c
+                    .err(rhs.span(), "'and' and 'or' only accept 'boolean'"));
+            }
+            self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+            if op == BinOp::And {
+                self.c.asm.jcc(Cond::E, &short);
+                self.c.asm.mov_ri(Reg::Rax, 1);
+                self.c.asm.jmp_label(&end);
+                self.c.asm.label(&short);
+                self.c.asm.xor_eax_eax();
+            } else {
+                self.c.asm.jcc(Cond::Ne, &short);
+                self.c.asm.xor_eax_eax();
+                self.c.asm.jmp_label(&end);
+                self.c.asm.label(&short);
+                self.c.asm.mov_ri(Reg::Rax, 1);
+            }
+            self.c.asm.label(&end);
+            return Ok(Type::Bool);
+        }
+
+        let lt = self.compile_expr(lhs)?;
+        if lt == Type::Void || lt.is_array() {
+            return Err(self.c.err(lhs.span(), "invalid type in a binary operation"));
+        }
+        self.push_rax(span)?;
+        let rt = self.compile_expr(rhs)?;
+        if rt == Type::Void || rt.is_array() {
+            return Err(self.c.err(rhs.span(), "invalid type in a binary operation"));
+        }
+        match op {
+            BinOp::Eq | BinOp::NotEq => {
+                if lt != rt {
+                    return Err(self
+                        .c
+                        .err(span, "both sides of the comparison must have the same type"));
+                }
+                if lt == Type::Str {
+                    self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.c.used.insert(Builtin::StrEq);
+                    self.call_label(&Builtin::StrEq.label());
+                    if op == BinOp::NotEq {
+                        self.c.asm.xor_ri(Reg::Rax, 1);
+                    }
+                    return Ok(Type::Bool);
+                }
+                if !matches!(lt, Type::Int | Type::Bool) {
+                    return Err(self.c.err(span, "use 'str_eq' to compare text"));
+                }
+                if let Some(k) = self.imm_operand(rhs) {
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.c.asm.cmp_ri(Reg::Rcx, k);
+                } else {
+                    self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.c.asm.cmp_rr(Reg::Rcx, Reg::R8);
+                }
+                self.c
+                    .asm
+                    .setcc_al(if op == BinOp::Eq { Cond::E } else { Cond::Ne });
+                self.c.asm.movzx_eax_al();
+                Ok(Type::Bool)
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                if lt != Type::Int || rt != Type::Int {
+                    return Err(self
+                        .c
+                        .err(span, "ordering comparisons only accept 'integer'"));
+                }
+                if let Some(k) = self.imm_operand(rhs) {
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.c.asm.cmp_ri(Reg::Rcx, k);
+                } else {
+                    self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.c.asm.cmp_rr(Reg::Rcx, Reg::R8);
+                }
+                let cond = match op {
+                    BinOp::Lt => Cond::L,
+                    BinOp::Le => Cond::Le,
+                    BinOp::Gt => Cond::G,
+                    _ => Cond::Ge,
+                };
+                self.c.asm.setcc_al(cond);
+                self.c.asm.movzx_eax_al();
+                Ok(Type::Bool)
+            }
+            BinOp::Add if lt == Type::Str && rt == Type::Str => {
+                self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+                self.pop_reg(Reg::Rcx, span)?;
+                self.c.used.insert(Builtin::Concat);
+                self.c.traps.insert(TrapKind::Arena);
+                self.call_label(&Builtin::Concat.label());
+                Ok(Type::Str)
+            }
+            _ => {
+                if lt != Type::Int || rt != Type::Int {
+                    return Err(self
+                        .c
+                        .err(span, "arithmetic and bit operations only accept 'integer'"));
+                }
+                let aop =
+                    bin_to_assign(op).ok_or_else(|| self.c.err(span, "unsupported operator"))?;
+                if let Some(k) = self.imm_operand(rhs) {
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.emit_arith_imm(aop, k, span)?;
+                } else {
+                    self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                    self.pop_reg(Reg::Rcx, span)?;
+                    self.emit_arith(aop, span)?;
+                }
+                Ok(Type::Int)
+            }
+        }
+    }
+
+    /// Fast path for `compile_binary`: both operands are pinned variables,
+    /// immediates, or pinned-vs-immediate. Emits straight into RAX / R8
+    /// without the push/pop of the general path. Returns `Ok(None)`
+    /// (having emitted nothing) when the shape does not apply, so the
+    /// caller falls back to the general path which also reports the
+    /// type errors for these operators. Only pure variable/immediate
+    /// operands qualify, so no side effect can be reordered or dropped,
+    /// and `depth` must be 0 so no stack slot is being balanced.
+    /// True when `e` is built only from integer variables, immediates, and
+    /// arithmetic/bit operators over them: it can be compiled by the
+    /// register fast path without any stack traffic or side effects.
+    /// Name shadowing matters: a folded (constant) variable must resolve
+    /// as an immediate, which `const_int_checked` handles via `fold_int`
+    /// on the innermost binding.
+    pub(crate) fn expr_pure_regs(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Int(..) | Expr::Bool(..) => true,
+            Expr::Var(n, _) => match self.lookup(n) {
+                Some(v) => matches!(v.ty, Type::Int | Type::Bool),
+                None => self.fold_int(n).is_some(),
+            },
+            Expr::Unary { op, expr, .. } => {
+                (*op == UnOp::Neg || *op == UnOp::Not) && self.expr_pure_regs(expr)
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                !matches!(op, BinOp::And | BinOp::Or)
+                    && self.expr_pure_regs(lhs)
+                    && self.expr_pure_regs(rhs)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn try_compile_binary_regs(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<Option<Type>, String> {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return Ok(None);
+        }
+        enum Opnd<'e> {
+            Imm(i64),
+            Var(Reg),
+            Expr(&'e Expr),
+        }
+        fn classify<'e>(fc: &FnCompiler, e: &'e Expr) -> Opnd<'e> {
+            let imm = fc.imm_operand(e).or_else(|| fc.const_int_checked(e));
+            if let Some(k) = imm {
+                return Opnd::Imm(k);
+            }
+            if let Expr::Var(n, _) = e {
+                if let Some(v) = fc.lookup(n) {
+                    if matches!(v.ty, Type::Int | Type::Bool) {
+                        if let Some(r) = v.reg {
+                            return Opnd::Var(r);
+                        }
+                    }
+                }
+            }
+            Opnd::Expr(e)
+        }
+        let lhs_o = classify(self, lhs);
+        let rhs_o = classify(self, rhs);
+        // Only enter the fast path when every Expr operand is something
+        // eval_tree_reg can actually lower. Otherwise fall back to the
+        // general path instead of emitting an internal error.
+        if let Opnd::Expr(e) = &lhs_o {
+            if !self.expr_pure_regs(e) {
+                return Ok(None);
+            }
+        }
+        if let Opnd::Expr(e) = &rhs_o {
+            if !self.expr_pure_regs(e) {
+                return Ok(None);
+            }
+        }
+        let aop = bin_to_assign(op);
+        let is_cmp = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        let is_eq = matches!(op, BinOp::Eq | BinOp::NotEq);
+        let arg_ty = |e: &Expr| -> Option<Type> {
+            match e {
+                Expr::Var(n, _) => self.lookup(n).map(|v| v.ty).filter(|t| !t.is_array()),
+                _ => self.static_ty(e),
+            }
+        };
+        let ret_ty = if is_cmp || is_eq {
+            Type::Bool
+        } else {
+            Type::Int
+        };
+        let new_ret = ret_ty;
+        let ok_operand = |o: &Opnd| -> bool {
+            match o {
+                Opnd::Imm(_) | Opnd::Var(_) => true,
+                Opnd::Expr(e) => {
+                    if aop.is_some() {
+                        self.int_expr_into_supported(e)
+                    } else {
+                        // Comparisons evaluate both sides with
+                        // eval_tree_reg, which only handles variables,
+                        // immediates and arithmetic chains. Anything else
+                        // must fall back to the general path instead of
+                        // failing with an internal error.
+                        is_eq && self.int_expr_into_supported(e)
+                    }
+                }
+            }
+        };
+        if !ok_operand(&lhs_o) || !ok_operand(&rhs_o) {
+            return Ok(None);
+        }
+        // Plain non-negated integer arithmetic can use the estimate-aware
+        // pure-tree path below, which needs only two scratch registers.
+        if !is_cmp && !is_eq {
+            let plain = matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+            ) && !matches!(lhs, Expr::Unary { op: UnOp::Neg, .. })
+                && !matches!(rhs, Expr::Unary { op: UnOp::Neg, .. });
+            if !plain {
+                return Ok(None);
+            }
+        }
+        if !is_cmp && !is_eq && aop.is_none() {
+            return Ok(None);
+        }
+        if is_cmp || is_eq {
+            let lt = arg_ty(lhs);
+            let rt = arg_ty(rhs);
+            if is_cmp && (lt == Some(Type::Bool) || rt == Some(Type::Bool)) {
+                return Err(self
+                    .c
+                    .err(span, "ordering comparisons only accept 'integer'"));
+            }
+            if is_eq {
+                if let (Opnd::Var(_), Opnd::Var(_)) = (&lhs_o, &rhs_o) {
+                    if lt != rt {
+                        return Err(self
+                            .c
+                            .err(span, "both sides of the comparison must have the same type"));
+                    }
+                }
+            }
+        } else if arg_ty(lhs) == Some(Type::Bool) || arg_ty(rhs) == Some(Type::Bool) {
+            return Err(self
+                .c
+                .err(span, "arithmetic and bit operations only accept 'integer'"));
+        }
+        let cond = match op {
+            BinOp::Lt => Cond::L,
+            BinOp::Le => Cond::Le,
+            BinOp::Gt => Cond::G,
+            BinOp::Ge => Cond::Ge,
+            BinOp::Eq => Cond::E,
+            _ => Cond::Ne,
+        };
+        let inv = match op {
+            BinOp::Lt => Cond::G,
+            BinOp::Le => Cond::Ge,
+            BinOp::Gt => Cond::L,
+            BinOp::Ge => Cond::Le,
+            BinOp::Eq => Cond::E,
+            _ => Cond::Ne,
+        };
+        let emit_cmp_ri = |asm: &mut Asm, reg: Reg, k: i64| {
+            if (-128..=127).contains(&k) {
+                asm.cmp_ri8(reg, k);
+            } else if k >= i32::MIN as i64 && k <= i32::MAX as i64 {
+                asm.cmp_ri(reg, k);
+            } else {
+                asm.mov_ri(Reg::R9, k);
+                asm.cmp_rr(reg, Reg::R9);
+            }
+        };
+        if is_cmp || is_eq {
+            match (&lhs_o, &rhs_o) {
+                (Opnd::Imm(k), Opnd::Var(r)) => {
+                    // k op r  <=>  r inv-op k
+                    emit_cmp_ri(&mut self.c.asm, *r, *k);
+                    self.c.asm.setcc_al(inv);
+                }
+                (Opnd::Var(r), Opnd::Imm(k)) => {
+                    emit_cmp_ri(&mut self.c.asm, *r, *k);
+                    self.c.asm.setcc_al(cond);
+                }
+                (Opnd::Var(a), Opnd::Var(b)) => {
+                    self.c.asm.cmp_rr(*a, *b);
+                    self.c.asm.setcc_al(cond);
+                }
+                (Opnd::Imm(k1), Opnd::Imm(k2)) => {
+                    self.c.asm.mov_ri(Reg::Rax, *k1);
+                    emit_cmp_ri(&mut self.c.asm, Reg::Rax, *k2);
+                    self.c.asm.setcc_al(cond);
+                }
+                (Opnd::Expr(e), Opnd::Imm(k)) => {
+                    let screen = self.eval_tree_reg(e, 0)?;
+                    emit_cmp_ri(&mut self.c.asm, screen, *k);
+                    self.c.asm.setcc_al(cond);
+                }
+                (Opnd::Imm(k), Opnd::Expr(e)) => {
+                    let screen = self.eval_tree_reg(e, 0)?;
+                    emit_cmp_ri(&mut self.c.asm, screen, *k);
+                    self.c.asm.setcc_al(inv);
+                }
+                (Opnd::Var(r), Opnd::Expr(e)) => {
+                    let screen = self.eval_tree_reg(e, 0)?;
+                    self.c.asm.cmp_rr(*r, screen);
+                    self.c.asm.setcc_al(cond);
+                }
+                (Opnd::Expr(e), Opnd::Var(r)) => {
+                    let screen = self.eval_tree_reg(e, 0)?;
+                    self.c.asm.cmp_rr(screen, *r);
+                    self.c.asm.setcc_al(cond);
+                }
+                (Opnd::Expr(a), Opnd::Expr(b)) => {
+                    // Evaluate the second side into a fresh scratch register
+                    // so the first result is not clobbered by its arithmetic.
+                    let ra = self.eval_tree_reg(a, 0)?;
+                    let rb = self.eval_tree_reg(b, 1)?;
+                    self.c.asm.cmp_rr(ra, rb);
+                    self.c.asm.setcc_al(cond);
+                }
+            }
+            self.c.asm.movzx_eax_al();
+            return Ok(Some(new_ret));
+        }
+        // Arithmetic / bit operations: both sides must be integers.
+        match (&lhs_o, &rhs_o) {
+            (Opnd::Var(dst), Opnd::Imm(k)) if Self::imm_op_supported(op, *k) => {
+                // Never mutate the variable's pinned register: evaluate into
+                // a scratch copy (the result goes to RAX anyway).
+                let d = *dst;
+                if d != Reg::Rax {
+                    self.c.asm.mov_rr(Reg::Rax, d);
+                }
+                self.apply_int_imm_into(Reg::Rax, op, *k);
+                Ok(Some(Type::Int))
+            }
+            (Opnd::Imm(k), Opnd::Var(dst)) if Self::is_commutative_bin(op) => {
+                let d = *dst;
+                if d != Reg::Rax {
+                    self.c.asm.mov_rr(Reg::Rax, d);
+                }
+                self.apply_int_imm_into(Reg::Rax, op, *k);
+                Ok(Some(Type::Int))
+            }
+            (Opnd::Var(dst), Opnd::Var(src)) if *dst != *src => {
+                let d = *dst;
+                let s = *src;
+                if d != Reg::Rax {
+                    self.c.asm.mov_rr(Reg::Rax, d);
+                }
+                self.apply_int_reg_into(Reg::Rax, op, s);
+                Ok(Some(Type::Int))
+            }
+            (Opnd::Expr(e), Opnd::Imm(k)) if Self::imm_op_supported(op, *k) => {
+                let r = self.eval_tree_reg(e, 0)?;
+                self.apply_int_imm_into(r, op, *k);
+                self.c.asm.mov_rr(Reg::Rax, r);
+                Ok(Some(Type::Int))
+            }
+            (Opnd::Imm(k), Opnd::Expr(e)) if Self::is_commutative_bin(op) => {
+                let r = self.eval_tree_reg(e, 0)?;
+                self.apply_int_imm_into(r, op, *k);
+                self.c.asm.mov_rr(Reg::Rax, r);
+                Ok(Some(Type::Int))
+            }
+            (Opnd::Expr(a), Opnd::Expr(b)) => {
+                let ra = self.eval_tree_reg(a, 0)?;
+                let rb = self.eval_tree_reg(b, 1)?;
+                self.apply_int_reg_into(ra, op, rb);
+                self.c.asm.mov_rr(Reg::Rax, ra);
+                Ok(Some(Type::Int))
+            }
+            (Opnd::Var(d), Opnd::Expr(e)) => {
+                let d = *d;
+                let r = self.eval_tree_reg(e, 0)?;
+                if d != Reg::Rax {
+                    self.c.asm.mov_rr(Reg::Rax, d);
+                }
+                self.apply_int_reg_into(Reg::Rax, op, r);
+                Ok(Some(Type::Int))
+            }
+            (Opnd::Expr(e), Opnd::Var(s)) => {
+                let s = *s;
+                let r = self.eval_tree_reg(e, 0)?;
+                self.apply_int_reg_into(r, op, s);
+                self.c.asm.mov_rr(Reg::Rax, r);
+                Ok(Some(Type::Int))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Evaluate a pure integer expression tree of the form
+    /// `leaf (<op> const)*` directly into the scratch register `slot`,
+    /// returning that register. `slot` must differ from any variable
+    /// register the tree reads or writes.
+    pub(crate) fn eval_tree_reg(&mut self, e: &Expr, slot: usize) -> Result<Reg, String> {
+        if self.static_ty(e) == Some(Type::Int) {
+            if let Some(k) = self.const_int_checked(e) {
+                let r = self.expr_reg(slot);
+                self.c.asm.mov_ri(r, k);
+                return Ok(r);
+            }
+        }
+        match e {
+            Expr::Var(name, span) => {
+                if let Some(k) = self.fold_int(name) {
+                    let r = self.expr_reg(slot);
+                    self.c.asm.mov_ri(r, k);
+                    return Ok(r);
+                }
+                if self.lookup(name).is_none() {
+                    let r = self.expr_reg(slot);
+                    self.load_const_into(name, *span, r)?;
+                    return Ok(r);
+                }
+                let var = self.lookup(name).unwrap();
+                let r = self.expr_reg(slot);
+                self.load_var(&var, r);
+                Ok(r)
+            }
+            Expr::Int(k, _) => {
+                let r = self.expr_reg(slot);
+                self.c.asm.mov_ri(r, *k);
+                Ok(r)
+            }
+            Expr::Unary { op, expr, .. } => {
+                let r = self.eval_tree_reg(expr, slot)?;
+                match op {
+                    UnOp::Neg => self.c.asm.neg_r(r),
+                    UnOp::Not => self.c.asm.xor_ri(r, 1),
+                }
+                Ok(r)
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let (chain, k) = if let Some(k) = self.const_int_checked(rhs) {
+                    (lhs.as_ref(), k)
+                } else if let Some(k) = self.const_int_checked(lhs) {
+                    if !Self::is_commutative_bin(*op) {
+                        return Err(self
+                            .c
+                            .err(e.span(), "internal error: unsupported register expression"));
+                    }
+                    (rhs.as_ref(), k)
+                } else {
+                    return Err(self
+                        .c
+                        .err(e.span(), "internal error: unsupported register expression"));
+                };
+                let r = self.eval_tree_reg(chain, slot)?;
+                self.apply_int_imm_into(r, *op, k);
+                Ok(r)
+            }
+            _ => Err(self
+                .c
+                .err(e.span(), "internal error: unsupported register expression")),
+        }
+    }
+
+    /// `dst = dst <op> src` for unchecked integer operations (add, sub, mul
+    /// and bitwise). `dst` and `src` must differ.
+    pub(crate) fn apply_int_reg_into(&mut self, dst: Reg, op: BinOp, src: Reg) {
+        match op {
+            BinOp::Add => {
+                self.c.asm.add_rr(dst, src);
+                self.emit_overflow_check();
+            }
+            BinOp::Sub => {
+                self.c.asm.sub_rr(dst, src);
+                self.emit_overflow_check();
+            }
+            BinOp::Mul => {
+                self.c.asm.imul_rr(dst, src);
+                self.emit_overflow_check();
+            }
+            BinOp::BitAnd => self.c.asm.and_rr(dst, src),
+            BinOp::BitOr => self.c.asm.or_rr(dst, src),
+            BinOp::BitXor => self.c.asm.xor_rr(dst, src),
+            BinOp::Div | BinOp::Rem => {
+                // `idiv` always divides RDX:RAX: keep src in R10 when `src`
+                // is the accumulator or the high half.
+                let divisor = if src == Reg::Rax || src == Reg::Rdx {
+                    self.c.asm.mov_rr(Reg::R10, src);
+                    Reg::R10
+                } else {
+                    src
+                };
+                if dst != Reg::Rax {
+                    self.c.asm.mov_rr(Reg::Rax, dst);
+                }
+                self.c.asm.cqo();
+                self.c.asm.idiv_r(divisor);
+                let result = if op == BinOp::Div { Reg::Rax } else { Reg::Rdx };
+                if dst != result {
+                    self.c.asm.mov_rr(dst, result);
+                }
+            }
+            BinOp::Shl | BinOp::Shr => {
+                // Variable shifts need the count in CL; keep it alive when
+                // `src` is the destination register itself.
+                if src == Reg::Rcx {
+                    self.c.asm.mov_rr(Reg::R10, src);
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::R10);
+                } else {
+                    self.c.asm.mov_rr(Reg::Rcx, src);
+                }
+                if op == BinOp::Shl {
+                    self.c.asm.shl_cl(dst);
+                } else {
+                    self.c.asm.sar_cl(dst);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `Rcx = Rcx <op> k`, where `k` is a compile-time constant that may not
+    /// fit in an imm32 (for example 1000003). Constants become immediates
+    /// where the ISA allows it, which keeps the generated code compact.
+    pub(crate) fn emit_arith_imm(&mut self, op: AssignOp, k: i64, span: Span) -> Result<(), String> {
+        let small = k >= i32::MIN as i64 && k <= i32::MAX as i64;
+        match op {
+            AssignOp::Add => {
+                if small {
+                    self.c.asm.add_ri(Reg::Rcx, k);
+                } else {
+                    self.c.asm.mov_ri(Reg::R8, k);
+                    self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+                }
+                self.emit_overflow_check();
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::Sub => {
+                if small {
+                    self.c.asm.sub_ri(Reg::Rcx, k);
+                } else {
+                    self.c.asm.mov_ri(Reg::R8, k);
+                    self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+                }
+                self.emit_overflow_check();
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::Mul => {
+                if small {
+                    self.c.asm.imul_ri(Reg::Rcx, k as i32);
+                } else {
+                    self.c.asm.mov_ri(Reg::R8, k);
+                    self.c.asm.imul_rr(Reg::Rcx, Reg::R8);
+                }
+                self.emit_overflow_check();
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::BitAnd => {
+                if small {
+                    self.c.asm.and_ri(Reg::Rcx, k);
+                } else {
+                    self.c.asm.mov_ri(Reg::R8, k);
+                    self.c.asm.and_rr(Reg::Rcx, Reg::R8);
+                }
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::BitOr => {
+                if small {
+                    self.c.asm.or_ri(Reg::Rcx, k);
+                } else {
+                    self.c.asm.mov_ri(Reg::R8, k);
+                    self.c.asm.or_rr(Reg::Rcx, Reg::R8);
+                }
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::BitXor => {
+                if small {
+                    self.c.asm.xor_ri(Reg::Rcx, k);
+                } else {
+                    self.c.asm.mov_ri(Reg::R8, k);
+                    self.c.asm.xor_rr(Reg::Rcx, Reg::R8);
+                }
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::Shl | AssignOp::Shr if (0..64).contains(&k) => {
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                if op == AssignOp::Shl {
+                    self.c.asm.shl_ri(Reg::Rax, k as u8);
+                } else {
+                    self.c.asm.sar_ri(Reg::Rax, k as u8);
+                }
+            }
+            AssignOp::Div | AssignOp::Rem if k != 0 && k != -1 => {
+                let mag = k as u64;
+                let pow2 = mag.is_power_of_two() && mag <= (1u64 << 62);
+                if pow2 && mag == 1 {
+                    if op == AssignOp::Div {
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                    } else {
+                        self.c.asm.xor_eax_eax();
+                    }
+                } else if pow2 {
+                    let s = mag.trailing_zeros() as u8; // 1..=62
+                                                        // q = (x + ((x >> 63) >>> (64 - s))) >> s  (redondeo hacia cero)
+                    self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                    self.c.asm.mov_rr(Reg::R11, Reg::Rcx);
+                    self.c.asm.sar_ri(Reg::R11, 63);
+                    self.c.asm.shr_ri(Reg::R11, 64 - s);
+                    self.c.asm.add_rr(Reg::Rax, Reg::R11);
+                    self.c.asm.sar_ri(Reg::Rax, s);
+                    if op == AssignOp::Rem {
+                        // x - q * 2^s
+                        self.c.asm.mov_rr(Reg::R11, Reg::Rax);
+                        self.c.asm.shl_ri(Reg::R11, s);
+                        self.c.asm.sub_rr(Reg::Rcx, Reg::R11);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                    }
+                } else if self.c.triton && k != 0 && k != -1 && magic_signed(k).is_some() {
+                    // --triton: magic-number division instead of `idiv`
+                    // (Granlund-Montgomery): q = ((x * M) >> 64 >> s) - (x >> 63).
+                    let (magic, shift) = magic_signed(k).unwrap();
+                    self.c.asm.mov_ri(Reg::Rax, magic as i64);
+                    self.c.asm.imul_rdx_rax_r(Reg::Rcx); // RDX:RAX = M * x
+                    if shift > 0 {
+                        self.c.asm.sar_ri(Reg::Rdx, shift);
+                    }
+                    self.c.asm.mov_rr(Reg::R11, Reg::Rcx);
+                    self.c.asm.sar_ri(Reg::R11, 63); // x >> 63
+                    self.c.asm.sub_rr(Reg::Rdx, Reg::R11); // q = high - sign
+                    if op == AssignOp::Div {
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
+                    } else {
+                        // r = x - q * k
+                        self.c.asm.mov_rr(Reg::R10, Reg::Rdx);
+                        self.c.asm.imul_ri(Reg::R10, k as i32);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                        self.c.asm.sub_rr(Reg::Rax, Reg::R10);
+                    }
+                } else {
+                    // Non-power-of-two constant divisor: a real `idiv`.
+                    self.c.asm.mov_ri(Reg::R8, k);
+                    self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                    self.c.asm.cqo();
+                    self.c.asm.idiv_r(Reg::R8);
+                    if op == AssignOp::Rem {
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
+                    }
+                }
+            }
+            _ => {
+                self.c.asm.mov_ri(Reg::R8, k);
+                self.emit_arith(op, span)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn emit_arith(&mut self, op: AssignOp, span: Span) -> Result<(), String> {
+        match op {
+            AssignOp::Add => {
+                self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+                self.emit_overflow_check();
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::Sub => {
+                self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+                self.emit_overflow_check();
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::Mul => {
+                self.c.asm.imul_rr(Reg::Rcx, Reg::R8);
+                self.emit_overflow_check();
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::BitAnd => {
+                self.c.asm.and_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::BitOr => {
+                self.c.asm.or_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::BitXor => {
+                self.c.asm.xor_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            }
+            AssignOp::Shl | AssignOp::Shr => {
+                let ok = self.c.next_label("shift_ok");
+                self.c.asm.cmp_ri(Reg::R8, 64);
+                self.c.asm.jcc(Cond::B, &ok);
+                self.emit_trap(TrapKind::Shift);
+                self.c.asm.label(&ok);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.c.asm.mov_rr(Reg::Rcx, Reg::R8);
+                if op == AssignOp::Shl {
+                    self.c.asm.shl_cl(Reg::Rax);
+                } else {
+                    self.c.asm.sar_cl(Reg::Rax);
+                }
+            }
+            AssignOp::Div | AssignOp::Rem => {
+                let nonzero = self.c.next_label("div_nonzero");
+                let normal = self.c.next_label("div_normal");
+                self.c.asm.test_rr(Reg::R8, Reg::R8);
+                self.c.asm.jcc(Cond::Ne, &nonzero);
+                self.emit_trap(TrapKind::Division);
+                self.c.asm.label(&nonzero);
+                self.c.asm.cmp_ri(Reg::R8, -1);
+                self.c.asm.jcc(Cond::Ne, &normal);
+                self.c.asm.mov_ri(Reg::R11, i64::MIN);
+                self.c.asm.cmp_rr(Reg::Rcx, Reg::R11);
+                self.c.asm.jcc(Cond::Ne, &normal);
+                self.emit_trap(TrapKind::Division);
+                self.c.asm.label(&normal);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.c.asm.cqo();
+                self.c.asm.idiv_r(Reg::R8);
+                if op == AssignOp::Rem {
+                    self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
+                }
+            }
+            AssignOp::Set => return Err(self.c.err(span, "invalid assignment operator")),
+        }
+        Ok(())
+    }
+}

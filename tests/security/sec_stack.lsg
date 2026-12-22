@@ -1,10 +1,7 @@
 fn recur(n: integer)
-    if n <= 0
-        return
-    end
     recur(n - 1)
 end
 
 fn main()
-    recur(600)
+    recur(1)
 end

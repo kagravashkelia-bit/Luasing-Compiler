@@ -6,9 +6,9 @@ fn main()
     println(trim("  x  "))
     println(parse_int("123"))
     println(parse_int("-45"))
-    println(parse_int("+7"))      # 0: the plus sign is not accepted
+    println(parse_int("+7"))      # 7: an explicit plus sign is accepted
     println(parse_int("12x"))     # 0: trailing garbage
-    println(parse_int(" 7"))      # 0: no spaces
+    println(parse_int(" 7"))      # 7: surrounding whitespace is ignored
     println(parse_int(""))       # 0: empty text
     println(parse_int("-"))      # 0: no digits
     println(parse_int("007"))

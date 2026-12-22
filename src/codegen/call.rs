@@ -1,0 +1,428 @@
+use super::*;
+
+impl<'a, 'b> FnCompiler<'a, 'b> {
+    pub(crate) fn compile_print(&mut self, name: &str, args: &[Expr], span: Span) -> Result<Type, String> {
+        let (newline, err) = match name {
+            "print" => (false, false),
+            "println" => (true, false),
+            "eprint" => (false, true),
+            "eprintln" => (true, true),
+            _ => unreachable!(),
+        };
+        if args.is_empty() {
+            return Err(self
+                .c
+                .err(span, "print/println expects at least 1 argument"));
+        }
+        if args.len() > 4 {
+            return Err(self
+                .c
+                .err(span, "print/println accepts at most 4 arguments"));
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let t = self.compile_expr(arg)?;
+            if t == Type::Void {
+                return Err(self.c.err(arg.span(), "an argument cannot be 'nothing'"));
+            }
+            let is_last = i + 1 == args.len();
+            let this_newline = newline && is_last;
+            let text_builtin = if err {
+                if this_newline {
+                    Builtin::Eprintln
+                } else {
+                    Builtin::Eprint
+                }
+            } else if this_newline {
+                Builtin::Println
+            } else {
+                Builtin::Print
+            };
+            let int_builtin = if err {
+                if this_newline {
+                    Builtin::EprintlnInt
+                } else {
+                    Builtin::EprintInt
+                }
+            } else if this_newline {
+                Builtin::PrintlnInt
+            } else {
+                Builtin::PrintInt
+            };
+            let real_builtin = if err {
+                if this_newline {
+                    Builtin::EprintlnReal
+                } else {
+                    Builtin::EprintReal
+                }
+            } else if this_newline {
+                Builtin::PrintlnReal
+            } else {
+                Builtin::PrintReal
+            };
+            match t {
+                Type::Int => {
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.c.used.insert(int_builtin);
+                    self.call_label(&int_builtin.label());
+                }
+                Type::Real => {
+                    // The runtime formats the double; it takes the bit
+                    // pattern in RCX like an integer argument.
+                    self.c.asm.movq_r_xmm(Reg::Rcx, 0);
+                    self.c.used.insert(real_builtin);
+                    self.call_label(&real_builtin.label());
+                }
+                Type::Bool => {
+                    let true_label = self.c.intern("true")?;
+                    let false_label = self.c.intern("false")?;
+                    let false_jump = self.c.next_label("boolfalse");
+                    let end_jump = self.c.next_label("boolsend");
+                    self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+                    self.c.asm.jcc(Cond::E, &false_jump);
+                    self.c.asm.lea(Reg::Rax, Mem::rip(&true_label));
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.c.used.insert(text_builtin);
+                    self.call_label(&text_builtin.label());
+                    self.c.asm.jmp_label(&end_jump);
+                    self.c.asm.label(&false_jump);
+                    self.c.asm.lea(Reg::Rax, Mem::rip(&false_label));
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.c.used.insert(text_builtin);
+                    self.call_label(&text_builtin.label());
+                    self.c.asm.label(&end_jump);
+                }
+                Type::Str => {
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.c.used.insert(text_builtin);
+                    self.call_label(&text_builtin.label());
+                }
+                Type::Array(_) | Type::IntArray(_) => {
+                    return Err(self.c.err(
+                        arg.span(),
+                        "print/println expects integer, boolean or text; index the array or use 'len'/'to_text'",
+                    ));
+                }
+                Type::Void => unreachable!(),
+            }
+        }
+        Ok(Type::Void)
+    }
+
+    pub(crate) fn compile_call(&mut self, name: &str, args: &[Expr], span: Span) -> Result<Type, String> {
+        if matches!(name, "print" | "println" | "eprint" | "eprintln") {
+            return self.compile_print(name, args, span);
+        }
+        if let Some(b) = Builtin::from_name(name) {
+            if !b.available(self.c.target) {
+                return Err(self.c.err(
+                    span,
+                    &format!("function {} is not available for the selected target", name),
+                ));
+            }
+            let spec = b.spec();
+            if args.len() != spec.params.len() {
+                return Err(self.c.err(
+                    span,
+                    &format!(
+                        "{} expects {} arguments, got {}",
+                        name,
+                        spec.params.len(),
+                        args.len()
+                    ),
+                ));
+            }
+            let mut types = Vec::with_capacity(args.len());
+            for (i, a) in args.iter().enumerate() {
+                let t = self.compile_expr(a)?;
+                if t == Type::Void {
+                    return Err(self.c.err(a.span(), "an argument cannot be 'nothing'"));
+                }
+                if !builtin_param_ok(&t, spec.params[i]) {
+                    return Err(self.c.err(
+                        a.span(),
+                        &format!("argument {} of {} has an incompatible type", i + 1, name),
+                    ));
+                }
+                if t == Type::Real {
+                    // Real arguments travel as their bit pattern in the
+                    // integer argument register (see bind_params).
+                    self.c.asm.movq_r_xmm(Reg::Rax, 0);
+                }
+                types.push(t);
+                self.push_rax(a.span())?;
+            }
+            match b {
+                Builtin::ReadLine | Builtin::ReadPassword => {
+                    self.require_mut_array(&args[0], "read_line/read_password")?
+                }
+                Builtin::BytesToStr => self.require_mut_array(&args[0], "bytes_to_text")?,
+                Builtin::ReadFile => self.require_mut_array(&args[1], "read_file")?,
+                Builtin::SplitInto => self.require_mut_array(&args[2], "split_into")?,
+                _ => {}
+            }
+            let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+            for i in (0..args.len()).rev() {
+                self.pop_reg(regs[i], span)?;
+            }
+            let cap_idx = match b {
+                Builtin::ReadLine | Builtin::ReadPassword | Builtin::BytesToStr => {
+                    Some((1usize, 0usize))
+                }
+                Builtin::ReadFile => Some((2usize, 1usize)),
+                Builtin::SplitInto => Some((3usize, 2usize)),
+                Builtin::LenBytes => Some((1usize, 0usize)),
+                Builtin::WriteFile | Builtin::VaultCreate | Builtin::VaultLogin => {
+                    Some((3usize, 1usize))
+                }
+                _ => None,
+            };
+            if let Some((reg_i, arg_i)) = cap_idx {
+                if let Some(Type::Array(cap)) = types.get(arg_i) {
+                    self.c.asm.mov_ri(regs[reg_i], *cap as i64);
+                }
+            }
+            self.c.used.insert(b);
+            if matches!(
+                b,
+                Builtin::Concat
+                    | Builtin::ToString
+                    | Builtin::Substr
+                    | Builtin::ToHex
+                    | Builtin::ToBin
+                    | Builtin::ListDir
+                    | Builtin::GetEnv
+            ) {
+                self.c.traps.insert(TrapKind::Arena);
+            }
+            self.call_label(&b.label());
+            return Ok(spec.ret.clone());
+        }
+
+        let sig = self.c.funcs.get(name).cloned().ok_or_else(|| {
+            let hint = match name {
+                "write" => Some("use 'print'"),
+                "write_line" => Some("use 'println'"),
+                "write_error" => Some("use 'eprint' or 'eprintln'"),
+                "write_integer" => Some("use 'print' or 'println'"),
+                "write_integer_line" => Some("use 'println'"),
+                "length" => Some("use 'len'"),
+                "texts_equal" => Some("use 'str_eq'"),
+                "bytes_to_text" => Some("use 'to_text'"),
+                "argument_count" => Some("use 'argc'"),
+                "argument" => Some("use 'arg'"),
+                "absolute" => Some("use 'abs'"),
+                "minimum" => Some("use 'min'"),
+                "maximum" => Some("use 'max'"),
+                _ => None,
+            };
+            let msg = match hint {
+                Some(h) => format!("unknown function: {name} ({h})"),
+                None => format!("unknown function: {name}"),
+            };
+            self.c.err(span, &msg)
+        })?;
+        if args.len() != sig.params.len() {
+            return Err(self.c.err(
+                span,
+                &format!(
+                    "{} expects {} arguments, got {}",
+                    name,
+                    sig.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        for (i, a) in args.iter().enumerate() {
+            let wants_out = sig.mut_params[i] && !sig.params[i].is_array();
+            if wants_out {
+                self.compile_out_arg(a, &sig.params[i], i)?;
+                self.push_rax(a.span())?;
+                continue;
+            }
+            let t = self.compile_expr(a)?;
+            let t = self.coerce_int_to_real(t, &sig.params[i]);
+            if t != sig.params[i] {
+                return Err(self.c.err(
+                    a.span(),
+                    &format!(
+                        "argument {}: expected {} but got {}",
+                        i + 1,
+                        sig.params[i].name(),
+                        t.name()
+                    ),
+                ));
+            }
+            if t.is_array() {
+                self.require_mut_array(a, "passing an array to a function")?;
+            }
+            if t == Type::Real {
+                self.c.asm.movq_r_xmm(Reg::Rax, 0);
+            }
+            self.push_rax(a.span())?;
+        }
+        let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+        for i in (0..args.len()).rev() {
+            self.pop_reg(regs[i], span)?;
+        }
+        self.call_label(&sig.label);
+        // A `mut` scalar parameter is written through the address we passed,
+        // but a pinned variable keeps its value only in its register, so the
+        // register would still hold the pre-call value. Reload it from its
+        // slot, which is where the callee wrote.
+        for i in 0..args.len() {
+            if !(sig.mut_params[i] && !sig.params[i].is_array()) {
+                continue;
+            }
+            if let Expr::Var(name, _) = &args[i] {
+                if let Some(var) = self.lookup(name) {
+                    if let (Some(r), false) = (var.reg, var.param_out) {
+                        let off = -(var.offset as i32);
+                        self.c.asm.mov_rm(r, Mem::base(Reg::Rbp, off));
+                    }
+                }
+            }
+        }
+        Ok(sig.ret.clone())
+    }
+
+    /// Make a variable's stack slot the authoritative copy of its value.
+    ///
+    /// A local declared from a literal is folded: the value is never stored
+    /// and readers substitute the constant. A pinned variable keeps its value
+    /// only in a register. Either way the slot may be stale or untouched, and
+    /// a `mut` argument hands that slot's address to the callee, so the live
+    /// value is written back and the folding entries are dropped.
+    pub(crate) fn materialize_for_out(&mut self, name: &str, var: &VarInfo) {
+        self.literal_lets.remove(name);
+        self.alias_lets.remove(name);
+        self.nonneg_vars.remove(name);
+        if let Some(r) = var.reg {
+            // Pinned: the register holds the live copy, so spill it.
+            self.store_slot(var.offset, r);
+        }
+    }
+
+    /// Load the *address* of the storage behind argument `i` for a scalar
+    /// `mut` parameter, leaving it in RAX.
+    ///
+    /// The argument must be addressable: a variable, `a[i]`, or another `mut`
+    /// parameter (whose slot already holds an address to the original). A
+    /// literal or an arbitrary expression would leave nothing to write back
+    /// into, so those are rejected with a message that says why.
+    pub(crate) fn compile_out_arg(&mut self, a: &Expr, want: &Type, i: usize) -> Result<(), String> {
+        let check = |t: Type, span: Span| -> Result<(), String> {
+            if t != *want {
+                return Err(self.c.err(
+                    span,
+                    &format!(
+                        "argument {}: expected {} but got {}",
+                        i + 1,
+                        want.name(),
+                        t.name()
+                    ),
+                ));
+            }
+            Ok(())
+        };
+        match a {
+            Expr::Var(name, span) => {
+                let var = self.lookup(name).ok_or_else(|| {
+                    if self.const_ty(name).is_some() {
+                        self.c.err(
+                            *span,
+                            &format!("cannot write back to the constant '{name}'"),
+                        )
+                    } else {
+                        self.c.err(*span, &format!("undeclared variable: {name}"))
+                    }
+                })?;
+                let ty = var.ty.clone();
+                check(ty.clone(), *span)?;
+                if ty.is_array() {
+                    return Err(self.c.err(
+                        *span,
+                        "an array is already passed by reference; write its name without 'mut'",
+                    ));
+                }
+                if !var.mutable {
+                    return Err(self.c.err(
+                        *span,
+                        &format!(
+                            "cannot write back to '{name}': it is not a mutable variable"
+                        ),
+                    ));
+                }
+                if var.param_out {
+                    // The slot holds a pointer to the caller further up the
+                    // chain: forward the same pointer instead of its address.
+                    self.load_slot(var.offset, Reg::Rax);
+                } else {
+                    // Taking the address means the caller will write to the
+                    // slot, so any constant folding or register-only copy has
+                    // to be undone first: the slot must hold the live value.
+                    self.materialize_for_out(name, &var);
+                    self.c
+                        .asm
+                        .lea(Reg::Rax, Mem::base(Reg::Rbp, -(var.offset as i32)));
+                }
+                Ok(())
+            }
+            Expr::Index {
+                name,
+                index,
+                span,
+                ..
+            } => {
+                let var = self
+                    .lookup(name)
+                    .ok_or_else(|| self.c.err(*span, &format!("undeclared variable: {name}")))?;
+                if !var.ty.is_array() {
+                    return Err(self.c.err(*span, &format!("{name} is not an array")));
+                }
+                let elem = match var.ty {
+                    Type::IntArray(_) => Type::Int,
+                    _ => return Err(self.c.err(*span, "only 'integer[N]' elements can be passed to a 'mut' parameter")),
+                };
+                check(elem, *span)?;
+                if !var.mutable {
+                    return Err(self.c.err(
+                        *span,
+                        &format!("{name} is not mutable; declare the array without 'const'"),
+                    ));
+                }
+                self.compile_expr(index)?;
+                self.bounds_check(match var.ty {
+                    Type::IntArray(n) | Type::Array(n) => n,
+                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str => unreachable!(),
+                });
+                self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                self.array_base(&var, Reg::Rax);
+                self.c.asm.lea(Reg::Rax, Mem::index(Reg::Rax, Reg::Rcx, 8, 0));
+                Ok(())
+            }
+            other => Err(self.c.err(
+                other.span(),
+                "a 'mut' parameter needs somewhere to write back to: pass a variable or an array element",
+            )),
+        }
+    }
+
+    pub(crate) fn require_mut_array(&self, arg: &Expr, what: &str) -> Result<(), String> {
+        let name = match arg {
+            Expr::Var(n, _) => n,
+            _ => return Err(self.c.err(arg.span(), "an array variable is required")),
+        };
+        let var = self
+            .lookup(name)
+            .ok_or_else(|| self.c.err(arg.span(), "undeclared variable"))?;
+        if !var.ty.is_array() {
+            return Err(self.c.err(arg.span(), "an array is required"));
+        }
+        if !var.mutable {
+            return Err(self
+                .c
+                .err(arg.span(), &format!("{} requires a mutable array", what)));
+        }
+        Ok(())
+    }
+}

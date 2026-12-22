@@ -80,7 +80,7 @@ declare -A expected=(
     [compound]='22|7|0'
     [textops]='hello world|true|true|n=42|true|true|true|6|-1|01234'
     [bigframe]='42|7|99|0'
-    [conversions]='x|123|-45|0|0|0|0|0|7|9223372036854775807|-9223372036854775808|true|true|true|true|48|1|16|ff|0|ffffffffffffffff|beef|fffffffffffffffe|101|0|1010'
+    [conversions]='x|123|-45|7|0|7|0|0|7|9223372036854775807|-9223372036854775808|true|true|true|true|48|1|16|ff|0|ffffffffffffffff|beef|fffffffffffffffe|101|0|1010'
     [split]='4|[a][bb][][ccc]|[]|[a][b][]|[abc]|[a][b]|[no separator]|2|0|1|2|1'
     [compare]='true|true|false|true|true|true|true|true|true|true|true|true|if ok'
     [intarrays]='10|-20|40|406|107|7|499500'
