@@ -293,9 +293,11 @@ pub fn build(
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let dll_chars: u16 = match target {
+        // NX_COMPAT | DYNAMIC_BASE | HIGH_ENTROPY_VA
         Target::WinX64 => 0x0160,
-        // DYNAMIC_BASE: the code is position independent (RIP-relative).
-        Target::UefiX64 => 0x0040,
+        // NX_COMPAT | DYNAMIC_BASE: the code is position independent
+        // (RIP-relative) and the image needs no executable data/stack.
+        Target::UefiX64 => 0x0140,
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let (os_major, os_minor, sub_major, sub_minor) = match target {

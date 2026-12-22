@@ -1,11 +1,15 @@
 //! Minimal ELF64 executable writer for the linux-x64 target.
 //!
-//! The generated file is a static, position-fixed `ET_EXEC` image with two
-//! `PT_LOAD` segments: one read/execute segment holding the ELF headers and
-//! the code, and one read/write segment holding initialized data followed by
-//! `.bss` (zero-filled at load time because its memory size exceeds its file
-//! size). No interpreter, dynamic section or symbol table is emitted, so the
-//! kernel loads the image directly.
+//! The generated file is a static, position-fixed `ET_EXEC` image at base
+//! address 0x400000 (no PIE, so the kernel applies no ASLR to it) with three
+//! `PT_LOAD` segments plus `PT_GNU_STACK`:
+//!   1. read+execute: ELF headers and code,
+//!   2. read-only: text constants and other `.rdata`,
+//!   3. read+write: initialized data followed by `.bss` (zero-filled at load
+//!      time because its memory size exceeds its file size),
+//!   4. `PT_GNU_STACK` RW, so the stack is explicitly non-executable.
+//! No interpreter, dynamic section or symbol table is emitted, so the kernel
+//! loads the image directly.
 
 use std::collections::HashMap;
 

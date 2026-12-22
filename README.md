@@ -767,8 +767,20 @@ Notes:
   by the 1 MiB function frame budget.
 - Arrays are not first-class values; pass arrays by pointer or use
   `bytes[N]`/`integer[N]` stack buffers.
-- Enum types are `integer` aliases at run time; arbitrary integers are not
-  rejected when assigned to an enum-typed variable.
+- Enum types are `integer` aliases at run time. Bare integer literals are
+  rejected for enum-typed locals, globals and constants, but an arbitrary
+  integer expression can still be assigned to an enum-typed variable.
+- Linux output is a fixed-address non-PIE `ET_EXEC` at `0x400000` (no ASLR
+  for the image itself); Windows/UEFI PE images are RIP-relative with one
+  dummy base relocation in the read/write `.data` section, no IAT directory
+  (imports live in `.data`), checksum 0 and no CFG/CET/`.pdata` tables.
+  UEFI sets `NX_COMPAT | DYNAMIC_BASE` (0x0140) like Windows
+  (`NX_COMPAT | DYNAMIC_BASE | HIGH_ENTROPY_VA`, 0x0160).
+- Virtual address space per program: 128 MiB on `win-x64` and `linux-x64`
+  (64 MiB text arena + 64 MiB heap) and 16 MiB on `uefi-x64` (8 MiB + 8 MiB).
+  Constrained UEFI firmware may refuse a 16 MiB loader allocation, so very
+  large UEFI programs can fail to load there; only OVMF/EDK2 in QEMU has been
+  exercised.
 - Foreign tasks are `win-x64` only; Linux and UEFI have no dynamic loader.
 - No bitfields, no variadic task syntax, no top-level function-pointer
   initializers other than `null`, no threads, no debug info/DWARF/PDB, no
