@@ -22,6 +22,13 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::Ge, &format!("{label}_nonneg"));
         self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
         self.asm.label(&format!("{label}_nonneg"));
+        // Sleep takes a 32-bit DWORD: clamp to 0xFFFFFFFE ms so huge values
+        // neither wrap to 0 (no sleep) nor become INFINITE (hang forever).
+        self.asm.mov_ri(Reg::R11, 0xFFFF_FFFE_u32 as i64);
+        self.asm.cmp_rr(Reg::Rcx, Reg::R11);
+        self.asm.jcc(Cond::Le, &format!("{label}_clamped"));
+        self.asm.mov_rr(Reg::Rcx, Reg::R11);
+        self.asm.label(&format!("{label}_clamped"));
         self.call_import("kernel32.dll", "Sleep");
         self.epilogue();
         Ok(())

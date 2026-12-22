@@ -1,0 +1,7 @@
+# Windows Sleep takes a 32-bit DWORD: a delay of 2^32 ms must not wrap to
+# Sleep(0). The Windows suite starts this and expects it to still be
+# sleeping after a short wait (the delay is clamped to 0xFFFFFFFE ms).
+task main()
+    sleep(4294967296)
+    say("done")
+end

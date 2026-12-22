@@ -218,6 +218,15 @@ if ($c.Ok) {
     Check 'read_line buffer full continues' ($r.Text -eq $wantFull) $r.Text
 } else { Check 'read_line_full compiles' $false $c.Text }
 
+Write-Host '== sleep clamp (win-x64) =='
+$c = Compile (Join-Path $tests 'lang/sleep_clamp.lsg') (Join-Path $out 'sleep_clamp.exe')
+if ($c.Ok) {
+    $p = Start-Process -FilePath (Join-Path $out 'sleep_clamp.exe') -PassThru -WindowStyle Hidden
+    $exited = $p.WaitForExit(700)
+    if (-not $exited) { try { $p.Kill() } catch {} }
+    Check 'sleep clamps huge delays instead of wrapping to 0' (-not $exited) 'returned immediately'
+} else { Check 'sleep_clamp compiles' $false $c.Text }
+
 Write-Host '== filesystem, environment and time (win-x64) =='
 $env:LSGTEST = 'hello'
 $c = Compile (Join-Path $tests 'lang/fsenv.lsg') (Join-Path $out 'fsenv.exe')
