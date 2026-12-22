@@ -34,12 +34,12 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 Verified in this environment (Luasing 0.2.0):
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
-- `cargo test --release`: 20 checks passed, 0 failed (19 library unit tests + 1
+- `cargo test --release`: 21 checks passed, 0 failed (20 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **338 checks passed, 0 failed**
-  with QEMU/EDK2 installed (336 checks without QEMU: the two real UEFI boot
+- Windows/UEFI suite (`tests/run_tests.ps1`): **349 checks passed, 0 failed**
+  with QEMU/EDK2 installed (347 checks without QEMU: the two real UEFI boot
   checks are reported as an explicit SKIP).
-- Linux suite (`tests/run_tests_linux.sh`): **413 checks passed, 0 failed**,
+- Linux suite (`tests/run_tests_linux.sh`): **428 checks passed, 0 failed**,
   run natively on ubuntu-latest in CI and under WSL locally.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for pushes and pull requests, verifying the exact commit SHA
@@ -90,6 +90,24 @@ Options:
 If `-o` is omitted, the extension follows the target: `.exe` for Windows,
 `.efi` for UEFI, no suffix for Linux. Output is written only after successful
 compilation.
+
+CLI details:
+
+- Exit codes: `0` success; `2` usage errors (unknown/duplicate option, empty
+  `--output=`, a missing, unreadable or directory input, an output path that
+  would overwrite the input); `1` compilation and output-write errors.
+- Every argument is validated before acting: `lsgc --help --target bogus`
+  exits 2 instead of printing help, duplicate `--triton` is an error, and the
+  path after `-o` cannot start with `-`.
+- `lsgc foo --target linux-x64` (no `.lsg` suffix) would default the output to
+  `foo` itself; it fails with a message suggesting `-o`.
+- Output is written to a temporary file in the destination directory created
+  with an exclusive-create (`O_EXCL`/`CREATE_NEW`) random name, then renamed
+  over the target. A pre-planted symlink cannot redirect the write, and an
+  existing output becomes a regular file (its old inode and permissions are
+  not preserved; linux-x64 outputs are made 0755).
+- Diagnostics cap identifier-like runs in messages at 64 characters plus
+  `...`, so even a 1 MiB function name produces a bounded error.
 
 ## Targets
 

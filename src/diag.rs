@@ -31,6 +31,10 @@ impl Span {
 /// The span is clamped to the source and to UTF-8 character boundaries, so a
 /// malformed span from an internal caller can never panic the compiler.
 pub fn format_error(source: &str, span: Span, message: &str) -> String {
+    // A huge identifier must not turn a diagnostic into a megabyte dump:
+    // identifiers in messages are capped at 64 characters plus "...".
+    let message = truncate_long_words(message);
+    let message = message.as_str();
     let start = clamp_to_char_boundary(source, span.start.min(source.len()));
     let end = clamp_to_char_boundary(source, span.end.max(start).min(source.len()));
     // Line boundaries follow the lexer: LF terminates a line and CRLF
@@ -190,6 +194,32 @@ fn char_cells(c: char) -> usize {
     } else {
         1
     }
+}
+
+/// Cap every identifier-like run (ASCII alphanumerics and `_`) in a message
+/// to 64 characters, appending `...` when truncated.
+fn truncate_long_words(message: &str) -> String {
+    fn flush(run: &mut String, out: &mut String) {
+        if run.chars().count() > 64 {
+            out.extend(run.chars().take(64));
+            out.push_str("...");
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    }
+    let mut out = String::new();
+    let mut run = String::new();
+    for ch in message.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            run.push(ch);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(ch);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 fn clamp_to_char_boundary(source: &str, mut i: usize) -> usize {
@@ -665,5 +695,22 @@ mod tests {
             prefix_chars + 1,
             "{out}"
         );
+    }
+
+    #[test]
+    fn long_identifiers_are_truncated_in_diagnostics() {
+        let name = "a".repeat(100_000);
+        let source = format!("task main()
+    say({name}())
+end
+");
+        let start = source.find(&name).unwrap();
+        let out = format_error(
+            &source,
+            Span::new(start, start + name.len()),
+            &format!("unknown function: {name}"),
+        );
+        assert!(out.len() < 2048, "diagnostic too large: {}", out.len());
+        assert!(out.contains("..."), "{out}");
     }
 }

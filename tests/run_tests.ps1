@@ -430,6 +430,31 @@ Check 'cli invalid target before --help exit 2' ($r.Code -eq 2) "code=$($r.Code)
 Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'cli_hello.lsg') -Force
 $r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--target', 'linux-x64', '--target', 'win-x64')
 Check 'cli duplicate target exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @('--help', '--target', 'bogus')
+Check 'cli --help with invalid target exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @('--version', '--target', 'bogus')
+Check 'cli --version with invalid target exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--triton', '--triton')
+Check 'cli duplicate --triton exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--target', 'linux-x64', '--output=')
+Check 'cli empty --output= exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--target', 'linux-x64', '-o', '--triton')
+Check 'cli -o rejects option-like path exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @((Join-Path $out 'no_such_input.lsg'), '--target', 'linux-x64')
+Check 'cli missing input exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @($out, '--target', 'linux-x64')
+Check 'cli directory input exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'same_name') -Force
+$r = RunCli -cliArgs @((Join-Path $out 'same_name'), '--target', 'linux-x64')
+Check 'cli output same as input exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+Check 'cli output same as input suggests -o' (($r.Text -match 'same file') -and ($r.Text -match '-o')) $r.Text
+$hugeName = Join-Path $out 'huge_name.lsg'
+$bigText = "task main()`n    say(" + ('a' * 1048576) + "())`nend`n"
+[System.IO.File]::WriteAllText($hugeName, $bigText)
+$hugeErr = (& $lsgc $hugeName --target linux-x64 -o (Join-Path $out 'huge_name') 2>&1 | Out-String)
+$hugeCode = $LASTEXITCODE
+Check 'cli huge identifier exit 1' ($hugeCode -eq 1) "code=$hugeCode"
+Check 'cli huge identifier diagnostic under 2 KiB' ($hugeErr.Length -lt 2048) ("bytes=" + $hugeErr.Length)
 $r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--target=win-x64', ('--output=' + (Join-Path $out 'cli_hello.exe')))
 Check 'cli --output= compiles' ($r.Code -eq 0) $r.Text
 Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'ext_win.lsg') -Force

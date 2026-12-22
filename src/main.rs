@@ -67,17 +67,29 @@ fn main() {
         .output
         .clone()
         .unwrap_or_else(|| default_output(&opts.input, opts.target));
-    if opts.input.is_dir() {
-        fail(
+    match std::fs::metadata(&opts.input) {
+        Ok(m) if m.is_dir() => fail(
             &format!(
                 "{} is a directory, not a .lsg source file",
                 opts.input.display()
             ),
             2,
-        );
+        ),
+        Ok(_) => {}
+        Err(e) => fail(
+            &format!("could not read {}: {e}", opts.input.display()),
+            2,
+        ),
     }
     if same_file(&opts.input, &output) {
-        fail("the output cannot be the same file as the input", 2);
+        fail(
+            &format!(
+                "the output {} would be the same file as the input {}; pass another path with -o (source files normally end in .lsg)",
+                output.display(),
+                opts.input.display()
+            ),
+            2,
+        );
     }
     match compile_file_with_warnings(&opts.input, &output, opts.target, opts.triton) {
         Ok(warnings) => {
@@ -109,6 +121,8 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     let mut output: Option<PathBuf> = None;
     let mut target: Option<Target> = None;
     let mut triton = false;
+    let mut help = false;
+    let mut version = false;
     let mut end_of_options = false;
     let mut i = 0;
     while i < args.len() {
@@ -125,15 +139,29 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
             continue;
         };
         match text {
-            "-h" | "--help" => return Ok(Action::Help),
-            "-V" | "--version" => return Ok(Action::Version),
+            "-h" | "--help" => {
+                help = true;
+            }
+            "-V" | "--version" => {
+                version = true;
+            }
             "--" => {
                 end_of_options = true;
             }
             "-o" | "--output" => {
                 i += 1;
                 let value = args.get(i).ok_or("missing path after -o")?;
-                set_output(PathBuf::from(value), &mut output)?;
+                let path = PathBuf::from(value);
+                let looks_like_option = path
+                    .to_str()
+                    .map(|v| v.starts_with('-'))
+                    .unwrap_or(false);
+                if path.as_os_str().is_empty() || looks_like_option {
+                    return Err(
+                        "missing path after -o (a path cannot start with '-')".to_string()
+                    );
+                }
+                set_output(path, &mut output)?;
             }
             "--target" => {
                 i += 1;
@@ -144,13 +172,20 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
                 set_target(value, &mut target)?;
             }
             "--triton" => {
+                if triton {
+                    return Err("option --triton was specified twice".to_string());
+                }
                 triton = true;
             }
             _ if text.starts_with("--target=") => {
                 set_target(&text["--target=".len()..], &mut target)?;
             }
             _ if text.starts_with("--output=") => {
-                set_output(PathBuf::from(&text["--output=".len()..]), &mut output)?;
+                let value = &text["--output=".len()..];
+                if value.is_empty() {
+                    return Err("option --output needs a non-empty path".to_string());
+                }
+                set_output(PathBuf::from(value), &mut output)?;
             }
             _ if text.starts_with('-') => {
                 return Err(format!("unknown option: {text}"));
@@ -160,6 +195,13 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
             }
         }
         i += 1;
+    }
+    // --help / --version take effect only after every argument validated.
+    if help {
+        return Ok(Action::Help);
+    }
+    if version {
+        return Ok(Action::Version);
     }
     let input = input.ok_or("missing input file")?;
     let target = match target {
