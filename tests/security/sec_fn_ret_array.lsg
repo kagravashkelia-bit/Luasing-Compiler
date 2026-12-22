@@ -1,0 +1,7 @@
+task f() -> integer[2]
+    make a: integer[2] = zero
+    give a
+end
+task main()
+    f()
+end

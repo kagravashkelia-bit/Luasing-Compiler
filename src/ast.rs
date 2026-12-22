@@ -35,8 +35,8 @@ impl Type {
             Type::Real => "real".into(),
             Type::Bool => "boolean".into(),
             Type::Str => "text".into(),
-            Type::Array(n) => format!("bytes of {n}"),
-            Type::IntArray(n) => format!("integer array of {n}"),
+            Type::Array(n) => format!("bytes[{n}]"),
+            Type::IntArray(n) => format!("integer[{n}]"),
             Type::Struct(name, _) => name.clone(),
             Type::Fn(params, ret) => {
                 let ps: Vec<String> = params.iter().map(|p| p.name()).collect();

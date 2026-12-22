@@ -165,7 +165,7 @@ fn compile_inner(
             return Err(format_error(
                 source,
                 f.span,
-                "a function cannot return an array; return an 'integer' or use a 'mutable' buffer",
+                "a function cannot return an array; return an 'integer' or use a 'mut' array parameter",
             ));
         }
         let sig = FnSig {

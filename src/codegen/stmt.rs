@@ -310,8 +310,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     return Err(self.c.err(
                         value.span(),
                         &format!(
-                            "the array has size {} but {} elements were declared",
-                            got, n
+                            "the array type declares {} element(s) but the literal has {}",
+                            n, got
                         ),
                     ));
                 }

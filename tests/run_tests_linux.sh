@@ -273,6 +273,9 @@ declare -A rejects=(
     [sec_union_init]="initialize a union through its first field 'i'"
     [sec_ffi_dup_param]="duplicate parameter 'a'"
     [sec_ffi_empty_dll]="the DLL name after 'foreign' cannot be empty"
+    [sec_array_literal_size]='the array type declares 2 element(s) but the literal has 3'
+    [sec_cast_bytes_type]='cannot cast bytes[4] to integer'
+    [sec_fn_ret_array]="use a 'mut' array parameter"
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"

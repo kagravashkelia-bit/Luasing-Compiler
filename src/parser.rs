@@ -272,6 +272,14 @@ impl<'a> Parser<'a> {
             .span
     }
 
+    /// Source text of the token `ahead` positions from the current one.
+    fn token_text(&self, ahead: usize) -> &'a str {
+        let sp = self.peek_span(ahead);
+        let start = sp.start.min(self.source.len());
+        let end = sp.end.min(self.source.len());
+        &self.source[start..end]
+    }
+
     fn advance(&mut self) -> Token {
         let t = self.tokens[self.pos.min(self.tokens.len() - 1)].clone();
         if self.pos < self.tokens.len() - 1 {
@@ -632,6 +640,12 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::End) {
+                if self.token_text(1) == ":" {
+                    return Err(self.err(
+                        self.peek().span,
+                        "the word 'end' is reserved and cannot be a field name",
+                    ));
+                }
                 break;
             }
             let (fname, fspan) = self.take_ident("a field name")?;
@@ -740,6 +754,12 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::End) {
+                if self.token_text(1) == "=" {
+                    return Err(self.err(
+                        self.peek().span,
+                        "the word 'end' is reserved and cannot be an enum member name",
+                    ));
+                }
                 break;
             }
             let (mname, mspan) = self.take_ident("an enum member name")?;
@@ -1445,6 +1465,7 @@ impl<'a> Parser<'a> {
             }
             let was_pointer_target = self.pointer_target;
             self.pointer_target = true;
+            let inner_span = self.peek().span;
             let inner = self.ty();
             self.pointer_target = was_pointer_target;
             let inner = inner?;
@@ -1452,22 +1473,24 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::RBracket, "']' after the pointer element type")?;
             if inner == Type::Void {
                 return Err(self.err(
-                    self.peek().span,
+                    inner_span,
                     "a pointer cannot point to 'nothing'",
                 ));
             }
             if inner.is_array() {
                 return Err(self.err(
-                    self.peek().span,
+                    inner_span,
                     "a pointer cannot point to a whole array; use 'pointer' for raw bytes or 'pointer[integer]'",
                 ));
             }
             return Ok(Type::Ptr(Box::new(inner)));
         }
-        if self.eat(TokenKind::Bytes) {
+        if self.is(&TokenKind::Bytes) {
+            let bytes_span = self.peek().span;
+            self.advance();
             if !self.eat(TokenKind::LBracket) {
                 return Err(self.err(
-                    self.peek().span,
+                    bytes_span,
                     "the 'bytes of N' syntax was removed; use 'bytes[N]'",
                 ));
             }
@@ -1526,7 +1549,7 @@ impl<'a> Parser<'a> {
                 if ret.is_array() {
                     return Err(self.err(
                         rspan,
-                        "a task type cannot return an array; return an 'integer' or use a 'mutable' buffer",
+                        "a task type cannot return an array; return an 'integer' or use a 'mut' array parameter",
                     ));
                 }
             }
@@ -2714,13 +2737,13 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Zero => Err(self.err(
                 tok.span,
-                "'zero' is only valid as an array initializer: 'bytes[N] b = zero'",
+                "'zero' is not a value; it initializes a whole variable: 'make b: bytes[N] = zero' (also valid for arrays, records and scalars)",
             )),
             other => {
                 let found = describe(&other);
                 let hint = match other {
                     TokenKind::And | TokenKind::Or => {
-                        " the 'and'/'or' keywords were removed; use '&&'/'||'"
+                        " 'and'/'or' are boolean operators, not values; write a condition like 'a and b' (or use '&&'/'||')"
                     }
                     TokenKind::Is
                     | TokenKind::Equal
@@ -2905,5 +2928,84 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::Colon => "':'".into(),
         TokenKind::Newline => "a newline".into(),
         TokenKind::Eof => "end of file".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parse `src` and return (error text, line, caret column, source line).
+    fn parse_err(src: &str) -> (String, String, String) {
+        let tokens = crate::lexer::lex(src).expect("source must lex");
+        let err = parse(tokens, src).expect_err("source must fail to parse");
+        let source_line = err
+            .lines()
+            .find(|l| l.contains(" | ") && !l.trim_start().starts_with('|'))
+            .or_else(|| err.lines().find(|l| l.contains(" | ")))
+            .unwrap_or("")
+            .to_string();
+        let caret_line = err
+            .lines()
+            .find(|l| l.contains('^'))
+            .unwrap_or("")
+            .to_string();
+        (err, source_line, caret_line)
+    }
+
+    /// Text of `src` under the caret in a rendered diagnostic.
+    fn caret_text(err: &str, src_line: &str, caret_line: &str, len: usize) -> String {
+        let _ = err;
+        let col = caret_line.find('^').expect("caret line");
+        let start = col.min(src_line.len());
+        let end = (start + len).min(src_line.len());
+        src_line[start..end].to_string()
+    }
+
+    #[test]
+    fn spans_point_at_the_offending_token() {
+        // `bytes` without [N]: caret on `bytes`, not on `=`.
+        let (e, line, caret) = parse_err("task main()\n    make b: bytes = zero\nend\n");
+        assert!(e.contains("bytes[N]"), "{e}");
+        assert_eq!(caret_text(&e, &line, &caret, 5), "bytes");
+
+        // `pointer[nothing]`: caret on `nothing`, not on `=`.
+        let (e, line, caret) = parse_err("task main()\n    make p: pointer[nothing] = null\nend\n");
+        assert!(e.contains("cannot point to 'nothing'"), "{e}");
+        assert_eq!(caret_text(&e, &line, &caret, 7), "nothing");
+
+        // `case F.a` with an unknown member: caret on the member, not newline.
+        let (e, line, caret) = parse_err(
+            "enum E\n    a = 3\nend\ntask main()\n    match 1\n        case E.b\n            say(1)\n    end\nend\n",
+        );
+        assert!(e.contains("unknown enum value E.b"), "{e}");
+        assert_eq!(caret_text(&e, &line, &caret, 1), "b");
+    }
+
+    #[test]
+    fn messages_do_not_recommend_rejected_syntax() {
+        let (e, _, _) = parse_err("task main()\n    say(zero)\nend\n");
+        assert!(e.contains("make b: bytes[N] = zero"), "{e}");
+        assert!(!e.contains("'bytes[N] b = zero'"), "{e}");
+
+        let (e, _, _) = parse_err("task main()\n    say(and)\nend\n");
+        assert!(e.contains("boolean operators, not values"), "{e}");
+        assert!(!e.contains("were removed"), "{e}");
+
+        let (e, _, _) = parse_err("task main()\n    make t: task() -> integer[2] = null\nend\n");
+        assert!(e.contains("use a 'mut' array parameter"), "{e}");
+        assert!(!e.contains("'mutable'"), "{e}");
+
+        let (e, _, _) = parse_err("record R\n    end: integer\nend\n");
+        assert!(e.contains("cannot be a field name"), "{e}");
+
+        let (e, _, _) = parse_err("enum E\n    end = 1\nend\n");
+        assert!(e.contains("cannot be an enum member name"), "{e}");
+    }
+
+    #[test]
+    fn type_names_use_bracket_syntax() {
+        assert_eq!(Type::Array(4).name(), "bytes[4]");
+        assert_eq!(Type::IntArray(4).name(), "integer[4]");
     }
 }

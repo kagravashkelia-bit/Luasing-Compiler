@@ -1,0 +1,4 @@
+task main()
+    make b: bytes[4] = zero
+    say(b as integer)
+end
