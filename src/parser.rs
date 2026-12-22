@@ -91,6 +91,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         source,
         pos: 0,
         depth: 0,
+        unary_depth: 0,
         type_depth: 0,
         last_expr_depth: 0,
         prelude: false,
@@ -124,6 +125,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             source,
             pos: 0,
             depth: 0,
+            unary_depth: 0,
             type_depth: 0,
             last_expr_depth: 0,
             prelude: true,
@@ -235,6 +237,9 @@ struct Parser<'a> {
     source: &'a str,
     pos: usize,
     depth: usize,
+    /// Recursion depth of `unary()` (parentheses, unary operators): kept
+    /// separate from block nesting so 96 blocks really means 96 blocks.
+    unary_depth: usize,
     /// Current recursive type nesting depth (`pointer`, `task` types).
     type_depth: usize,
     /// Effective depth of the most recently parsed expression tree.
@@ -258,6 +263,20 @@ struct Parser<'a> {
     /// Canonical enum name when the type just parsed by `ty()` is an enum
     /// (or an alias of one); `Type::Int` otherwise.
     last_type_enum: Option<String>,
+}
+
+/// Type-position hint for reserved words that name types in other
+/// languages (or their Spanish translations).
+fn reserved_type_hint(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "i64" | "u64" | "i32" | "u32" | "u8" | "usize" | "entero" => {
+            "use 'integer' as the type name"
+        }
+        "bool" | "booleano" => "use 'boolean' as the type name",
+        "str" | "texto" => "use 'text' as the type name",
+        "void" | "nada" => "use 'nothing' as the return type",
+        _ => return None,
+    })
 }
 
 impl<'a> Parser<'a> {
@@ -293,6 +312,13 @@ impl<'a> Parser<'a> {
     }
 
     fn take_ident(&mut self, what: &str) -> Result<(String, Span), String> {
+        if let TokenKind::Reserved(w) = self.peek().kind {
+            let span = self.peek().span;
+            return Err(self.err(
+                span,
+                &format!("'{w}' is a reserved word and cannot be used as a name"),
+            ));
+        }
         let t = self.advance();
         match t.kind {
             TokenKind::Ident(name) => Ok((name, t.span)),
@@ -371,6 +397,18 @@ impl<'a> Parser<'a> {
 
     fn leave(&mut self) {
         self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn enter_unary(&mut self, span: Span) -> Result<(), String> {
+        self.unary_depth += 1;
+        if self.unary_depth > MAX_DEPTH {
+            return Err(self.err(span, "nesting too deep (compiler limit: 96)"));
+        }
+        Ok(())
+    }
+
+    fn leave_unary(&mut self) {
+        self.unary_depth = self.unary_depth.saturating_sub(1);
     }
 
     /// Record the effective depth of a just-built expression node and reject
@@ -526,6 +564,17 @@ impl<'a> Parser<'a> {
                 globals.push(g);
                 continue;
             }
+            if let TokenKind::Reserved(w) = self.peek().kind {
+                let span = self.peek().span;
+                let hint = crate::lexer::old_keyword_hint(w).or_else(|| reserved_type_hint(w));
+                return Err(self.err(
+                    span,
+                    &match hint {
+                        Some(h) => format!("the word '{w}' is reserved; {h}"),
+                        None => format!("the word '{w}' is reserved and cannot be used here"),
+                    },
+                ));
+            }
             if !self.is(&TokenKind::Fn) {
                 let t = self.peek();
                 return Err(self.err(
@@ -597,6 +646,9 @@ impl<'a> Parser<'a> {
                 let (v, _) = self.signed_int_literal("an integer literal")?;
                 items.push(v);
                 if !self.eat(TokenKind::Comma) {
+                    break;
+                }
+                if self.is(&TokenKind::RBracket) {
                     break;
                 }
             }
@@ -1413,6 +1465,16 @@ impl<'a> Parser<'a> {
 
     fn ty_inner(&mut self) -> Result<Type, String> {
         self.last_type_enum = None;
+        if let TokenKind::Reserved(w) = self.peek().kind {
+            let span = self.peek().span;
+            return Err(match reserved_type_hint(w) {
+                Some(h) => self.err(span, h),
+                None => self.err(
+                    span,
+                    &format!("'{w}' is a reserved word and cannot be used as a type"),
+                ),
+            });
+        }
         if self.eat(TokenKind::Integer) {
             // `integer[N]` is a stack array of 64-bit integers.
             if self.eat(TokenKind::LBracket) {
@@ -1537,6 +1599,9 @@ impl<'a> Parser<'a> {
                         return Err(self.err(pspan, "at most 4 parameters per task type"));
                     }
                     if !self.eat(TokenKind::Comma) {
+                        break;
+                    }
+                    if self.is(&TokenKind::RParen) {
                         break;
                     }
                 }
@@ -1888,8 +1953,26 @@ impl<'a> Parser<'a> {
                 Expr::Var(name, _) => Target::Var(name),
                 Expr::Index { name, index, .. } => Target::Index(name, *index),
                 Expr::Deref(inner, _) => Target::Deref(*inner),
-                Expr::Field { base, field, .. } => Target::Field(*base, field),
-                Expr::IndexPost { .. } => Target::Store(expr),
+                Expr::Field { base, field, .. } => {
+                    if !Self::is_lvalue_expr(&base) {
+                        return Err(self.err(
+                            base.span(),
+                            "cannot assign to a field of a temporary value; store it in a variable first",
+                        ));
+                    }
+                    Target::Field(*base, field)
+                }
+                e @ Expr::IndexPost { .. } => {
+                    if let Expr::IndexPost { base, .. } = &e {
+                        if !Self::is_lvalue_expr(base) {
+                            return Err(self.err(
+                                base.span(),
+                                "cannot assign through a temporary value; store it in a variable first",
+                            ));
+                        }
+                    }
+                    Target::Store(e)
+                }
                 other => {
                     return Err(self.err(
                         other.span(),
@@ -2080,6 +2163,9 @@ impl<'a> Parser<'a> {
                     if !self.eat(TokenKind::Comma) {
                         break;
                     }
+                    if self.is(&TokenKind::Newline) {
+                        break;
+                    }
                 }
                 self.line_end("after a 'case' label")?;
                 let body = self.block_until(&[
@@ -2160,6 +2246,7 @@ impl<'a> Parser<'a> {
                         source: self.source,
                         pos: 0,
                         depth: self.depth,
+                        unary_depth: 0,
                         type_depth: self.type_depth,
                         last_expr_depth: 0,
                         prelude: self.prelude,
@@ -2497,9 +2584,19 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
+    /// True when `e` can be the base of an assignment target.
+    fn is_lvalue_expr(e: &Expr) -> bool {
+        match e {
+            Expr::Var(..) | Expr::Index { .. } | Expr::Deref(..) => true,
+            Expr::Field { base, .. } => Self::is_lvalue_expr(base),
+            Expr::IndexPost { base, .. } => Self::is_lvalue_expr(base),
+            _ => false,
+        }
+    }
+
     fn unary(&mut self) -> Result<Expr, String> {
         let start = self.peek().span;
-        self.enter(start)?;
+        self.enter_unary(start)?;
         if self.eat(TokenKind::Minus) {
             // `-9223372036854775808` is the one negative literal that does
             // not fit as a positive `i64`: consume it directly as INT64_MIN.
@@ -2507,14 +2604,14 @@ impl<'a> Parser<'a> {
                 let tok = self.advance();
                 let span = start.join(tok.span);
                 self.expr_node_depth(1, span)?;
-                self.leave();
+                self.leave_unary();
                 return Ok(Expr::Int(i64::MIN, span));
             }
             let e = self.unary()?;
             let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
             self.expr_node_depth(child_depth + 1, span)?;
-            self.leave();
+            self.leave_unary();
             return Ok(Expr::Unary {
                 op: UnOp::Neg,
                 expr: Box::new(e),
@@ -2526,7 +2623,7 @@ impl<'a> Parser<'a> {
             let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
             self.expr_node_depth(child_depth + 1, span)?;
-            self.leave();
+            self.leave_unary();
             return Ok(Expr::Unary {
                 op: UnOp::Not,
                 expr: Box::new(e),
@@ -2539,7 +2636,7 @@ impl<'a> Parser<'a> {
             let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
             self.expr_node_depth(child_depth + 1, span)?;
-            self.leave();
+            self.leave_unary();
             return Ok(Expr::Deref(Box::new(e), span));
         }
         if self.eat(TokenKind::Amp) {
@@ -2548,12 +2645,12 @@ impl<'a> Parser<'a> {
             let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
             self.expr_node_depth(child_depth + 1, span)?;
-            self.leave();
+            self.leave_unary();
             return Ok(Expr::AddrOf(Box::new(e), span));
         }
         let e = self.primary()?;
         let e = self.postfix(e)?;
-        self.leave();
+        self.leave_unary();
         Ok(e)
     }
 
@@ -2610,6 +2707,16 @@ impl<'a> Parser<'a> {
         let tok = self.advance();
         self.last_expr_depth = 1;
         match tok.kind {
+            TokenKind::Reserved(w) => {
+                let hint = crate::lexer::old_keyword_hint(w).or_else(|| reserved_type_hint(w));
+                Err(self.err(
+                    tok.span,
+                    &match hint {
+                        Some(h) => format!("the word '{w}' is reserved; {h}"),
+                        None => format!("the word '{w}' is reserved and cannot be used here"),
+                    },
+                ))
+            }
             TokenKind::Int(v) => Ok(Expr::Int(v, tok.span)),
             TokenKind::IntMin => Err(self.err(
                 tok.span,
@@ -2715,6 +2822,9 @@ impl<'a> Parser<'a> {
                     items.push(self.expr()?);
                     max_item_depth = max_item_depth.max(self.last_expr_depth);
                     if !self.eat(TokenKind::Comma) {
+                        break;
+                    }
+                    if self.is(&TokenKind::RBracket) {
                         break;
                     }
                 }
@@ -2927,6 +3037,7 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::Arrow => "'->'".into(),
         TokenKind::Colon => "':'".into(),
         TokenKind::Newline => "a newline".into(),
+        TokenKind::Reserved(w) => format!("the reserved word '{w}'"),
         TokenKind::Eof => "end of file".into(),
     }
 }

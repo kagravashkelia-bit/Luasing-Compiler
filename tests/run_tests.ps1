@@ -136,6 +136,7 @@ $lang = [ordered]@{
     'enum_alias' = @('3', '7', '10', '20', '10');
     'initializers' = @('3', '7', '7', '5', 'hi', '0', '0', 'false', '0', 'true', '9');
     'and_or_not' = @('false', 'false', 'true', 'false', 'true', '42');
+    'trailing_commas' = @('3', '7', '6', '9', 'true');
     'real_format' = @('1.7976931348623157e+308', '4.9406564584124654e-324', '-1.7976931348623157e+308', '1e-300', '1e+308', '1e+16', '0.0001', '-0', '1.2345678901234567e+20', '2.2250738585072009e-308', 'NaN', 'inf', '-inf');
     'utf8_invalid' = @('2', '255', '97', '1', '255', 'a', '1', '2', '128', '97', '128', '1', '3', '195', '40', '120', '2', 'x', '(', '3', '3', '128', '128', '97', '2', '97', '195', '195', '0', '3', '237', '160', '128', '2', '225', '128512', '1', '6', '192', '128', '244', '128', '1', '255', 'SECRET-0123456789-abcdefghij');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
@@ -338,7 +339,13 @@ $rejects = [ordered]@{
     'sec_ffi_empty_dll' = "the DLL name after 'foreign' cannot be empty";
     'sec_array_literal_size' = 'the array type declares 2 element(s) but the literal has 3';
     'sec_cast_bytes_type' = 'cannot cast bytes[4] to integer';
-    'sec_fn_ret_array' = "use a 'mut' array parameter"
+    'sec_fn_ret_array' = "use a 'mut' array parameter";
+    'sec_reserved_name' = "'bool' is a reserved word and cannot be used as a name";
+    'sec_foreign_type' = "use 'boolean' as the type name";
+    'sec_underscore' = 'underscores in numeric literals must be between two digits';
+    'sec_real_underflow' = 'real literal underflows (out of range)';
+    'sec_temp_assign' = 'cannot assign to a field of a temporary value';
+    'sec_unicode_ident' = 'identifiers are ASCII only'
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"

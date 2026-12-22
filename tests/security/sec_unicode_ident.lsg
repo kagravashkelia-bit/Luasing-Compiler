@@ -1,0 +1,4 @@
+task main()
+    make año: integer = 1
+    say(año)
+end

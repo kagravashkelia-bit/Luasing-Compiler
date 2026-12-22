@@ -1,0 +1,4 @@
+task main()
+    make x: bool = true
+    say(x)
+end

@@ -24,6 +24,12 @@ pub enum TokenKind {
     /// A `"""..."""` literal: the parts are literal text, and each
     /// `{ expression }` is parsed as source when the compiler expands it.
     StrTemplate(Vec<TemplatePart>),
+    /// A word that is reserved but not a current keyword: old keyword
+    /// spellings (`let`, `if`, ...), foreign type names (`bool`, `i64`, ...)
+    /// and dead tokens. The parser decides between a type hint (in type
+    /// position), an old-keyword hint (in statement position) and a plain
+    /// "reserved word" error (in name position).
+    Reserved(&'static str),
     Function,
     Make,
     Record,
@@ -172,6 +178,55 @@ pub fn canonical_keyword_name(kind: &TokenKind) -> Option<&'static str> {
 
 /// Replacement hint for removed keywords (old English or Spanish names).
 /// Every hint names the current Luasing syntax directly.
+/// Words that cannot be used as identifiers: old keyword spellings, type
+/// names from other languages and the removed Spanish keywords.
+pub fn reserved_word(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "let" => "let",
+        "var" => "var",
+        "variable" => "variable",
+        "function" => "function",
+        "fn" => "fn",
+        "funcion" => "funcion",
+        "return" => "return",
+        "returns" => "returns",
+        "devuelve" => "devuelve",
+        "devolver" => "devolver",
+        "if" => "if",
+        "si" => "si",
+        "else" => "else",
+        "sino" => "sino",
+        "loop" => "loop",
+        "repetir" => "repetir",
+        "i64" => "i64",
+        "u64" => "u64",
+        "i32" => "i32",
+        "u32" => "u32",
+        "u8" => "u8",
+        "usize" => "usize",
+        "bool" => "bool",
+        "str" => "str",
+        "void" => "void",
+        "fin" => "fin",
+        "constante" => "constante",
+        "como" => "como",
+        "mientras" => "mientras",
+        "salir" => "salir",
+        "continuar" => "continuar",
+        "verdadero" => "verdadero",
+        "falso" => "falso",
+        "es" => "es",
+        "menor" => "menor",
+        "mayor" => "mayor",
+        "todos" => "todos",
+        "entero" => "entero",
+        "booleano" => "booleano",
+        "texto" => "texto",
+        "nada" => "nada",
+        _ => return None,
+    })
+}
+
 pub fn old_keyword_hint(word: &str) -> Option<&'static str> {
     Some(match word {
         "let" | "var" | "variable" => "use 'make' to declare a variable",
@@ -210,7 +265,18 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
         format_error(_src, Span::new(start, end), message)
     };
     let bytes = source.as_bytes();
-    let mut i = if source.starts_with('﻿') { 3 } else { 0 };
+    if let Some(pos) = bytes.iter().position(|&b| b == 0) {
+        return Err(format_error(
+            source,
+            Span::new(pos, pos + 1),
+            "NUL bytes cannot appear in source text; use 'bytes[N]' for binary data",
+        ));
+    }
+    let mut i = if source.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        3
+    } else {
+        0
+    };
     let mut tokens = Vec::new();
         while i < bytes.len() {
         let ch = source[i..].chars().next().unwrap();
@@ -251,8 +317,12 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
                 }
             }
             let text = &source[start..i];
-            if let Some(hint) = old_keyword_hint(text) {
-                return Err(keyword_hint(source, start, i, hint));
+            if let Some(word) = reserved_word(text) {
+                tokens.push(Token {
+                    kind: TokenKind::Reserved(word),
+                    span: Span::new(start, i),
+                });
+                continue;
             }
             let kind = match text {
                 "task" => TokenKind::Fn,
@@ -382,16 +452,37 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
             }
             let digits_start = i;
             let mut any = false;
+            let digit_ok = |b: u8, radix: u32| -> bool {
+                let d = match b {
+                    b'0'..=b'9' => (b - b'0') as u32,
+                    b'a'..=b'f' => (b - b'a' + 10) as u32,
+                    b'A'..=b'F' => (b - b'A' + 10) as u32,
+                    _ => return false,
+                };
+                d < radix
+            };
             while i < bytes.len() {
                 let b = bytes[i];
+                if b == b'_' {
+                    let prev_ok = i > digits_start && digit_ok(bytes[i - 1], radix);
+                    let next_ok = bytes
+                        .get(i + 1)
+                        .map(|&n| digit_ok(n, radix))
+                        .unwrap_or(false);
+                    if !prev_ok || !next_ok {
+                        return Err(format_error(
+                            source,
+                            Span::new(i, i + 1),
+                            "underscores in numeric literals must be between two digits",
+                        ));
+                    }
+                    i += 1;
+                    continue;
+                }
                 let digit = match b {
                     b'0'..=b'9' => (b - b'0') as u32,
                     b'a'..=b'f' => (b - b'a' + 10) as u32,
                     b'A'..=b'F' => (b - b'A' + 10) as u32,
-                    b'_' => {
-                        i += 1;
-                        continue;
-                    }
                     _ => break,
                 };
                 if digit >= radix {
@@ -427,7 +518,22 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
                 while k < bytes.len() {
                     let b = bytes[k];
                     match b {
-                        b'0'..=b'9' | b'_' => k += 1,
+                        b'0'..=b'9' => k += 1,
+                        b'_' => {
+                            let prev_ok = k > 0 && bytes[k - 1].is_ascii_digit();
+                            let next_ok = bytes
+                                .get(k + 1)
+                                .map(|n| n.is_ascii_digit())
+                                .unwrap_or(false);
+                            if !prev_ok || !next_ok {
+                                return Err(format_error(
+                                    source,
+                                    Span::new(k, k + 1),
+                                    "underscores in numeric literals must be between two digits",
+                                ));
+                            }
+                            k += 1;
+                        }
                         b'.' if !seen_dot && !seen_exp => {
                             seen_dot = true;
                             k += 1;
@@ -455,6 +561,21 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
                         Span::new(start, k),
                         "real literal is not finite (out of range)",
                     ));
+                }
+                if val == 0.0 {
+                    // Underflow: a non-zero mantissa that rounds to zero is
+                    // an error, symmetric with overflow.
+                    let mantissa = text
+                        .split(|c| c == 'e' || c == 'E')
+                        .next()
+                        .unwrap_or("");
+                    if mantissa.chars().any(|c| ('1'..='9').contains(&c)) {
+                        return Err(format_error(
+                            source,
+                            Span::new(start, k),
+                            "real literal underflows (out of range)",
+                        ));
+                    }
                 }
                 tokens.push(Token {
                     kind: TokenKind::RealLit(val),
@@ -532,6 +653,13 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
                 }
                 if c == '\n' {
                     break;
+                }
+                if (c as u32) < 0x20 && c != '\t' || c == '\u{7f}' {
+                    return Err(format_error(
+                        source,
+                        Span::new(i, i + c.len_utf8()),
+                        "raw control characters are not allowed in text literals; use an escape sequence",
+                    ));
                 }
                 if c == '\\' {
                     if i + 1 >= bytes.len() {
@@ -617,11 +745,20 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
                 ))
             }
             _ => {
+                if ch.is_alphabetic() {
+                    return Err(format_error(
+                        source,
+                        Span::new(i, i + ch.len_utf8()),
+                        &format!(
+                            "identifiers are ASCII only; '{ch}' cannot be used in a name"
+                        ),
+                    ));
+                }
                 return Err(format_error(
                     source,
                     Span::new(i, i + ch.len_utf8()),
                     &format!("unexpected character {ch:?}"),
-                ))
+                ));
             }
         };
         i += used;
@@ -932,12 +1069,41 @@ mod tests {
                 lex(replacement).is_ok(),
                 "replacement {replacement} must be accepted by the lexer"
             );
-            let err = lex(old).expect_err(old);
+            // In statement position the parser reports the old-keyword hint.
+            let src = format!("task main()
+    {old} x: integer = 1
+end
+");
+            let tokens = lex(&src).expect("reserved words lex as tokens");
+            let err = crate::parser::parse(tokens, &src).expect_err(old);
             assert!(
                 err.contains(replacement),
                 "error for {old} should mention {replacement}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn reserved_words_lex_as_reserved_tokens() {
+        let tokens = lex("bool").expect("reserved words lex as tokens");
+        assert!(matches!(tokens[0].kind, TokenKind::Reserved("bool")));
+        let tokens = lex("let").expect("old keywords lex as tokens");
+        assert!(matches!(tokens[0].kind, TokenKind::Reserved("let")));
+        // The parser uses the type hint only in type position and a plain
+        // reserved-word error in name position.
+        let src = "task main()
+    make bool: integer = 1
+end
+";
+        let err = crate::parser::parse(lex(src).unwrap(), src).expect_err("name position");
+        assert!(err.contains("reserved word"), "{err}");
+        assert!(!err.contains("boolean"), "{err}");
+        let src = "task main()
+    make x: bool = true
+end
+";
+        let err = crate::parser::parse(lex(src).unwrap(), src).expect_err("type position");
+        assert!(err.contains("use 'boolean' as the type name"), "{err}");
     }
 
     #[test]

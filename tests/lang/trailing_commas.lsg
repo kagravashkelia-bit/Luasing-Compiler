@@ -1,0 +1,24 @@
+# Trailing commas are accepted in array literals, calls, constructors,
+# parameter lists, task types and case lists.
+record P
+    a: integer
+    b: integer
+end
+task add(a: integer, b: integer,) -> integer
+    give a + b
+end
+task main()
+    make arr: integer[3] = [1, 2, 3,]
+    say(arr[2])
+    say(add(3, 4,))
+    make p: P = P(5, 6,)
+    say(p.b)
+    match 2
+        case 1, 2,
+            say(9)
+        otherwise
+            say(0)
+    end
+    make t: task(integer,) -> integer = null
+    say(t == null)
+end

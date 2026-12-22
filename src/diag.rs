@@ -453,7 +453,12 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         return Some("add at least `task main()`".to_string());
     }
     if lower.contains("reserved") {
-        return Some("rename it; built-in names cannot be redefined".to_string());
+        if let Some(q) = quoted {
+            if let Some(hint) = crate::lexer::old_keyword_hint(q) {
+                return Some(hint.to_string());
+            }
+        }
+        return Some("rename it; keywords and built-in names cannot be reused".to_string());
     }
     if lower.contains("source file exceeds") {
         return Some("split the program into smaller source files".to_string());

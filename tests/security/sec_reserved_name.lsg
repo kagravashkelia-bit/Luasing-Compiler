@@ -1,0 +1,4 @@
+task main()
+    make bool: integer = 1
+    say(bool)
+end

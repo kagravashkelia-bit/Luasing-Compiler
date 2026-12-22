@@ -1,0 +1,6 @@
+record P
+    a: integer
+end
+task main()
+    P(1).a = 9
+end
