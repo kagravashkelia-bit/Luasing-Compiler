@@ -53,29 +53,137 @@ impl<'a> RuntimeGen<'a> {
         Ok(())
     }
 
-    /// `__rt_strlen(rcx = text) -> rax = number of UTF-8 code points`.
+    /// `__rt_utf8_seqlen(rax = pointer to a non-NUL byte) -> rax = 1..4`.
+    /// The single UTF-8 validator shared by `strlen`, `utf8_offset`,
+    /// `text_index` and `index_of`, with the same acceptance rules as the
+    /// UEFI console (`src/runtime/uefi.rs`): a valid 2/3/4-byte sequence
+    /// advances its full length; overlong forms (`C0/C1`, `E0 80..9F`,
+    /// `F0 80..8F`), UTF-16 surrogates (`ED A0..BF`), values above U+10FFFF
+    /// (`F4 90..`), stray continuation bytes, invalid lead bytes and
+    /// truncated sequences all count as ONE 1-byte character holding that
+    /// raw byte, so callers never look past the text and never lose data.
+    /// Clobbers only RAX and RDX.
+    pub(crate) fn emit_utf8_seqlen(&mut self) -> Result<(), String> {
+        let one = "__rt_utf8_seqlen_one";
+        let two = "__rt_utf8_seqlen_two";
+        let three = "__rt_utf8_seqlen_three";
+        let four = "__rt_utf8_seqlen_four";
+        self.asm.label("__rt_utf8_seqlen");
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 0));
+        self.asm.cmp_ri(Reg::Rdx, 0xC2);
+        self.asm.jcc(Cond::B, one); // ASCII, continuation, C0/C1
+        self.asm.cmp_ri(Reg::Rdx, 0xDF);
+        self.asm.jcc(Cond::Be, two);
+        self.asm.cmp_ri(Reg::Rdx, 0xEF);
+        self.asm.jcc(Cond::Be, three);
+        self.asm.cmp_ri(Reg::Rdx, 0xF4);
+        self.asm.jcc(Cond::Be, four);
+        // Fall through: 0xF5..0xFF is not a valid lead byte.
+        self.asm.label(one);
+        self.asm.mov_ri(Reg::Rax, 1);
+        self.asm.ret();
+        // 2-byte: 110xxxxx 10xxxxxx.
+        self.asm.label(two);
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 1));
+        self.asm.cmp_ri(Reg::Rdx, 0x80);
+        self.asm.jcc(Cond::B, one); // includes the NUL terminator
+        self.asm.cmp_ri(Reg::Rdx, 0xBF);
+        self.asm.jcc(Cond::A, one);
+        self.asm.mov_ri(Reg::Rax, 2);
+        self.asm.ret();
+        // 3-byte: 1110xxxx 10xxxxxx 10xxxxxx, rejecting overlong (E0) and
+        // surrogates (ED).
+        self.asm.label(three);
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 1));
+        self.asm.cmp_ri(Reg::Rdx, 0x80);
+        self.asm.jcc(Cond::B, one);
+        self.asm.cmp_ri(Reg::Rdx, 0xBF);
+        self.asm.jcc(Cond::A, one);
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 0));
+        self.asm.cmp_ri(Reg::Rdx, 0xE0);
+        self.asm.jcc(Cond::Ne, "__rt_utf8_seqlen_three_not_e0");
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 1));
+        self.asm.cmp_ri(Reg::Rdx, 0xA0);
+        self.asm.jcc(Cond::B, one);
+        self.asm.jmp_label("__rt_utf8_seqlen_three_b1_ok");
+        self.asm.label("__rt_utf8_seqlen_three_not_e0");
+        self.asm.cmp_ri(Reg::Rdx, 0xED);
+        self.asm.jcc(Cond::Ne, "__rt_utf8_seqlen_three_b1_ok");
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 1));
+        self.asm.cmp_ri(Reg::Rdx, 0xA0);
+        self.asm.jcc(Cond::Ae, one);
+        self.asm.label("__rt_utf8_seqlen_three_b1_ok");
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 2));
+        self.asm.cmp_ri(Reg::Rdx, 0x80);
+        self.asm.jcc(Cond::B, one);
+        self.asm.cmp_ri(Reg::Rdx, 0xBF);
+        self.asm.jcc(Cond::A, one);
+        self.asm.mov_ri(Reg::Rax, 3);
+        self.asm.ret();
+        // 4-byte: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx, rejecting overlong
+        // (F0) and anything above U+10FFFF (F4).
+        self.asm.label(four);
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 1));
+        self.asm.cmp_ri(Reg::Rdx, 0x80);
+        self.asm.jcc(Cond::B, one);
+        self.asm.cmp_ri(Reg::Rdx, 0xBF);
+        self.asm.jcc(Cond::A, one);
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 0));
+        self.asm.cmp_ri(Reg::Rdx, 0xF0);
+        self.asm.jcc(Cond::Ne, "__rt_utf8_seqlen_four_not_f0");
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 1));
+        self.asm.cmp_ri(Reg::Rdx, 0x90);
+        self.asm.jcc(Cond::B, one);
+        self.asm.jmp_label("__rt_utf8_seqlen_four_b1_ok");
+        self.asm.label("__rt_utf8_seqlen_four_not_f0");
+        self.asm.cmp_ri(Reg::Rdx, 0xF4);
+        self.asm.jcc(Cond::Ne, "__rt_utf8_seqlen_four_b1_ok");
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 1));
+        self.asm.cmp_ri(Reg::Rdx, 0x90);
+        self.asm.jcc(Cond::Ae, one);
+        self.asm.label("__rt_utf8_seqlen_four_b1_ok");
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 2));
+        self.asm.cmp_ri(Reg::Rdx, 0x80);
+        self.asm.jcc(Cond::B, one);
+        self.asm.cmp_ri(Reg::Rdx, 0xBF);
+        self.asm.jcc(Cond::A, one);
+        self.asm.movzx_rm8(Reg::Rdx, Mem::base(Reg::Rax, 3));
+        self.asm.cmp_ri(Reg::Rdx, 0x80);
+        self.asm.jcc(Cond::B, one);
+        self.asm.cmp_ri(Reg::Rdx, 0xBF);
+        self.asm.jcc(Cond::A, one);
+        self.asm.mov_ri(Reg::Rax, 4);
+        self.asm.ret();
+        Ok(())
+    }
+
+    /// `__rt_strlen(rcx = text) -> rax = number of characters`.
+    /// Characters are UTF-8 sequences as segmented by `__rt_utf8_seqlen`
+    /// (each invalid byte counts as one character).
     /// Preserves RCX, R9, R10 and R11: callers keep live values there.
     pub(crate) fn emit_strlen(&mut self) -> Result<(), String> {
+        self.ensure("__rt_utf8_seqlen")?;
         self.asm.label("__rt_strlen");
         self.asm.push_r(Reg::R9);
-        self.asm.xor_eax_eax(); // byte index
-        self.asm.xor_rr(Reg::R8, Reg::R8); // character count
+        self.asm.push_r(Reg::R10);
+        self.asm.push_r(Reg::R11);
+        self.asm.xor_rr(Reg::R10, Reg::R10); // byte index
+        self.asm.xor_rr(Reg::R11, Reg::R11); // character count
         self.asm.label("__rt_strlen_loop");
         self.asm
-            .movzx_rm8(Reg::Rdx, Mem::index(Reg::Rcx, Reg::Rax, 1, 0));
+            .movzx_rm8(Reg::Rdx, Mem::index(Reg::Rcx, Reg::R10, 1, 0));
         self.asm.test_rr(Reg::Rdx, Reg::Rdx);
         self.asm.jcc(Cond::E, "__rt_strlen_done");
-        // Continuation bytes (10xxxxxx) do not start a new character.
-        self.asm.mov_rr(Reg::R9, Reg::Rdx);
-        self.asm.and_ri(Reg::R9, 0xC0);
-        self.asm.cmp_ri(Reg::R9, 0x80);
-        self.asm.jcc(Cond::E, "__rt_strlen_skip");
-        self.asm.inc_r(Reg::R8);
-        self.asm.label("__rt_strlen_skip");
-        self.asm.inc_r(Reg::Rax);
+        self.asm.inc_r(Reg::R11);
+        self.asm.mov_rr(Reg::Rax, Reg::Rcx);
+        self.asm.add_rr(Reg::Rax, Reg::R10);
+        self.asm.call_label("__rt_utf8_seqlen");
+        self.asm.add_rr(Reg::R10, Reg::Rax);
         self.asm.jmp_label("__rt_strlen_loop");
         self.asm.label("__rt_strlen_done");
-        self.asm.mov_rr(Reg::Rax, Reg::R8);
+        self.asm.mov_rr(Reg::Rax, Reg::R11);
+        self.asm.pop_r(Reg::R11);
+        self.asm.pop_r(Reg::R10);
         self.asm.pop_r(Reg::R9);
         self.asm.ret();
         Ok(())
@@ -84,67 +192,22 @@ impl<'a> RuntimeGen<'a> {
     /// `__rt_utf8_offset(rcx = text, rdx = char index) -> rax = byte offset`.
     /// A char index at or past the end yields the byte length of the text.
     pub(crate) fn emit_utf8_offset(&mut self) -> Result<(), String> {
+        self.ensure("__rt_utf8_seqlen")?;
         self.asm.label("__rt_utf8_offset");
+        self.asm.mov_rr(Reg::R10, Reg::Rdx); // target char index
         self.asm.xor_rr(Reg::R8, Reg::R8); // byte offset
         self.asm.xor_rr(Reg::R9, Reg::R9); // char index
         self.asm.label("__rt_utf8_offset_loop");
-        self.asm.cmp_rr(Reg::R9, Reg::Rdx);
+        self.asm.cmp_rr(Reg::R9, Reg::R10);
         self.asm.jcc(Cond::Ae, "__rt_utf8_offset_done");
         self.asm
-            .movzx_rm8(Reg::R10, Mem::index(Reg::Rcx, Reg::R8, 1, 0));
-        self.asm.test_rr(Reg::R10, Reg::R10);
+            .movzx_rm8(Reg::R11, Mem::index(Reg::Rcx, Reg::R8, 1, 0));
+        self.asm.test_rr(Reg::R11, Reg::R11);
         self.asm.jcc(Cond::E, "__rt_utf8_offset_done");
-        self.asm.mov_ri(Reg::R11, 1);
-        self.asm.test_ri(Reg::R10, 0x80);
-        self.asm.jcc(Cond::E, "__rt_utf8_offset_advance");
-        self.asm.mov_rr(Reg::R11, Reg::R10);
-        self.asm.and_ri(Reg::R11, 0xE0);
-        self.asm.cmp_ri(Reg::R11, 0xC0);
-        self.asm.jcc(Cond::Ne, "__rt_utf8_offset_check3");
-        self.asm.mov_ri(Reg::R11, 2);
-        self.asm
-            .movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R8, 1, 1));
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::Ne, "__rt_utf8_offset_advance");
-        self.asm.mov_ri(Reg::R11, 1);
-        self.asm.jmp_label("__rt_utf8_offset_advance");
-        self.asm.label("__rt_utf8_offset_check3");
-        self.asm.mov_rr(Reg::R11, Reg::R10);
-        self.asm.and_ri(Reg::R11, 0xF0);
-        self.asm.cmp_ri(Reg::R11, 0xE0);
-        self.asm.jcc(Cond::Ne, "__rt_utf8_offset_check4");
-        self.asm.mov_ri(Reg::R11, 3);
-        self.asm
-            .movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R8, 1, 1));
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::E, "__rt_utf8_offset_one");
-        self.asm
-            .movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R8, 1, 2));
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::Ne, "__rt_utf8_offset_advance");
-        self.asm.label("__rt_utf8_offset_one");
-        self.asm.mov_ri(Reg::R11, 1);
-        self.asm.jmp_label("__rt_utf8_offset_advance");
-        self.asm.label("__rt_utf8_offset_check4");
-        self.asm.mov_rr(Reg::R11, Reg::R10);
-        self.asm.and_ri(Reg::R11, 0xF8);
-        self.asm.cmp_ri(Reg::R11, 0xF0);
-        self.asm.jcc(Cond::Ne, "__rt_utf8_offset_advance");
-        self.asm.mov_ri(Reg::R11, 4);
-        self.asm
-            .movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R8, 1, 1));
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::E, "__rt_utf8_offset_one");
-        self.asm
-            .movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R8, 1, 2));
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::E, "__rt_utf8_offset_one");
-        self.asm
-            .movzx_rm8(Reg::Rax, Mem::index(Reg::Rcx, Reg::R8, 1, 3));
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::E, "__rt_utf8_offset_one");
-        self.asm.label("__rt_utf8_offset_advance");
-        self.asm.add_rr(Reg::R8, Reg::R11);
+        self.asm.mov_rr(Reg::Rax, Reg::Rcx);
+        self.asm.add_rr(Reg::Rax, Reg::R8);
+        self.asm.call_label("__rt_utf8_seqlen");
+        self.asm.add_rr(Reg::R8, Reg::Rax);
         self.asm.inc_r(Reg::R9);
         self.asm.jmp_label("__rt_utf8_offset_loop");
         self.asm.label("__rt_utf8_offset_done");
@@ -154,65 +217,61 @@ impl<'a> RuntimeGen<'a> {
     }
 
     /// `__rt_text_index(rcx = text, rdx = char index) -> rax = code point`.
-    /// The caller has already checked the index against `len(text)`.
+    /// The caller has already checked the index against `len(text)`. A
+    /// character that is a single invalid byte yields that raw byte value
+    /// (0..255), never U+FFFD, so `t[i]` round-trips every byte of the text.
     pub(crate) fn emit_text_index(&mut self) -> Result<(), String> {
         self.ensure("__rt_utf8_offset")?;
+        self.ensure("__rt_utf8_seqlen")?;
         self.asm.label("__rt_text_index");
         self.prologue(32);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
         self.asm.call_label("__rt_utf8_offset");
-        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
-        self.asm.add_rr(Reg::Rcx, Reg::Rax);
-        self.asm.movzx_rm8(Reg::R10, Mem::base(Reg::Rcx, 0));
-        // ASCII fast path.
-        self.asm.cmp_ri(Reg::R10, 0x80);
-        self.asm.jcc(Cond::B, "__rt_text_index_ascii");
-        // 2-byte sequence: 110xxxxx 10xxxxxx.
-        self.asm.mov_rr(Reg::R11, Reg::R10);
-        self.asm.and_ri(Reg::R11, 0xE0);
-        self.asm.cmp_ri(Reg::R11, 0xC0);
-        self.asm.jcc(Cond::Ne, "__rt_text_index_check3");
-        self.asm.and_ri(Reg::R10, 0x1F);
-        self.asm.shl_ri(Reg::R10, 6);
-        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::Rcx, 1));
-        self.asm.and_ri(Reg::R8, 0x3F);
-        self.asm.or_rr(Reg::R10, Reg::R8);
-        self.asm.jmp_label("__rt_text_index_done");
-        self.asm.label("__rt_text_index_check3");
-        self.asm.mov_rr(Reg::R11, Reg::R10);
-        self.asm.and_ri(Reg::R11, 0xF0);
-        self.asm.cmp_ri(Reg::R11, 0xE0);
-        self.asm.jcc(Cond::Ne, "__rt_text_index_check4");
-        self.asm.and_ri(Reg::R10, 0x0F);
-        self.asm.shl_ri(Reg::R10, 12);
-        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::Rcx, 1));
-        self.asm.and_ri(Reg::R8, 0x3F);
-        self.asm.shl_ri(Reg::R8, 6);
-        self.asm.or_rr(Reg::R10, Reg::R8);
-        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::Rcx, 2));
-        self.asm.and_ri(Reg::R8, 0x3F);
-        self.asm.or_rr(Reg::R10, Reg::R8);
-        self.asm.jmp_label("__rt_text_index_done");
-        self.asm.label("__rt_text_index_check4");
-        self.asm.mov_rr(Reg::R11, Reg::R10);
-        self.asm.and_ri(Reg::R11, 0xF8);
-        self.asm.cmp_ri(Reg::R11, 0xF0);
-        self.asm.jcc(Cond::Ne, "__rt_text_index_done");
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -8));
+        self.asm.add_rr(Reg::R11, Reg::Rax); // pointer to the character
+        self.asm.mov_rr(Reg::Rax, Reg::R11);
+        self.asm.call_label("__rt_utf8_seqlen");
+        self.asm.movzx_rm8(Reg::R10, Mem::base(Reg::R11, 0));
+        self.asm.cmp_ri(Reg::Rax, 1);
+        self.asm.jcc(Cond::E, "__rt_text_index_done");
+        self.asm.cmp_ri(Reg::Rax, 2);
+        self.asm.jcc(Cond::E, "__rt_text_index_two");
+        self.asm.cmp_ri(Reg::Rax, 3);
+        self.asm.jcc(Cond::E, "__rt_text_index_three");
+        // 4-byte sequence: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx.
         self.asm.and_ri(Reg::R10, 0x07);
         self.asm.shl_ri(Reg::R10, 18);
-        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::Rcx, 1));
+        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::R11, 1));
         self.asm.and_ri(Reg::R8, 0x3F);
         self.asm.shl_ri(Reg::R8, 12);
         self.asm.or_rr(Reg::R10, Reg::R8);
-        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::Rcx, 2));
+        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::R11, 2));
         self.asm.and_ri(Reg::R8, 0x3F);
         self.asm.shl_ri(Reg::R8, 6);
         self.asm.or_rr(Reg::R10, Reg::R8);
-        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::Rcx, 3));
+        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::R11, 3));
         self.asm.and_ri(Reg::R8, 0x3F);
         self.asm.or_rr(Reg::R10, Reg::R8);
         self.asm.jmp_label("__rt_text_index_done");
-        self.asm.label("__rt_text_index_ascii");
+        // 3-byte sequence: 1110xxxx 10xxxxxx 10xxxxxx.
+        self.asm.label("__rt_text_index_three");
+        self.asm.and_ri(Reg::R10, 0x0F);
+        self.asm.shl_ri(Reg::R10, 12);
+        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::R11, 1));
+        self.asm.and_ri(Reg::R8, 0x3F);
+        self.asm.shl_ri(Reg::R8, 6);
+        self.asm.or_rr(Reg::R10, Reg::R8);
+        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::R11, 2));
+        self.asm.and_ri(Reg::R8, 0x3F);
+        self.asm.or_rr(Reg::R10, Reg::R8);
+        self.asm.jmp_label("__rt_text_index_done");
+        // 2-byte sequence: 110xxxxx 10xxxxxx.
+        self.asm.label("__rt_text_index_two");
+        self.asm.and_ri(Reg::R10, 0x1F);
+        self.asm.shl_ri(Reg::R10, 6);
+        self.asm.movzx_rm8(Reg::R8, Mem::base(Reg::R11, 1));
+        self.asm.and_ri(Reg::R8, 0x3F);
+        self.asm.or_rr(Reg::R10, Reg::R8);
         self.asm.label("__rt_text_index_done");
         self.asm.mov_rr(Reg::Rax, Reg::R10);
         self.epilogue();
@@ -531,6 +590,7 @@ impl<'a> RuntimeGen<'a> {
 
     /// `index_of(haystack, needle) -> integer`, -1 when not found.
     pub(crate) fn emit_index_of_helper(&mut self) -> Result<(), String> {
+        self.ensure("__rt_utf8_seqlen")?;
         self.asm.label("__rt_index_of");
         let empty = "__rt_index_of_zero";
         let outer = "__rt_index_of_outer";
@@ -566,26 +626,23 @@ impl<'a> RuntimeGen<'a> {
         self.asm.inc_r(Reg::R8);
         self.asm.jmp_label(outer);
         self.asm.label(found);
-        // Convert the found byte offset (R8) to a character index.
-        self.asm.xor_eax_eax(); // char count
+        // Convert the found byte offset (R8) to a character index using the
+        // same UTF-8 segmentation as strlen/utf8_offset.
+        self.asm.xor_rr(Reg::R10, Reg::R10); // char count
         self.asm.xor_rr(Reg::R9, Reg::R9); // byte index
         let count_loop = "__rt_index_of_count";
-        let count_skip = "__rt_index_of_count_skip";
         let count_done = "__rt_index_of_count_done";
         self.asm.label(count_loop);
         self.asm.cmp_rr(Reg::R9, Reg::R8);
         self.asm.jcc(Cond::Ae, count_done);
-        self.asm
-            .movzx_rm8(Reg::R10, Mem::index(Reg::Rcx, Reg::R9, 1, 0));
-        self.asm.mov_rr(Reg::R11, Reg::R10);
-        self.asm.and_ri(Reg::R11, 0xC0);
-        self.asm.cmp_ri(Reg::R11, 0x80);
-        self.asm.jcc(Cond::E, count_skip);
-        self.asm.inc_r(Reg::Rax);
-        self.asm.label(count_skip);
-        self.asm.inc_r(Reg::R9);
+        self.asm.mov_rr(Reg::Rax, Reg::Rcx);
+        self.asm.add_rr(Reg::Rax, Reg::R9);
+        self.asm.call_label("__rt_utf8_seqlen");
+        self.asm.add_rr(Reg::R9, Reg::Rax);
+        self.asm.inc_r(Reg::R10);
         self.asm.jmp_label(count_loop);
         self.asm.label(count_done);
+        self.asm.mov_rr(Reg::Rax, Reg::R10);
         self.asm.ret();
         self.asm.label(empty);
         self.asm.xor_eax_eax();

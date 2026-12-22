@@ -1,0 +1,99 @@
+# UTF-8 validation is shared by len, substr, slice, index_of and t[i]:
+# a valid sequence counts as one character of its full byte length, while
+# an invalid byte (stray continuation, invalid lead, overlong, surrogate,
+# out of range or truncated sequence) counts as ONE 1-byte character that
+# keeps its raw byte value. The substring helpers must never copy bytes
+# past the text, so the arena must not grow with the length of the copy.
+task main()
+    # 1) FF 61
+    make b1: bytes[4] = [0xFF, 97, 0, 0]
+    make t1: text = to_text(b1)
+    make u1: text = substr(t1, 0, 1)
+    say(len(t1))
+    say(t1[0])
+    say(t1[1])
+    say(len(u1))
+    say(u1[0])
+    say(slice(t1, 1, 2))
+    say(index_of(t1, "a"))
+
+    # 2) 80 61
+    make b2: bytes[4] = [0x80, 97, 0, 0]
+    make t2: text = to_text(b2)
+    make u2: text = substr(t2, 0, 1)
+    say(len(t2))
+    say(t2[0])
+    say(t2[1])
+    say(u2[0])
+    say(index_of(t2, "a"))
+
+    # 3) C3 28 78: truncated lead, then '(' and 'x' as separate characters
+    make b3: bytes[4] = [0xC3, 0x28, 0x78, 0]
+    make t3: text = to_text(b3)
+    say(len(t3))
+    say(t3[0])
+    say(t3[1])
+    say(t3[2])
+    say(index_of(t3, "x"))
+    say(substr(t3, 2, 1))
+    say(substr(t3, 1, 1))
+    say(len(slice(t3, 0, 3)))
+
+    # 4) 80 80 61
+    make b4: bytes[4] = [0x80, 0x80, 97, 0]
+    make t4: text = to_text(b4)
+    say(len(t4))
+    say(t4[0])
+    say(t4[1])
+    say(t4[2])
+
+    # 5) 61 C3: trailing truncated lead
+    make b5: bytes[4] = [97, 0xC3, 0, 0]
+    make t5: text = to_text(b5)
+    make u5: text = substr(t5, 1, 1)
+    say(len(t5))
+    say(t5[0])
+    say(t5[1])
+    say(u5[0])
+    say(index_of(t5, "a"))
+
+    # 6) ED A0 80: UTF-16 surrogate encoding is invalid, three raw bytes
+    make b6: bytes[4] = [0xED, 0xA0, 0x80, 0]
+    make t6: text = to_text(b6)
+    say(len(t6))
+    say(t6[0])
+    say(t6[1])
+    say(t6[2])
+
+    # 7) Valid sequences still decode: U+00E1 and U+1F600
+    make b7: bytes[8] = [0xC3, 0xA1, 0xF0, 0x9F, 0x98, 0x80, 0, 0]
+    make t7: text = to_text(b7)
+    say(len(t7))
+    say(t7[0])
+    say(t7[1])
+    say(len(substr(t7, 1, 1)))
+
+    # 8) Overlong C0 80 and out-of-range F4 90 80 80 are raw bytes
+    make b8: bytes[8] = [0xC0, 0x80, 0xF4, 0x90, 0x80, 0x80, 0, 0]
+    make t8: text = to_text(b8)
+    say(len(t8))
+    say(t8[0])
+    say(t8[1])
+    say(t8[2])
+    say(t8[5])
+
+    # 9) Sentinel: a secret placed after the text in the arena must not be
+    # copied into the one-character substring. Repeating the cut many times
+    # would exhaust the 64 MiB arena (trap 73) if each result allocated
+    # hundreds of bytes instead of two.
+    make secret: text = "SECRET-0123456789-abcdefghij"
+    make i: integer = 0
+    make last: text = ""
+    while i < 300000
+        last = substr(t1, 0, 1)
+        i = i + 1
+    end
+    say(len(last))
+    say(last[0])
+    say(secret)
+end

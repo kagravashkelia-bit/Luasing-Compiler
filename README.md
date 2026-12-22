@@ -36,11 +36,11 @@ Verified in this environment (Luasing 0.2.0):
 - `cargo build --release`: successful.
 - `cargo test --release`: 11 passed, 0 failed (10 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **276 passed, 0 failed** with
-  QEMU/EDK2 installed (274 passed without QEMU: the two real UEFI boot checks
+- Windows/UEFI suite (`tests/run_tests.ps1`): **278 passed, 0 failed** with
+  QEMU/EDK2 installed (276 passed without QEMU: the two real UEFI boot checks
   are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): **256 passed, 0 failed**.
+  `linux-x64`): **258 passed, 0 failed**.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
   `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
   QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
@@ -544,6 +544,13 @@ Notes:
   other trailing garbage (including after overflow) returns `0`.
 - `index_of` returns a character (code point) index, not a byte offset;
   `slice(text, start, end)` clamps both bounds to `[0, len]` before slicing.
+- Text is UTF-8. `len`, `substr`, `slice`, `index_of` and `t[i]` share one
+  validator (same rules as the UEFI console): a valid 2/3/4-byte sequence is
+  one character; an invalid byte (stray continuation, `C0`/`C1`, overlong
+  form, UTF-16 surrogate, value above U+10FFFF, or a truncated sequence)
+  counts as one 1-byte character and `t[i]` returns that raw byte value
+  (0..255), so text built from arbitrary bytes round-trips without losing
+  data or reading past the string.
 - `upper` and `lower` change ASCII letters only; non-ASCII UTF-8 bytes pass
   through unchanged. `to_char(v)` returns `""` for invalid code points
   (`<= 0`, UTF-16 surrogates, or `> 0x10FFFF`).

@@ -759,6 +759,7 @@ impl<'a> RuntimeGen<'a> {
             "__rt_uefi_putc" => self.emit_uefi_putc(),
             "__rt_uefi_console_read" => self.emit_uefi_console_read(),
             "__rt_text_index" => self.emit_text_index(),
+            "__rt_utf8_seqlen" => self.emit_utf8_seqlen(),
             "__rt_utf8_sub" => self.emit_utf8_sub(),
             "__rt_utf8_offset" => self.emit_utf8_offset(),
             "__rt_vault_common" | "__rt_derive_key" => self.emit_vault_common(),
