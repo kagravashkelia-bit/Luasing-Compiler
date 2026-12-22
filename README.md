@@ -36,11 +36,11 @@ Verified in this environment (Luasing 0.2.0):
 - `cargo build --release`: successful.
 - `cargo test --release`: 11 passed, 0 failed (10 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **299 passed, 0 failed** with
-  QEMU/EDK2 installed (297 passed without QEMU: the two real UEFI boot checks
+- Windows/UEFI suite (`tests/run_tests.ps1`): **305 passed, 0 failed** with
+  QEMU/EDK2 installed (303 passed without QEMU: the two real UEFI boot checks
   are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): **275 passed, 0 failed**.
+  `linux-x64`): **281 passed, 0 failed**.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
   `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
   QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
@@ -355,11 +355,31 @@ end
 
 Globals live in `.bss` and are initialized once at the start of `main`. They
 can be read, assigned, indexed, have fields accessed/assigned, be passed as
-`mut` out-arguments, and have their address taken. Supported initializers:
-integer, real, boolean, text, `null`/`zero` for pointer/task pointers, array
-literals/`zero`, and recursive record constructors/`zero`. A global record can
-also be copied/assigned field by field at run time; records and arrays cannot
-be reassigned as a whole via `=`.
+`mut` out-arguments, and have their address taken. A global record can also be
+copied/assigned field by field at run time; records and arrays cannot be
+reassigned as a whole via `=`.
+
+### Initializers by context
+
+| Type | Local (`make x: T = ...`) | Global (`make g: T = ...`) | Constant (`const K: T = ...`) |
+|---|---|---|---|
+| `integer`, enum | integer expression, `Enum.member`, or `zero` | integer literal, `Enum.member`, or `zero` | integer literal, `Enum.member`, or `zero` |
+| `real` | real expression (an integer coerces) or `zero` | real literal or `zero` | not supported |
+| `boolean` | boolean expression or `zero` | `true`/`false` or `zero` | `true`/`false` or `zero` |
+| `text` | text expression or `zero` | text literal, template without `{...}`, or `zero` | text literal, template without `{...}`, or `zero` |
+| `integer[N]` | `[..]` literal or `zero` | `[..]` literal or `zero` | `[..]` literal or `zero` |
+| `bytes[N]` | `[..]` literal or `zero` | `[..]` literal or `zero` | not supported |
+| `pointer`, task pointer | expression or `zero` | `null` or `zero` | not supported |
+| record, union | constructor or `zero` | constructor or `zero` | not supported |
+
+- `zero` is valid for every type in every context (0, 0.0, `false`, `""`,
+  `null`, or an all-zero array/record).
+- An enum type (also through an enum alias) requires a member such as `E.a`;
+  a bare integer literal is rejected for locals, globals and constants.
+- A union constructor takes one value for its first field; the error tells you
+  to initialize through that field and assign another field afterwards.
+- `make g: E = 3` is rejected; `const K: real`, pointers and records report
+  "constants of type 'T' are not supported".
 
 ## Pointers, casts and task pointers
 

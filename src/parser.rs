@@ -99,6 +99,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         enums: std::rc::Rc::new(std::collections::HashMap::new()),
         incomplete_records: std::collections::HashSet::new(),
         pointer_target: false,
+        last_type_enum: None,
     };
     let mut program = p.program()?;
     // Function names may not be repeated, but a prelude helper is only added
@@ -131,6 +132,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             enums: std::rc::Rc::new(std::collections::HashMap::new()),
             incomplete_records: std::collections::HashSet::new(),
             pointer_target: false,
+            last_type_enum: None,
         };
         let extra = pp.program()?;
         for f in extra.functions {
@@ -253,6 +255,9 @@ struct Parser<'a> {
     incomplete_records: std::collections::HashSet<String>,
     /// True while parsing the element type directly inside `pointer[...]`.
     pointer_target: bool,
+    /// Canonical enum name when the type just parsed by `ty()` is an enum
+    /// (or an alias of one); `Type::Int` otherwise.
+    last_type_enum: Option<String>,
 }
 
 impl<'a> Parser<'a> {
@@ -458,16 +463,10 @@ impl<'a> Parser<'a> {
                 let start = self.advance().span;
                 let (name, nspan) = self.take_ident("an alias name")?;
                 self.expect(TokenKind::Assign, "'=' after the alias name")?;
+                let ty = self.ty()?;
                 // An alias that directly names an enum (or another enum
                 // alias) keeps the enum identity for `Alias.member`.
-                let enum_name = match &self.peek().kind {
-                    TokenKind::Ident(n) if self.enums.contains_key(n) => Some(n.clone()),
-                    TokenKind::Ident(n) => {
-                        self.aliases.get(n).and_then(|a| a.enum_name.clone())
-                    }
-                    _ => None,
-                };
-                let ty = self.ty()?;
+                let enum_name = self.last_type_enum.clone();
                 self.register_top_name(&mut top_names, &name, DeclKind::Alias, nspan)?;
                 let size = type_tree_size(&ty);
                 if size > MAX_ALIAS_TYPE_NODES {
@@ -776,6 +775,7 @@ impl<'a> Parser<'a> {
         &mut self,
         ty: &Type,
         what: &str,
+        enum_ty: Option<&str>,
         depth: usize,
     ) -> Result<GlobalInit, String> {
         if depth > MAX_DEPTH {
@@ -798,6 +798,12 @@ impl<'a> Parser<'a> {
         let tok = self.peek().clone();
         match ty {
             Type::Int => {
+                if let Some(ename) = enum_ty {
+                    return Ok(GlobalInit::Integer(self.parse_enum_member(Some(ename))?));
+                }
+                if self.at_enum_member() {
+                    return Ok(GlobalInit::Integer(self.parse_enum_member(None)?));
+                }
                 let (v, _) = self.signed_int_literal("an integer literal")?;
                 Ok(GlobalInit::Integer(v))
             }
@@ -842,6 +848,22 @@ impl<'a> Parser<'a> {
                     self.advance();
                     Ok(GlobalInit::Text(text.clone()))
                 }
+                TokenKind::StrTemplate(parts) => {
+                    let mut out = String::new();
+                    for p in &parts {
+                        match p {
+                            crate::lexer::TemplatePart::Text(t) => out.push_str(t),
+                            crate::lexer::TemplatePart::Expr { .. } => {
+                                return Err(self.err(
+                                    tok.span,
+                                    "a template with {interpolations} is not a compile-time text literal",
+                                ))
+                            }
+                        }
+                    }
+                    self.advance();
+                    Ok(GlobalInit::Text(out))
+                }
                 _ => Err(self.err(tok.span, "expected a text literal")),
             },
             Type::Ptr(_) | Type::Fn(_, _) => {
@@ -885,7 +907,7 @@ impl<'a> Parser<'a> {
                             return Err(self.err(self.peek().span, "too many record initializer values"));
                         }
                         let fty = def.fields[args.len()].ty.clone();
-                        args.push(self.parse_global_value(&fty, what, depth + 1)?);
+                        args.push(self.parse_global_value(&fty, what, None, depth + 1)?);
                         if !self.eat(TokenKind::Comma) {
                             break;
                         }
@@ -907,11 +929,12 @@ impl<'a> Parser<'a> {
         let (name, nspan) = self.take_ident("a global name")?;
         self.expect(TokenKind::Colon, "':' and a type after the global name")?;
         let ty = self.ty()?;
+        let enum_ty = self.last_type_enum.clone();
         if ty == Type::Void {
             return Err(self.err(start, "a global cannot have type 'nothing'"));
         }
         self.expect(TokenKind::Assign, "'=' and a literal value")?;
-        let init = self.parse_global_value(&ty, &name, 0)?;
+        let init = self.parse_global_value(&ty, &name, enum_ty.as_deref(), 0)?;
         self.line_end("after the global")?;
         Ok(GlobalItem {
             name,
@@ -1000,12 +1023,18 @@ impl<'a> Parser<'a> {
         let (name, nspan) = self.take_ident("a constant name")?;
         self.expect(TokenKind::Colon, "':' and a type after the constant name")?;
         let ty = self.ty()?;
+        let enum_ty = self.last_type_enum.clone();
         if ty == Type::Void {
             return Err(self.err(start, "a constant cannot have type 'nothing'"));
         }
         self.expect(TokenKind::Assign, "'=' and a literal value")?;
         let tok = self.peek().clone();
-        let value = match (&ty, &tok.kind) {
+        let value = if ty == Type::Int && enum_ty.is_some() {
+            ConstValue::Integer(self.parse_enum_member(enum_ty.as_deref())?)
+        } else if ty == Type::Int && self.at_enum_member() {
+            ConstValue::Integer(self.parse_enum_member(None)?)
+        } else {
+        match (&ty, &tok.kind) {
             (Type::Int, TokenKind::Int(v)) => {
                 self.advance();
                 ConstValue::Integer(*v)
@@ -1052,10 +1081,30 @@ impl<'a> Parser<'a> {
                 self.advance();
                 ConstValue::Boolean(false)
             }
+            (Type::Str, TokenKind::StrTemplate(parts)) => {
+                let mut out = String::new();
+                for p in parts {
+                    match p {
+                        crate::lexer::TemplatePart::Text(t) => out.push_str(t),
+                        crate::lexer::TemplatePart::Expr { .. } => {
+                            return Err(self.err(
+                                tok.span,
+                                "a template with {interpolations} is not a compile-time text literal",
+                            ))
+                        }
+                    }
+                }
+                self.advance();
+                ConstValue::Text(out)
+            }
             (Type::Str, TokenKind::Str(s)) => {
                 let s = s.clone();
                 self.advance();
                 ConstValue::Text(s)
+            }
+            (Type::IntArray(n), TokenKind::Zero) => {
+                self.advance();
+                ConstValue::IntArray(vec![0; *n])
             }
             (Type::IntArray(n), TokenKind::LBracket) => {
                 self.advance();
@@ -1113,25 +1162,42 @@ impl<'a> Parser<'a> {
             (Type::Array(_), _) => {
                 return Err(self.err(
                     tok.span,
-                    "a 'bytes[N]' constant is not supported; use an integer array or a text constant",
+                    "constants of type 'bytes[N]' are not supported; use an integer[N] or text constant",
                 ))
             }
             (Type::Real, _) => {
                 return Err(self.err(
                     tok.span,
-                    "a 'real' constant is not supported; use an integer, boolean, text or integer array constant",
+                    "constants of type 'real' are not supported; use an integer, boolean, text or integer[N] constant",
                 ))
             }
             _ => {
+                let supported = matches!(
+                    ty,
+                    Type::Int | Type::Bool | Type::Str | Type::IntArray(_)
+                );
+                if !supported {
+                    return Err(self.err(
+                        tok.span,
+                        &format!(
+                            "constants of type '{}' are not supported; use an integer, boolean, text or integer[N] constant",
+                            ty.name()
+                        ),
+                    ));
+                }
+                let hint = match &ty {
+                    Type::Int => "an integer literal or Enum.member".to_string(),
+                    Type::Bool => "'true' or 'false'".to_string(),
+                    Type::Str => "a text literal".to_string(),
+                    Type::IntArray(n) => format!("an integer array literal with {n} elements"),
+                    _ => unreachable!(),
+                };
                 return Err(self.err(
                     tok.span,
-                    &format!(
-                        "the value of a '{}' constant must be a {} literal",
-                        ty.name(),
-                        ty.name()
-                    ),
-                ))
+                    &format!("the value of a '{}' constant must be {}", ty.name(), hint),
+                ));
             }
+        }
         };
         let end = self.tokens[self.pos.saturating_sub(1).min(self.tokens.len() - 1)].span;
         self.line_end("after the constant")?;
@@ -1227,6 +1293,74 @@ impl<'a> Parser<'a> {
         result
     }
 
+    /// Canonical enum name for an enum or enum alias written as `name`.
+    fn enum_target(&self, name: &str) -> Option<String> {
+        if self.enums.contains_key(name) {
+            Some(name.to_string())
+        } else {
+            self.aliases.get(name).and_then(|a| a.enum_name.clone())
+        }
+    }
+
+    /// True when the next tokens are `Ident.member` naming an enum (or an
+    /// enum alias), without consuming anything.
+    fn at_enum_member(&self) -> bool {
+        let mut ok = false;
+        if let TokenKind::Ident(n) = &self.peek().kind {
+            if self.enum_target(n).is_some() {
+                if matches!(
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    Some(TokenKind::Dot)
+                ) {
+                    ok = true;
+                }
+            }
+        }
+        ok
+    }
+
+    /// Parse `Enum.member` (or `Alias.member`) and return its value. When
+    /// `expected_enum` is given, the written enum must be that one.
+    fn parse_enum_member(&mut self, expected_enum: Option<&str>) -> Result<i64, String> {
+        let (ename, espan) = match self.take_ident("an enum name") {
+            Ok(v) => v,
+            Err(_) => {
+                let span = self.peek().span;
+                let want = expected_enum.unwrap_or("Enum");
+                return Err(self.err(
+                    span,
+                    &format!("expected a member of enum '{want}' like '{want}.<member>'"),
+                ));
+            }
+        };
+        let target = self.enum_target(&ename);
+        match (target.as_deref(), expected_enum) {
+            (Some(t), Some(want)) if t != want => {
+                return Err(self.err(
+                    espan,
+                    &format!("expected a member of enum '{want}' but got '{ename}'"),
+                ))
+            }
+            (None, Some(want)) => {
+                return Err(self.err(
+                    espan,
+                    &format!("expected a member of enum '{want}' like '{want}.<member>'"),
+                ))
+            }
+            (None, None) => {
+                return Err(self.err(espan, &format!("unknown enum '{ename}'")))
+            }
+            _ => {}
+        }
+        self.expect(TokenKind::Dot, "'.' after the enum name")?;
+        let (member, mspan) = self.take_ident("an enum member")?;
+        let target = target.unwrap();
+        match self.enums.get(&target).and_then(|m| m.get(&member)) {
+            Some(v) => Ok(*v),
+            None => Err(self.err(mspan, &format!("unknown enum value {ename}.{member}"))),
+        }
+    }
+
     /// True when a top-level type with `name` appears later in the token
     /// stream (used for the forward-type diagnostic).
     fn future_type_defined(&self, name: &str) -> bool {
@@ -1251,6 +1385,7 @@ impl<'a> Parser<'a> {
     }
 
     fn ty_inner(&mut self) -> Result<Type, String> {
+        self.last_type_enum = None;
         if self.eat(TokenKind::Integer) {
             // `integer[N]` is a stack array of 64-bit integers.
             if self.eat(TokenKind::LBracket) {
@@ -1306,6 +1441,7 @@ impl<'a> Parser<'a> {
             let inner = self.ty();
             self.pointer_target = was_pointer_target;
             let inner = inner?;
+            self.last_type_enum = None;
             self.expect(TokenKind::RBracket, "']' after the pointer element type")?;
             if inner == Type::Void {
                 return Err(self.err(
@@ -1388,6 +1524,7 @@ impl<'a> Parser<'a> {
                 }
             }
             self.pointer_target = was_pointer_target;
+            self.last_type_enum = None;
             return Ok(Type::Fn(params, Box::new(ret)));
         }
         if let TokenKind::Ident(name) = self.peek().kind.clone() {
@@ -1415,7 +1552,9 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let ty = info.ty.clone();
+                let enum_name = info.enum_name.clone();
                 self.advance();
+                self.last_type_enum = enum_name;
                 return Ok(ty);
             }
             if self.incomplete_records.contains(&name) {
@@ -1439,6 +1578,7 @@ impl<'a> Parser<'a> {
             }
             if self.enums.contains_key(&name) {
                 self.advance();
+                self.last_type_enum = Some(name);
                 return Ok(Type::Int);
             }
             if self.future_type_defined(&name) {
@@ -1515,6 +1655,7 @@ impl<'a> Parser<'a> {
             self.reject_type_name_conflict(&name, nspan)?;
             self.expect(TokenKind::Colon, "':' and a type after the variable name")?;
             let ty = self.ty()?;
+            let enum_ty = self.last_type_enum.clone();
             if ty == Type::Void {
                 return Err(self.err(start, "a variable cannot have type 'nothing'"));
             }
@@ -1522,21 +1663,36 @@ impl<'a> Parser<'a> {
                 TokenKind::Assign,
                 "'=' and an initial value (variables are always initialized)",
             )?;
+            // 'zero' initializes any type, matching globals.
             let value = if self.is(&TokenKind::Zero) {
                 let zero_span = self.peek().span;
                 self.advance();
-                let n = match &ty {
-                    Type::Array(n) | Type::IntArray(n) => *n,
-                    Type::Struct(_, size) => *size,
-                    _ => {
-                        return Err(self.err(
-                            start,
-                            "'zero' needs an explicit array or record type",
-                        ))
+                let zspan = start.join(zero_span);
+                match &ty {
+                    Type::Array(n) | Type::IntArray(n) | Type::Struct(_, n) => {
+                        Expr::ArrayRepeat(Box::new(Expr::Int(0, zero_span)), *n, zspan)
                     }
-                };
-                Expr::ArrayRepeat(Box::new(Expr::Int(0, zero_span)), n, start.join(zero_span))
+                    Type::Int => Expr::Int(0, zspan),
+                    Type::Real => Expr::Real(0.0, zspan),
+                    Type::Bool | Type::Byte => Expr::Bool(false, zspan),
+                    Type::Str => Expr::Str(String::new(), zspan),
+                    Type::Ptr(_) | Type::Fn(_, _) => Expr::Null(zspan),
+                    Type::Void => unreachable!(),
+                }
             } else {
+                if let Some(ename) = enum_ty.as_deref() {
+                    if matches!(
+                        self.peek().kind,
+                        TokenKind::Int(_) | TokenKind::IntMin | TokenKind::Minus
+                    ) {
+                        return Err(self.err(
+                            self.peek().span,
+                            &format!(
+                                "a value of enum type '{ename}' must be a member like '{ename}.<member>'"
+                            ),
+                        ));
+                    }
+                }
                 self.expr()?
             };
             let span = start.join(value.span());
@@ -1982,6 +2138,7 @@ impl<'a> Parser<'a> {
                         enums: std::rc::Rc::clone(&self.enums),
                         incomplete_records: self.incomplete_records.clone(),
                         pointer_target: false,
+                        last_type_enum: None,
                     };
                     let e = sub.expr()?;
                     max_depth = max_depth.max(sub.last_expr_depth);

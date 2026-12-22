@@ -6,8 +6,6 @@ end
 task main()
     make c: Color = Color.blue
     say(c)
-    make d: Color = 123
-    say(d)
     match c
     case 10
         say("red")

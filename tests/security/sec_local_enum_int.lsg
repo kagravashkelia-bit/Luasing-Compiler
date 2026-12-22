@@ -1,0 +1,7 @@
+enum E
+    a = 3
+end
+task main()
+    make x: E = 3
+    say(x)
+end

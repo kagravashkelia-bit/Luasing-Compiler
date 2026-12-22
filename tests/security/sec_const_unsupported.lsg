@@ -1,0 +1,7 @@
+record R
+    a: integer
+end
+const X: R = R(1)
+task main()
+    say(1)
+end

@@ -654,6 +654,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         vt
                     };
                     let want = fd.ty.ptr_value_type();
+                    if expected.is_union && !Self::assignable(&vt, &want) {
+                        let first = &expected.fields[0];
+                        return Err(self.c.err(
+                            arg.span(),
+                            &format!(
+                                "initialize a union through its first field '{}' ({}) and assign another field afterwards",
+                                first.name,
+                                first.ty.name()
+                            ),
+                        ));
+                    }
                     self.expect_assignable(&vt, &want, arg.span(), "record field")?;
                     match fd.ty {
                         Type::Byte | Type::Bool => {

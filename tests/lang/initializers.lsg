@@ -1,0 +1,38 @@
+# Initializer rules shared by locals, globals and constants.
+enum E
+    a = 3
+    b = 7
+end
+alias F = E
+make ge: E = E.a
+const KE: F = F.b
+record R
+    c: E
+    v: integer
+end
+make gr: R = R(E.a, 9)
+union U
+    i: integer
+    b: text
+end
+task main()
+    say(ge)
+    say(KE)
+    make x: E = F.b
+    say(x)
+    make u: U = U(5)
+    say(u.i)
+    u.b = "hi"
+    say(u.b)
+    make a: integer = zero
+    make r: real = zero
+    make c: boolean = zero
+    make t: text = zero
+    make p: pointer[integer] = zero
+    say(a)
+    say(r)
+    say(c)
+    say(len(t))
+    say(p == null)
+    say(gr.v)
+end
