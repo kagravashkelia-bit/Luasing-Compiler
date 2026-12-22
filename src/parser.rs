@@ -94,9 +94,9 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         type_depth: 0,
         last_expr_depth: 0,
         prelude: false,
-        aliases: std::collections::HashMap::new(),
-        records: std::collections::HashMap::new(),
-        enums: std::collections::HashMap::new(),
+        aliases: std::rc::Rc::new(std::collections::HashMap::new()),
+        records: std::rc::Rc::new(std::collections::HashMap::new()),
+        enums: std::rc::Rc::new(std::collections::HashMap::new()),
     };
     let mut program = p.program()?;
     // Function names may not be repeated, but a prelude helper is only added
@@ -124,9 +124,9 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             type_depth: 0,
             last_expr_depth: 0,
             prelude: true,
-            aliases: std::collections::HashMap::new(),
-            records: std::collections::HashMap::new(),
-            enums: std::collections::HashMap::new(),
+            aliases: std::rc::Rc::new(std::collections::HashMap::new()),
+            records: std::rc::Rc::new(std::collections::HashMap::new()),
+            enums: std::rc::Rc::new(std::collections::HashMap::new()),
         };
         let extra = pp.program()?;
         for f in extra.functions {
@@ -211,12 +211,13 @@ struct Parser<'a> {
     /// Parsing the compiler's own standard-library prelude: its names are
     /// not reserved.
     prelude: bool,
-    /// `alias Name = type` declarations seen so far.
-    aliases: std::collections::HashMap<String, AliasInfo>,
+    /// `alias Name = type` declarations seen so far. Shared by `Rc` so a
+    /// template sub-parser references them without cloning the maps.
+    aliases: std::rc::Rc<std::collections::HashMap<String, AliasInfo>>,
     /// `record` and `union` layouts seen so far.
-    records: std::collections::HashMap<String, RecordDef>,
+    records: std::rc::Rc<std::collections::HashMap<String, RecordDef>>,
     /// `enum Name` member values seen so far.
-    enums: std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
+    enums: std::rc::Rc<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
 }
 
 impl<'a> Parser<'a> {
@@ -414,7 +415,7 @@ impl<'a> Parser<'a> {
                 let def = self.record_item(start, is_union)?;
                 let kind = if is_union { DeclKind::Union } else { DeclKind::Record };
                 self.register_top_name(&mut top_names, &def.name, kind, def.span)?;
-                self.records.insert(def.name.clone(), def.clone());
+                std::rc::Rc::make_mut(&mut self.records).insert(def.name.clone(), def.clone());
                 records.push(def);
                 continue;
             }
@@ -442,7 +443,7 @@ impl<'a> Parser<'a> {
                         ),
                     ));
                 }
-                self.aliases.insert(name, AliasInfo { ty, depth, size });
+                std::rc::Rc::make_mut(&mut self.aliases).insert(name, AliasInfo { ty, depth, size });
                 self.line_end("after the alias")?;
                 let _ = start;
                 continue;
@@ -451,7 +452,7 @@ impl<'a> Parser<'a> {
                 let start = self.advance().span;
                 let def = self.enum_item(start)?;
                 self.register_top_name(&mut top_names, &def.0, DeclKind::Enum, start)?;
-                self.enums.insert(def.0, def.1);
+                std::rc::Rc::make_mut(&mut self.enums).insert(def.0, def.1);
                 continue;
             }
             if self.is(&TokenKind::Foreign) {
@@ -1874,9 +1875,9 @@ impl<'a> Parser<'a> {
                         type_depth: self.type_depth,
                         last_expr_depth: 0,
                         prelude: self.prelude,
-                        aliases: self.aliases.clone(),
-                        records: self.records.clone(),
-                        enums: self.enums.clone(),
+                        aliases: std::rc::Rc::clone(&self.aliases),
+                        records: std::rc::Rc::clone(&self.records),
+                        enums: std::rc::Rc::clone(&self.enums),
                     };
                     let e = sub.expr()?;
                     max_depth = max_depth.max(sub.last_expr_depth);
