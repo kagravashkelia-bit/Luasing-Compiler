@@ -1897,20 +1897,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     }
                 } else if pow2 {
                     let s = mag.trailing_zeros() as u8; // 1..=62
-                                                        // q = (x + ((x >> 63) >>> (64 - s))) >> s  (redondeo hacia cero)
                     self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
-                    self.c.asm.mov_rr(Reg::R11, Reg::Rcx);
-                    self.c.asm.sar_ri(Reg::R11, 63);
-                    self.c.asm.shr_ri(Reg::R11, 64 - s);
-                    self.c.asm.add_rr(Reg::Rax, Reg::R11);
-                    self.c.asm.sar_ri(Reg::Rax, s);
-                    if op == AssignOp::Rem {
-                        // x - q * 2^s
-                        self.c.asm.mov_rr(Reg::R11, Reg::Rax);
-                        self.c.asm.shl_ri(Reg::R11, s);
-                        self.c.asm.sub_rr(Reg::Rcx, Reg::R11);
-                        self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
-                    }
+                    let bop = if op == AssignOp::Rem {
+                        BinOp::Rem
+                    } else {
+                        BinOp::Div
+                    };
+                    self.emit_div_rem_pow2(Reg::Rax, bop, s);
                 } else if self.c.triton && k != 0 && k != -1 && magic_signed(k).is_some() {
                     // --triton: magic-number division instead of `idiv`
                     // (Granlund-Montgomery): q = ((x * M) >> 64 >> s) - (x >> 63).

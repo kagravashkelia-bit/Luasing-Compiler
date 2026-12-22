@@ -14,4 +14,25 @@ task main()
     say((x + 1) + (y + 5000000000))
     say((x + 5000000000) + 1)
     say((x + 1) * 5000000000)
+    # Negative dividend with a power-of-two divisor: every form must give
+    # the same truncating result whether or not the divisor is folded into
+    # an immediate, and regardless of how many variables are pinned.
+    make n: integer = -999
+    say(n % 4)
+    say((n % 4) + 0)
+    say((n / 4) + 0)
+    make ny: integer = 0
+    ny = n % 4
+    say(ny)
+    make nz: integer = n
+    nz %= 4
+    say(nz)
+    make nd: integer = n
+    nd /= 4
+    say(nd)
+    say((n % 4) == -3)
+    make big: integer = -9223372036854775808
+    make bigz: integer = big
+    bigz %= 1024
+    say(bigz)
 end

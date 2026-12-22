@@ -677,6 +677,35 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
+    /// `dst = dst <op> 2^s` for a divisor `2^s` with `s` in `1..=62`,
+    /// truncating toward zero like `idiv`:
+    ///   q = (x + ((x >> 63) >>> (64 - s))) >> s  (= x / 2^s)
+    ///   r = x - (q << s)                        (= x % 2^s)
+    /// The bias `(x >> 63) & (2^s - 1)` is what keeps negative dividends
+    /// truncating instead of flooring.
+    /// Clobbers one scratch register: `R10`, or `R11` when `dst == R10`.
+    /// `Rax`, `Rdx` and `Rcx` are left untouched.
+    pub(crate) fn emit_div_rem_pow2(&mut self, dst: Reg, op: BinOp, s: u8) {
+        let scratch = if dst == Reg::R10 {
+            Reg::R11
+        } else {
+            Reg::R10
+        };
+        self.c.asm.mov_rr(scratch, dst);
+        self.c.asm.sar_ri(scratch, 63); // 0 or -1
+        self.c.asm.shr_ri(scratch, 64 - s); // 0 or 2^s - 1
+        if op == BinOp::Rem {
+            // Keep x in `dst`: scratch = ((x + bias) >> s) << s.
+            self.c.asm.add_rr(scratch, dst);
+            self.c.asm.sar_ri(scratch, s);
+            self.c.asm.shl_ri(scratch, s);
+            self.c.asm.sub_rr(dst, scratch);
+        } else {
+            self.c.asm.add_rr(dst, scratch);
+            self.c.asm.sar_ri(dst, s);
+        }
+    }
+
     /// Apply `dst = dst <op> k` in place. Constants that fit in an immediate
     /// use one instruction; signed division/remainder use the shorter
     /// power-of-two sequence with truncation toward zero.
@@ -760,28 +789,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                     } else {
                         let s = k.trailing_zeros() as u8;
-                        if op == BinOp::Div {
-                            // q = (x + ((unsigned)x >> 63)) >> s
-                            let sign = if dst == Reg::R11 {
-                                Reg::R10
-                            } else {
-                                Reg::R11
-                            };
-                            self.c.asm.mov_rr(sign, dst);
-                            self.c.asm.shr_ri(sign, 63);
-                            self.c.asm.add_rr(dst, sign);
-                            self.c.asm.sar_ri(dst, s);
-                        } else {
-                            // r = x - (((x + sign) >> s) << s)
-                            self.c.asm.mov_rr(Reg::Rax, dst);
-                            self.c.asm.mov_rr(Reg::R11, dst);
-                            self.c.asm.shr_ri(Reg::R11, 63);
-                            self.c.asm.add_rr(Reg::R11, Reg::Rax);
-                            self.c.asm.sar_ri(Reg::R11, s);
-                            self.c.asm.shl_ri(Reg::R11, s);
-                            self.c.asm.sub_rr(Reg::Rax, Reg::R11);
-                            self.c.asm.mov_rr(dst, Reg::Rax);
-                        }
+                        self.emit_div_rem_pow2(dst, op, s);
                     }
                 } else if self.c.triton && k != 0 && k != -1 && magic_signed(k).is_some() {
                     // --triton: multiply by a magic number instead of `idiv`

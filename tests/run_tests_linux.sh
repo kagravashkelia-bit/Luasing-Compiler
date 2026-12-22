@@ -76,7 +76,7 @@ declare -A expected=(
     [flow]='19|5|medium'
     [flow5]='10|8|3|0|9|1|10|0|1|2|99|6|zero|small|neg|other|1|six|0|2|12'
     [arith]='3|-3|1|-1|1048576|-4|15|9|-4|3'
-    [nested_arith]='-126|100|363|14|12|14|13|5000000021|5000000011|55000000000'
+    [nested_arith]='-126|100|363|14|12|14|13|5000000021|5000000011|55000000000|-3|-3|-249|-3|-3|-249|true|0'
     [arrays]='6|112|7'
     [strs]='11|equal|AB'
     [assignexpr]='7|42'
@@ -148,7 +148,7 @@ else
     else
         check "triton division matches default" ok "different output"
     fi
-    check "triton sweep result count" 168 "$(wc -l <"$out/triton_off.out")"
+    check "triton sweep result count" 232 "$(wc -l <"$out/triton_off.out")"
 fi
 if compile "$tests/lang/constfold.lsg" "$out/cfold_off" && compile "$tests/lang/constfold.lsg" "$out/cfold_on" --triton; then
     "$out/cfold_off" >"$out/cfold_off.out" 2>&1

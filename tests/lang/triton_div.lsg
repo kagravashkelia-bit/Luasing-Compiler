@@ -63,4 +63,31 @@ task main()
     compound(100)
     compound(0)
     compound(-1)
+    pow2(-999)
+    pow2(-100)
+    pow2(-9223372036854775808)
+    pow2(-1)
+end
+
+task pow2(x: integer)
+    say(x / 2)
+    say(x % 2)
+    say(x / 4)
+    say(x % 4)
+    say((x % 4) + 0)
+    say((x / 4) + 0)
+    say(x / 8)
+    say(x % 8)
+    say(x / 1024)
+    say(x % 1024)
+    say(x / 1099511627776)
+    say(x % 1099511627776)
+    say(x / 4611686018427387904)
+    say(x % 4611686018427387904)
+    make a: integer = x
+    a %= 4
+    say(a)
+    make b: integer = x
+    b /= 4
+    say(b)
 end

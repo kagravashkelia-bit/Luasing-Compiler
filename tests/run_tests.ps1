@@ -98,7 +98,7 @@ $lang = [ordered]@{
     'casts_more' = @('255', '255', 'true', 'false', 'false', 'true', '65', 'ff', 'ab', 'A');
     'split'      = @('4', '[a][bb][][ccc]', '[]', '[a][b][]', '[abc]', '[a][b]', '[no separator]', '2', '0', '1', '2', '1');
     'compare'    = @('true', 'true', 'false', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'false', 'false', 'true', 'true', 'if ok');
-    'nested_arith' = @('-126', '100', '363', '14', '12', '14', '13', '5000000021', '5000000011', '55000000000');
+    'nested_arith' = @('-126', '100', '363', '14', '12', '14', '13', '5000000021', '5000000011', '55000000000', '-3', '-3', '-249', '-3', '-3', '-249', 'true', '0');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
     'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
     'mutscalar'  = @('42', '43', '2.5', 'true', 'false', '30', '2', '1', '10', '12', '105');
@@ -148,7 +148,7 @@ if ($off.Ok -and $on.Ok) {
     $ron = RunExe (Join-Path $out 'triton_on.exe')
     Check 'triton sweep exits with 0' (($roff.Code -eq 0) -and ($ron.Code -eq 0)) ("off=" + $roff.Code + " on=" + $ron.Code)
     Check 'triton division matches default' ($roff.Text -eq $ron.Text) 'outputs differ'
-    Check 'triton sweep result count' (($roff.Text -split "`n").Count -eq 168) ("lines=" + ($roff.Text -split "`n").Count)
+    Check 'triton sweep result count' (($roff.Text -split "`n").Count -eq 232) ("lines=" + ($roff.Text -split "`n").Count)
 } else {
     Check 'triton sweep compiles' $false ($off.Text + ' ' + $on.Text)
 }
