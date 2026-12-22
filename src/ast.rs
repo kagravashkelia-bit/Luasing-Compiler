@@ -117,6 +117,18 @@ pub struct Program {
     pub records: Vec<RecordDef>,
     /// Top-level mutable `make NAME: type = literal` globals.
     pub globals: Vec<GlobalItem>,
+    /// `foreign "dll" task name(...) -> type` declarations.
+    pub foreigns: Vec<ForeignItem>,
+}
+
+/// An external DLL function declaration (win-x64).
+#[derive(Clone, Debug)]
+pub struct ForeignItem {
+    pub dll: String,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Type,
+    pub span: Span,
 }
 
 /// One field of a `record` or `union`.
@@ -149,6 +161,7 @@ pub enum GlobalInit {
     Null,
     IntArray(Vec<i64>),
     ByteArray(Vec<u8>),
+    Record { name: String, args: Vec<GlobalInit> },
 }
 
 /// A top-level `make NAME: type = literal` mutable global.

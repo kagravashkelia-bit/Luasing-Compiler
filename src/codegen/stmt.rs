@@ -215,6 +215,27 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(())
             }
             Stmt::Return { value, span } => {
+                if let Type::Struct(_, size) = self.sig.ret.clone() {
+                    let expr = value
+                        .as_ref()
+                        .ok_or_else(|| self.c.err(*span, "missing give value"))?;
+                    let ty = self.record_source_addr(expr)?;
+                    if ty != self.sig.ret {
+                        return Err(self.c.err(
+                            expr.span(),
+                            &format!("give value: expected {} but got {}", self.sig.ret.name(), ty.name()),
+                        ));
+                    }
+                    let off = self
+                        .ret_ptr_offset
+                        .ok_or_else(|| self.c.err(*span, "internal error: missing record return slot"))?;
+                    self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+                    self.load_slot(off, Reg::R11);
+                    self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, size);
+                    let ep = self.epilogue.clone();
+                    self.c.asm.jmp_label(&ep);
+                    return Ok(());
+                }
                 if self.sig.ret == Type::Void {
                     if value.is_some() {
                         return Err(self

@@ -250,6 +250,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     ));
                 }
                 let _ = span;
+                self.emit_null_check(Reg::Rax);
                 Ok(self.load_ptr_elem(&elem, Mem::base(Reg::Rax, 0)))
             }
             Expr::AddrOf(target, span) => self.compile_addr_of(target, *span),
@@ -258,10 +259,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Expr::IndexPost { base, index, span } => {
                 self.compile_index_post(base, index, *span)
             }
-            Expr::RecordLit { span, .. } => Err(self.c.err(
-                *span,
-                "a record constructor can only initialize a variable",
-            )),
+            Expr::RecordLit { span, .. } => {
+                let _ = span;
+                self.record_source_addr(expr)
+            }
             Expr::ArrayLit(_, span) | Expr::ArrayRepeat(_, _, span) => Err(self.c.err(
                 *span,
                 "an array literal can only initialize a local variable",
@@ -293,6 +294,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     }
                     self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                     self.load_var(&var, Reg::Rdx);
+                    self.emit_null_check(Reg::Rdx);
                     let scale = elem.ptr_elem_size();
                     if scale == 1 || scale == 8 {
                         let mem = Mem::index(Reg::Rdx, Reg::Rcx, scale as u8, 0);

@@ -70,6 +70,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Expr::Deref(inner, span) => {
                 let t = self.compile_expr(inner)?;
                 if let Type::Ptr(elem) = t {
+                    self.emit_null_check(Reg::Rax);
                     Ok(*elem)
                 } else {
                     let _ = span;
@@ -108,6 +109,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                             }
                             self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                             self.load_var(&var, Reg::Rdx);
+                            self.emit_null_check(Reg::Rdx);
                             self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
                             return Ok(*elem);
                         }
@@ -146,6 +148,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                         let label = g.label.clone();
                         self.c.asm.mov_rm(Reg::Rdx, Mem::rip(&label));
+                        self.emit_null_check(Reg::Rdx);
                         self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
                         return Ok(*elem);
                     }
@@ -166,6 +169,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                         self.pop_reg(Reg::Rdx, *span)?;
+                        self.emit_null_check(Reg::Rdx);
                         self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
                         Ok(*elem)
                     }
@@ -205,6 +209,46 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
+    /// Leave the address of a record value/expression in RAX and return its
+    /// Struct type. Lvalues use their existing storage; constructors and
+    /// record-returning calls materialize a temporary stack slot.
+    pub(crate) fn record_source_addr(&mut self, e: &Expr) -> Result<Type, String> {
+        match e {
+            Expr::RecordLit { span, .. } => {
+                let ty = self
+                    .static_ty(e)
+                    .ok_or_else(|| self.c.err(*span, "unknown record type"))?;
+                let Type::Struct(rname, size) = ty.clone() else {
+                    return Err(self.c.err(*span, "expected a record constructor"));
+                };
+                let def = self
+                    .c
+                    .records
+                    .get(&rname)
+                    .cloned()
+                    .ok_or_else(|| self.c.err(*span, "unknown record type"))?;
+                let off = self.alloc_array(size, *span)?;
+                self.compile_record_init(off, &def, e, *span)?;
+                self.c
+                    .asm
+                    .lea(Reg::Rax, Mem::base(Reg::Rbp, -(off as i32)));
+                Ok(ty)
+            }
+            Expr::Call { span, .. } => {
+                let ty = self
+                    .static_ty(e)
+                    .ok_or_else(|| self.c.err(*span, "unknown call type"))?;
+                if matches!(ty, Type::Struct(_, _)) {
+                    self.compile_expr(e)?;
+                    Ok(ty)
+                } else {
+                    self.lvalue_addr(e)
+                }
+            }
+            _ => self.lvalue_addr(e),
+        }
+    }
+
     /// Leave the address of the record behind `base` in RAX and return the
     /// record type name. A pointer to a record is auto-dereferenced.
     pub(crate) fn field_base_addr(&mut self, base: &Expr) -> Result<String, String> {
@@ -213,12 +257,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             .ok_or_else(|| self.c.err(base.span(), "unknown field base type"))?;
         match bt {
             Type::Struct(name, _) => {
-                self.lvalue_addr(base)?;
+                self.record_source_addr(base)?;
                 Ok(name)
             }
             Type::Ptr(inner) => {
                 if let Type::Struct(name, _) = *inner {
                     self.compile_expr(base)?;
+                    self.emit_null_check(Reg::Rax);
                     Ok(name)
                 } else {
                     Err(self
@@ -283,6 +328,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 "whole record values cannot be assigned; assign their fields or use a pointer",
             ));
         }
+        self.emit_null_check(Reg::Rax);
         if op == AssignOp::Set {
             self.push_rax(span)?;
             let vt = self.compile_expr(value)?;
@@ -481,6 +527,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
         self.pop_reg(Reg::Rdx, span)?;
+        self.emit_null_check(Reg::Rdx);
         self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
         Ok(self.load_ptr_elem(&elem, Mem::base(Reg::Rax, 0)))
     }
@@ -533,11 +580,23 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 for (i, arg) in args.iter().enumerate() {
                     let fd = &expected.fields[i];
-                    if matches!(fd.ty, Type::Struct(_, _)) {
-                        return Err(self.c.err(
-                            arg.span(),
-                            "nested record fields cannot be initialized in a constructor; use zero and assign fields",
-                        ));
+                    if let Type::Struct(rn, sz) = fd.ty.clone() {
+                        let at = self.record_source_addr(arg)?;
+                        if at != Type::Struct(rn.clone(), sz) {
+                            return Err(self.c.err(
+                                arg.span(),
+                                &format!("expected {} for field {}", rn, fd.name),
+                            ));
+                        }
+                        self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+                        self.c
+                            .asm
+                            .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+                        if fd.offset != 0 {
+                            self.c.asm.add_ri(Reg::R11, fd.offset as i64);
+                        }
+                        self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, sz);
+                        continue;
                     }
                     let vt = self.compile_expr(arg)?;
                     let vt = if fd.ty == Type::Real {
@@ -579,8 +638,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(())
             }
             _ => {
-                // Copy from another lvalue record of the same type.
-                let ty = self.lvalue_addr(value)?;
+                // Copy from another record expression of the same type.
+                let ty = self.record_source_addr(value)?;
                 let Type::Struct(rn, sz) = ty else {
                     return Err(self
                         .c

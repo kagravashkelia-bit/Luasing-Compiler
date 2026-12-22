@@ -1,0 +1,40 @@
+# Records by value, nested constructors, global record constructors and
+# record-returning tasks.
+record Point
+    x: integer
+    y: integer
+end
+
+record Outer
+    p: Point
+    tag: integer
+end
+
+make origin: Point = Point(3, 4)
+make config: Outer = Outer(Point(7, 8), 9)
+
+task sum_point(pt: Point) -> integer
+    pt.x += 100
+    give pt.x + pt.y
+end
+
+task make_point(a: integer, b: integer) -> Point
+    give Point(a, b)
+end
+
+task main()
+    make p: Point = Point(1, 2)
+    say(sum_point(p))
+    say(p.x)
+    say(sum_point(make_point(5, 6)))
+    make o: Outer = Outer(Point(10, 20), 30)
+    say(o.p.x)
+    say(o.p.y)
+    say(o.tag)
+    say(o.p.x + config.p.y)
+    say(origin.x)
+    say(config.tag)
+    say(make_point(11, 12).x)
+    say(Point(13, 14).y)
+    say(sizeof(Outer))
+end

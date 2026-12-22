@@ -204,6 +204,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
             }
             self.c.used.insert(b);
+            if matches!(b, Builtin::Free | Builtin::Realloc) {
+                self.c.traps.insert(TrapKind::BadFree);
+            }
             if matches!(
                 b,
                 Builtin::Concat
@@ -218,6 +221,41 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             self.call_label(&b.label());
             return Ok(spec.ret.clone());
+        }
+
+        if let Some(f) = self.c.foreigns.get(name).cloned() {
+            if args.len() != f.params.len() {
+                return Err(self.c.err(
+                    span,
+                    &format!("{} expects {} arguments, got {}", name, f.params.len(), args.len()),
+                ));
+            }
+            for (i, a) in args.iter().enumerate() {
+                let t = self.compile_expr(a)?;
+                if !Self::assignable(&t, &f.params[i].ty) {
+                    return Err(self.c.err(
+                        a.span(),
+                        &format!(
+                            "argument {}: expected {} but got {}",
+                            i + 1,
+                            f.params[i].ty.name(),
+                            t.name()
+                        ),
+                    ));
+                }
+                self.push_rax(a.span())?;
+            }
+            let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+            for i in (0..args.len()).rev() {
+                self.pop_reg(regs[i], span)?;
+            }
+            let dll = f.dll.clone();
+            let fname = f.name.clone();
+            self.call_import_fn(&dll, &fname);
+            if f.ret == Type::Bool {
+                self.c.asm.movzx_eax_al();
+            }
+            return Ok(f.ret.clone());
         }
 
         let sig = self.c.funcs.get(name).cloned().ok_or_else(|| {
@@ -255,6 +293,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             ));
         }
         for (i, a) in args.iter().enumerate() {
+            if let Type::Struct(_, _) = sig.params[i] {
+                let ty = self.record_source_addr(a)?;
+                if ty != sig.params[i] {
+                    return Err(self.c.err(
+                        a.span(),
+                        &format!(
+                            "argument {}: expected {} but got {}",
+                            i + 1,
+                            sig.params[i].name(),
+                            ty.name()
+                        ),
+                    ));
+                }
+                self.push_rax(a.span())?;
+                continue;
+            }
             let wants_out = sig.mut_params[i] && !sig.params[i].is_array();
             if wants_out {
                 self.compile_out_arg(a, &sig.params[i], i)?;
@@ -286,7 +340,26 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         for i in (0..args.len()).rev() {
             self.pop_reg(regs[i], span)?;
         }
+        let ret_struct = match &sig.ret {
+            Type::Struct(_, size) => Some(*size),
+            _ => None,
+        };
+        let ret_off = if let Some(size) = ret_struct {
+            let off = self.alloc_array(size, span)?;
+            self.c
+                .asm
+                .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+            Some(off)
+        } else {
+            None
+        };
         self.call_label(&sig.label);
+        if let Some(off) = ret_off {
+            self.c
+                .asm
+                .lea(Reg::Rax, Mem::base(Reg::Rbp, -(off as i32)));
+            return Ok(sig.ret.clone());
+        }
         // A `mut` scalar parameter is written through the address we passed,
         // but a pinned variable keeps its value only in its register, so the
         // register would still hold the pre-call value. Reload it from its
@@ -326,6 +399,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             ));
         }
         for (i, a) in args.iter().enumerate() {
+            if let Type::Struct(_, _) = params[i] {
+                let ty = self.record_source_addr(a)?;
+                if ty != params[i] {
+                    return Err(self.c.err(
+                        a.span(),
+                        &format!(
+                            "argument {}: expected {} but got {}",
+                            i + 1,
+                            params[i].name(),
+                            ty.name()
+                        ),
+                    ));
+                }
+                self.push_rax(a.span())?;
+                continue;
+            }
             let t = self.compile_expr(a)?;
             let t = self.coerce_int_to_real(t, &params[i]);
             if !Self::assignable(&t, &params[i]) {
@@ -349,7 +438,21 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         for i in (0..args.len()).rev() {
             self.pop_reg(regs[i], span)?;
         }
+        let ret_off = if let Type::Struct(_, size) = ret {
+            let off = self.alloc_array(*size, span)?;
+            self.c
+                .asm
+                .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+            Some(off)
+        } else {
+            None
+        };
         self.call_reg_direct(Reg::Rax);
+        if let Some(off) = ret_off {
+            self.c
+                .asm
+                .lea(Reg::Rax, Mem::base(Reg::Rbp, -(off as i32)));
+        }
         Ok(ret.clone())
     }
 

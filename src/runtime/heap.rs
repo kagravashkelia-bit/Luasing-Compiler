@@ -4,6 +4,7 @@ use super::*;
 /// executable file does not grow: 64 MiB on Windows/Linux and 8 MiB on UEFI.
 const HEAP_SIZE: usize = 64 * 1024 * 1024;
 const UEFI_HEAP_SIZE: usize = 8 * 1024 * 1024;
+const HEAP_MAGIC: i64 = 0x4c53_4748;
 
 /// Runtime helpers for dynamic memory: a header-prefixed bump allocator with
 /// a first-fit free list. Every block has a 16-byte header:
@@ -71,6 +72,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.label("__rt_heap_alloc_unlink_head");
         self.asm.mov_mr(Mem::rip("__rt_heap_freelist"), Reg::R11);
         self.asm.label("__rt_heap_alloc_return");
+        self.asm.mov_ri(Reg::R11, HEAP_MAGIC);
+        self.asm.mov_mr(Mem::base(Reg::R9, 8), Reg::R11);
         self.asm.lea(Reg::Rax, Mem::base(Reg::R9, 16));
         self.epilogue();
         // Bump allocation: header = __rt_heap + __rt_heap_off.
@@ -89,7 +92,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.lea(Reg::R9, Mem::rip("__rt_heap"));
         self.asm.add_rr(Reg::R9, Reg::R11);
         self.asm.mov_mr(Mem::base(Reg::R9, 0), Reg::R8);
-        self.asm.mov_mem64_imm(Mem::base(Reg::R9, 8), 0);
+        self.asm.mov_ri(Reg::R11, HEAP_MAGIC);
+        self.asm.mov_mr(Mem::base(Reg::R9, 8), Reg::R11);
         self.asm.mov_mr(Mem::rip("__rt_heap_off"), Reg::R10);
         self.asm.lea(Reg::Rax, Mem::base(Reg::R9, 16));
         self.epilogue();
@@ -103,15 +107,26 @@ impl<'a> RuntimeGen<'a> {
     /// list. `null` is ignored. Blocks are not coalesced and pointers are not
     /// validated (same contract as C `free`).
     pub(crate) fn emit_heap_free(&mut self) -> Result<(), String> {
+        self.ensure("__rt_trap")?;
         self.asm.label("__rt_heap_free");
         self.asm.test_rr(Reg::Rcx, Reg::Rcx);
         self.asm.jcc(Cond::E, "__rt_heap_free_done");
         self.asm.sub_ri(Reg::Rcx, 16);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rcx, 8));
+        self.asm.mov_ri(Reg::R11, HEAP_MAGIC);
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
+        self.asm.jcc(Cond::Ne, "__rt_heap_free_bad");
         self.asm.mov_rm(Reg::Rax, Mem::rip("__rt_heap_freelist"));
         self.asm.mov_mr(Mem::base(Reg::Rcx, 8), Reg::Rax);
         self.asm.mov_mr(Mem::rip("__rt_heap_freelist"), Reg::Rcx);
         self.asm.label("__rt_heap_free_done");
         self.asm.ret();
+        self.asm.label("__rt_heap_free_bad");
+        self.asm.mov_ri(Reg::Rcx, trap_code(TrapKind::BadFree));
+        self.asm.lea(Reg::Rdx, Mem::rip(trap_message(TrapKind::BadFree)));
+        self.asm.sub_rsp(8);
+        self.asm.call_label("__rt_trap");
+        self.asm.ud2();
         Ok(())
     }
 
@@ -170,6 +185,12 @@ impl<'a> RuntimeGen<'a> {
         self.asm.call_label("__rt_heap_alloc");
         self.asm.jmp_label("__rt_heap_realloc_done");
         self.asm.label("__rt_heap_realloc_has_ptr");
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -8));
+        self.asm.sub_ri(Reg::R10, 16);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::R10, 8));
+        self.asm.mov_ri(Reg::R11, HEAP_MAGIC);
+        self.asm.cmp_rr(Reg::R10, Reg::R11);
+        self.asm.jcc(Cond::Ne, "__rt_heap_realloc_bad");
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -16));
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::G, "__rt_heap_realloc_grow");
@@ -200,6 +221,13 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.call_label("__rt_heap_free");
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
+        self.asm.jmp_label("__rt_heap_realloc_done");
+        self.asm.label("__rt_heap_realloc_bad");
+        self.asm.mov_ri(Reg::Rcx, trap_code(TrapKind::BadFree));
+        self.asm.lea(Reg::Rdx, Mem::rip(trap_message(TrapKind::BadFree)));
+        self.asm.sub_rsp(32);
+        self.asm.call_label("__rt_trap");
+        self.asm.ud2();
         self.asm.label("__rt_heap_realloc_done");
         self.epilogue();
         Ok(())

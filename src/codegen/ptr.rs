@@ -95,6 +95,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                         self.load_var(&var, Reg::Rdx);
+                        self.emit_null_check(Reg::Rdx);
                         let scale = elem.ptr_elem_size();
                         if scale == 1 || scale == 8 {
                             self.c
@@ -175,6 +176,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
         self.load_var(var, Reg::Rdx);
+        self.emit_null_check(Reg::Rdx);
         if scale == 1 || scale == 8 {
             self.c
                 .asm

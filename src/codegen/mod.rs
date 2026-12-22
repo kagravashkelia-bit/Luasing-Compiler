@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::asm::{Asm, Cond, Mem, Reg};
 use crate::ast::*;
@@ -57,7 +57,7 @@ fn count_pinnable_scalars(f: &Function) -> usize {
     let mut n = f
         .params
         .iter()
-        .filter(|p| !p.ty.is_array() && !p.mutable)
+        .filter(|p| !p.ty.is_array() && !p.mutable && !matches!(p.ty, Type::Struct(_, _)))
         .count();
     count_block(&f.body, &mut n);
     n.min(PINNED_POOL.len())
@@ -194,6 +194,22 @@ fn compile_inner(
     for r in program.records.iter() {
         records.insert(r.name.clone(), r.clone());
     }
+    let mut foreigns: HashMap<String, ForeignItem> = HashMap::new();
+    let mut foreign_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for f in program.foreigns.iter() {
+        if target != Target::WinX64 {
+            return Err(format_error(
+                source,
+                f.span,
+                "foreign tasks are only available on the win-x64 target",
+            ));
+        }
+        foreigns.insert(f.name.clone(), f.clone());
+        foreign_imports
+            .entry(f.dll.clone())
+            .or_default()
+            .insert(f.name.clone());
+    }
     let mut globals: HashMap<String, GlobalVar> = HashMap::new();
     let mut data = DataSection::new();
     for (i, g) in program.globals.iter().enumerate() {
@@ -220,6 +236,8 @@ fn compile_inner(
         const_arrays: HashMap::new(),
         records,
         globals,
+        foreigns,
+        foreign_imports,
         strings: HashMap::new(),
         string_count: 0,
         label_count: 0,
@@ -266,7 +284,15 @@ fn compile_inner(
         main_void: matches!(main_sig.ret, Type::Void),
         extra_helpers: c.extra_helpers.clone(),
     };
-    let imports = runtime::emit(&mut c.asm, &mut c.data, &req)?;
+    let mut imports = runtime::emit(&mut c.asm, &mut c.data, &req)?;
+    for (dll, funcs) in &c.foreign_imports {
+        for func in funcs {
+            imports
+                .entry(dll.clone())
+                .or_default()
+                .insert(func.clone());
+        }
+    }
     let entry = c
         .asm
         .label_offset("__entry")
@@ -311,6 +337,8 @@ struct Compiler<'a> {
     const_arrays: HashMap<String, String>,
     records: HashMap<String, RecordDef>,
     globals: HashMap<String, GlobalVar>,
+    foreigns: HashMap<String, ForeignItem>,
+    foreign_imports: BTreeMap<String, BTreeSet<String>>,
     strings: HashMap<String, String>,
     string_count: usize,
     label_count: usize,
@@ -363,6 +391,8 @@ impl<'a> Compiler<'a> {
             TrapKind::Arena => "text memory exhausted",
             TrapKind::Overflow => "integer overflow",
             TrapKind::Stack => "call stack exhausted",
+            TrapKind::NullPointer => "null pointer dereference",
+            TrapKind::BadFree => "invalid heap pointer",
         };
         let msg = format!("error: {base} (line {line} in fn {func})\n");
         let mut bytes = msg.into_bytes();
@@ -388,6 +418,82 @@ impl<'a> Compiler<'a> {
         self.strings.insert(text.to_string(), label.clone());
         Ok(label)
     }
+}
+
+fn emit_global_field(
+    c: &mut Compiler,
+    label: &str,
+    off: usize,
+    ty: &Type,
+    init: &GlobalInit,
+) -> Result<(), String> {
+    match (ty, init) {
+        (Type::Int, GlobalInit::Integer(v)) => {
+            c.asm.mov_ri(Reg::R11, *v);
+            c.asm.lea(Reg::R10, Mem::rip(label));
+            c.asm.mov_mr(Mem::base(Reg::R10, off as i32), Reg::R11);
+        }
+        (Type::Bool, GlobalInit::Boolean(b)) => {
+            c.asm.lea(Reg::R10, Mem::rip(label));
+            if *b {
+                c.asm.mov_mem8_imm(Mem::base(Reg::R10, off as i32), 1);
+            }
+        }
+        (Type::Real, GlobalInit::Real(v)) => {
+            c.asm.mov_ri(Reg::R11, v.to_bits() as i64);
+            c.asm.lea(Reg::R10, Mem::rip(label));
+            c.asm.mov_mr(Mem::base(Reg::R10, off as i32), Reg::R11);
+        }
+        (Type::Str, GlobalInit::Text(t)) => {
+            let slabel = c.intern(t)?;
+            c.asm.lea(Reg::R11, Mem::rip(&slabel));
+            c.asm.lea(Reg::R10, Mem::rip(label));
+            c.asm.mov_mr(Mem::base(Reg::R10, off as i32), Reg::R11);
+        }
+        (Type::Ptr(_) | Type::Fn(_, _), GlobalInit::Null) => {}
+        (Type::IntArray(_), GlobalInit::IntArray(items)) => {
+            c.asm.lea(Reg::R10, Mem::rip(label));
+            for (i, v) in items.iter().enumerate() {
+                if *v != 0 {
+                    c.asm.mov_ri(Reg::R11, *v);
+                    c.asm
+                        .mov_mr(Mem::base(Reg::R10, (off + i * 8) as i32), Reg::R11);
+                }
+            }
+        }
+        (Type::Array(_), GlobalInit::ByteArray(bytes)) => {
+            c.asm.lea(Reg::R10, Mem::rip(label));
+            for (i, v) in bytes.iter().enumerate() {
+                if *v != 0 {
+                    c.asm.mov_mem8_imm(Mem::base(Reg::R10, (off + i) as i32), *v);
+                }
+            }
+        }
+        (Type::Struct(rname, _), GlobalInit::Record { args, .. }) => {
+            let def = c.records.get(rname).cloned();
+            if let Some(def) = def {
+                emit_global_record(c, label, off, &def, args)?;
+            }
+        }
+        (Type::Struct(_, _), GlobalInit::ByteArray(_)) => {}
+        _ => {}
+    }
+    Ok(())
+}
+
+fn emit_global_record(
+    c: &mut Compiler,
+    label: &str,
+    off: usize,
+    def: &RecordDef,
+    args: &[GlobalInit],
+) -> Result<(), String> {
+    let count = if def.is_union { 1 } else { def.fields.len() };
+    for i in 0..count.min(args.len()) {
+        let fd = &def.fields[i];
+        emit_global_field(c, label, off + fd.offset, &fd.ty, &args[i])?;
+    }
+    Ok(())
 }
 
 /// Emit the one-time initialization of top-level mutable globals at the
@@ -441,6 +547,12 @@ fn emit_global_init(c: &mut Compiler) -> Result<(), String> {
                 }
             }
             (Type::Struct(_, _), GlobalInit::ByteArray(_)) => {}
+            (Type::Struct(rname, _), GlobalInit::Record { args, .. }) => {
+                let def = c.records.get(rname).cloned();
+                if let Some(def) = def {
+                    emit_global_record(c, &label, 0, &def, args)?;
+                }
+            }
             _ => {}
         }
     }
@@ -516,6 +628,7 @@ fn make_fc<'a, 'b>(
         cache_saves: Vec::new(),
         reg_vars: Vec::new(),
         pin_temps: false,
+        ret_ptr_offset: None,
         cur_span: Span::new(0, 0),
     }
 }
@@ -684,6 +797,8 @@ struct FnCompiler<'a, 'b> {
     reg_vars: Vec<Reg>,
     /// Use dedicated scratch registers (unit tests) instead of R10/R11.
     pin_temps: bool,
+    /// Stack slot holding the hidden destination pointer for record returns.
+    ret_ptr_offset: Option<usize>,
 }
 
 
@@ -728,12 +843,37 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
 
     fn bind_params(&mut self, params: &[Param]) -> Result<(), String> {
         let mut scope = HashMap::new();
+        // A task returning a record receives the hidden destination pointer
+        // in R11. Save it before any parameter copy can use R11 as scratch.
+        if matches!(self.sig.ret, Type::Struct(_, _)) {
+            let off = self.alloc_scalar(Span::new(0, 0))?;
+            self.store_slot(off, Reg::R11);
+            self.ret_ptr_offset = Some(off);
+        }
         for (i, p) in params.iter().enumerate() {
             if scope.contains_key(&p.name) {
                 return Err(self.c.err(p.span, "duplicate parameter"));
             }
-            let offset = self.alloc_scalar(p.span)?;
             let reg = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9][i];
+            if let Type::Struct(name, size) = p.ty.clone() {
+                let offset = self.alloc_array(size, p.span)?;
+                self.c.asm.lea(Reg::R11, Mem::base(Reg::Rbp, -(offset as i32)));
+                self.emit_mem_copy_regs(Reg::R11, reg, size);
+                scope.insert(
+                    p.name.clone(),
+                    VarInfo {
+                        ty: Type::Struct(name, size),
+                        offset,
+                        mutable: false,
+                        param_array: false,
+                        param_out: false,
+                        reg: None,
+                        const_label: None,
+                    },
+                );
+                continue;
+            }
+            let offset = self.alloc_scalar(p.span)?;
             let is_array = p.ty.is_array();
             // An array parameter holds a pointer to the caller's storage, and
             // so does a scalar `mut` parameter; both must stay in the slot.
@@ -807,6 +947,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.c.asm.add_rsp(if pad { 40 } else { 32 });
     }
 
+    fn call_import_fn(&mut self, dll: &str, func: &str) {
+        let pad = self.depth % 2 == 1;
+        if pad {
+            self.c.asm.sub_rsp(8);
+        }
+        self.c.asm.sub_rsp(32);
+        self.c
+            .asm
+            .call_import(&crate::pe::iat_label(dll, func));
+        self.c.asm.add_rsp(if pad { 40 } else { 32 });
+    }
+
     fn call_label(&mut self, label: &str) {
         let pad = self.depth % 2 == 1;
         if self.c.target == Target::LinuxX64 {
@@ -837,6 +989,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.c.asm.lea(Reg::Rdx, Mem::rip(&msg));
         self.call_label("__rt_trap");
         self.c.asm.ud2();
+    }
+
+    /// Trap with code 76 when `reg` is zero (null pointer dereference).
+    fn emit_null_check(&mut self, reg: Reg) {
+        let ok = self.c.next_label("not_null");
+        self.c.asm.test_rr(reg, reg);
+        self.c.asm.jcc(Cond::Ne, &ok);
+        self.emit_trap(TrapKind::NullPointer);
+        self.c.asm.label(&ok);
     }
 
     fn emit_overflow_check(&mut self) {
@@ -1066,6 +1227,8 @@ mod codegen_unit_tests {
             const_arrays: HashMap::new(),
             records: HashMap::new(),
             globals: HashMap::new(),
+            foreigns: HashMap::new(),
+            foreign_imports: BTreeMap::new(),
             strings: HashMap::new(),
             string_count: 0,
             label_count: 0,
@@ -1099,6 +1262,7 @@ mod codegen_unit_tests {
             cache_saves: Vec::new(),
             reg_vars: Vec::new(),
             pin_temps: true,
+            ret_ptr_offset: None,
             cur_span: Span::new(0, 0),
         };
         fc.bind_params(&f.params).unwrap();

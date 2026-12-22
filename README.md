@@ -22,6 +22,7 @@ explicit casts, function pointers and mutable globals.
 - [Records, unions, enums and aliases](#records-unions-enums-and-aliases)
 - [Top-level constants and globals](#top-level-constants-and-globals)
 - [Pointers, casts, function pointers and heap](#pointers-casts-function-pointers-and-heap)
+- [Foreign tasks (FFI)](#foreign-tasks-ffi)
 - [Builtins](#builtins)
 - [Tests](#tests)
 - [Known limitations](#known-limitations)
@@ -33,8 +34,8 @@ and UEFI. Verified in this environment:
 
 - `cargo build --release`: successful.
 - `cargo test`: 4 passed, 0 failed (library unit tests).
-- Windows/UEFI suite (`tests/run_tests.ps1`): 109 passed, 0 failed.
-- Linux suite (`tests/run_tests_linux.sh`): 88 passed, 0 failed (WSL with the
+- Windows/UEFI suite (`tests/run_tests.ps1`): 114 passed, 0 failed.
+- Linux suite (`tests/run_tests_linux.sh`): 94 passed, 0 failed (WSL with the
   release `lsgc.exe` emitting `linux-x64`).
 - Real UEFI boots of `tests/uefi/uefi_input.lsg` and a pointer/heap record/pointer program printed the expected output.
 
@@ -230,9 +231,12 @@ end
   (`ptr[i].x`).
 - `zero` initializes every byte to 0; `RecordName(...)` initializes fields in
   declaration order (`union` takes one value for its first field). Nested record
-  fields are zeroed or assigned/copied field by field, not constructed inline.
+  fields accept nested constructors, record values or `zero`.
 - Record value copying (`make q: Point = p`, `q = p`, `box.p = p`) copies the
-  bytes. Records cannot be passed or returned by value; use `pointer[Record]`.
+  bytes. Records can be passed to tasks and returned from tasks by value: the
+  callee receives its own copy for parameters, and record returns use a hidden
+  destination pointer (callers can write `make q: Point = make_point()` or
+  `make_point().x`).
 - Enum members are integer constants (`Color.red` is 0, `Color.green` is 1 and
   so on; `member = 42` sets an explicit value). An enum type name is an
   `integer` at runtime and can be used in
@@ -267,9 +271,10 @@ end
 ```
 
 Supported global initializers: integer, real, boolean, text, `null` for
-pointer/task globals, array literals/`zero`, and `zero` for records. Global
-records cannot use a constructor; assign their fields at run time. Global arrays
-and records are mutable and can be indexed/addressed normally.
+pointer/task globals, array literals/`zero`, `zero` for any type, and record
+constructors (including nested constructors) such as
+`make origin: Point = Point(3, 4)`. Global arrays and records are mutable and
+can be indexed/addressed normally.
 
 ## Pointers, casts, function pointers and heap
 
@@ -290,9 +295,10 @@ and records are mutable and can be indexed/addressed normally.
   pointers yields the element count difference.
 - Pointer comparisons use unsigned address comparisons; function pointers only
   support `==` and `!=`.
-- Dereferencing `null`, out-of-bounds pointer access, use-after-free and
-  double-free are undefined behaviour (process fault), like C. Array bounds
-  checks still protect `bytes[N]`/`integer[N]`.
+- Dereferencing or storing through `null` traps with code 76. Invalid or
+  double `free` traps with code 77. Out-of-bounds pointer access and
+  use-after-free remain raw-pointer undefined behaviour (process fault), as in
+  C. Array bounds checks still protect `bytes[N]`/`integer[N]`.
 
 ### Casts
 
@@ -353,6 +359,28 @@ The heap is demand-zero `.bss` (64 MiB Windows/Linux, 8 MiB UEFI) with a
 without coalescing. All heap/memory builtins are available on all three targets.
 Printing a pointer prints its lowercase hex address without a prefix.
 
+## Foreign tasks (FFI)
+
+On `win-x64`, `foreign "dll" task name(params) -> type` declares an external
+DLL function using the Microsoft x64 calling convention. The compiler adds the
+DLL import to the PE import table and emits a direct indirect call:
+
+```lsg
+foreign "kernel32.dll" task GetCurrentProcessId() -> integer
+foreign "kernel32.dll" task GetTickCount64() -> integer
+
+task main()
+    say(GetCurrentProcessId() > 0)
+    say(GetTickCount64() >= 0)
+end
+```
+
+Foreign parameters and return types support `integer`, `boolean`, `text`,
+pointer/task-pointer types and `nothing` (no `real`, records or arrays, and no
+`mut`). Foreign tasks can be called directly; their names cannot be redefined.
+On `linux-x64` and `uefi-x64` a `foreign` declaration is rejected at compile
+time because those targets do not link a system dynamic loader.
+
 ## Builtins
 
 | Group | Builtins |
@@ -377,34 +405,34 @@ text, integer, real, boolean, pointer or function pointer values.
 - `tests/run_tests.ps1`: Windows and UEFI flow (`powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1`).
 - `tests/run_tests_linux.sh`: Linux/WSL flow (`bash tests/run_tests_linux.sh`).
 - Language cases include `tests/lang/pointers.lsg`, `heap.lsg`,
-  `mutscalar.lsg`, `consts.lsg`, `flow5.lsg`, `fsenv.lsg` and
+  `mutscalar.lsg`, `consts.lsg`, `flow5.lsg`, `fsenv.lsg`,
   `tests/lang/advanced.lsg` (aliases, records, unions, enums, casts, globals,
-  task pointers).
+  task pointers), `tests/lang/records.lsg` (records by value, nested and global
+  constructors) and `tests/lang/ffi.lsg` (Windows foreign tasks).
 
 Test counts in this README must match the scripts' actual `result:` line; run
 the suites before updating them.
 
 ## Known limitations
 
-- Records cannot be passed or returned by value; pass `pointer[Record]`. Nested
-  record fields cannot be constructed inline in `RecordName(...)` (use `zero`
-  or field assignment).
-- Global mutable records only accept `zero` as initializer; use field
-  assignment in `main` for other values. Global arrays support literals/`zero`.
 - Enums are named integer constants, not distinct runtime types; enum types are
   `integer` and do not reject other integers.
 - Heap storage is a fixed `.bss` arena (64 MiB / 8 MiB UEFI) with no OS-backed
   growth; the free list does not coalesce adjacent free blocks.
-- Raw pointers are unchecked (OOB, use-after-free, double-free and null
-  dereference are process-fault undefined behaviour); only stack arrays keep
-  bounds traps.
-- Not implemented: bitfields, nested constructor literals, top-level
-  function-pointer initializers other than `null`, FFI, threads, debug
-  info/LSP/REPL. `print`/`println` remain aliases for compatibility with older
-  Luasing sources.
+- Raw pointer out-of-bounds access and use-after-free remain process-fault
+  undefined behaviour (raw pointers carry no bounds/lifetime metadata). Null
+  dereference traps with code 76 and invalid/double free traps with code 77.
+- Foreign tasks (`foreign "dll" task ...`) are only available on `win-x64`.
+  Linux/UEFI outputs are static images without a dynamic loader.
+- Records are copied into callee frames by value; very large records are still
+  limited by the 1 MiB function stack frame budget.
+- Not implemented: bitfields, top-level function-pointer initializers other than
+  `null`, threads, debug info/LSP/REPL. `print`/`println` remain aliases for
+  compatibility with older Luasing sources.
 - Sources larger than 8 MiB are rejected; at most 4 parameters per task and 4
   arguments per call/print; recursion depth is bounded by an explicit stack
-  budget trap (code 75).
+  budget trap (code 75); array bounds trap 70, division trap 71, shift trap 72,
+  text arena trap 73, overflow trap 74.
 
 ## License
 

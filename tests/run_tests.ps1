@@ -67,6 +67,7 @@ $lang = [ordered]@{
     'pointers'   = @('10', '20', '25', '26', '10', '3', '30', '2', 'false', 'true', 'true', 'true', '5', 'true', 'hola', '65', '66', 'false', 'true', '8', '8', '1', '8', '16', '24', '8')
     'heap'       = @('false', 'false', '10', '20', '30', '40', 'false', '0', '0', '200', '90', '90', '90', 'false', '18', '123', 'true', 'true')
     'advanced'   = @('7', '17', '20', '33', '1', '9', '2', '9', '1', '99', '16', '99', '2', '7', '24', '65', '16961', '11', '1', 'green', '2', '5', 'true', '42', '14', 'true', '8')
+    'records'    = @('103', '1', '111', '10', '20', '30', '18', '3', '9', '11', '14', '24')
 }
 foreach ($name in $lang.Keys) {
     $src = Join-Path $tests "lang/$name.lsg"
@@ -89,6 +90,13 @@ if ($c.Ok) {
     CheckLines 'filesystem/env/time' $text @('0', 'true', 'true', 'true', '5', 'true', 'true', 'true', 'true', '0', '0', 'false', 'true', 'hello', '0', 'true', '5', 'true', 'true')
 } else { Check 'fsenv compiles' $false $c.Text }
 Remove-Item Env:LSGTEST -ErrorAction SilentlyContinue
+
+Write-Host '== foreign tasks (win-x64) =='
+$c = Compile (Join-Path $tests 'lang/ffi.lsg') (Join-Path $out 'ffi.exe')
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'ffi.exe')
+    CheckLines 'foreign kernel32 calls' $r.Text @('true', 'true')
+} else { Check 'ffi compiles' $false $c.Text }
 
 Write-Host '== large inputs and recursion limits =='
 $c = Compile (Join-Path $tests 'security/fuzz_many_funcs.lsg') (Join-Path $out 'many.exe')
@@ -150,7 +158,7 @@ $c = Compile $bad (Join-Path $out 'bad_utf8.exe')
 Check 'rejects non-UTF-8 source' ((-not $c.Ok) -and ($c.Text -match 'UTF-8')) $c.Text
 
 Write-Host '== runtime security =='
-$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70 }
+$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_null' = 76; 'sec_double_free' = 77 }
 foreach ($name in $traps.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile (Join-Path $tests "security/$name.lsg") $exe

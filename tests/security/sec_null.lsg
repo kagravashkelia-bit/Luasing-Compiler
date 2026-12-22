@@ -1,0 +1,4 @@
+task main()
+    make p: pointer[integer] = null
+    say(*p)
+end

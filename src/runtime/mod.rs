@@ -546,6 +546,8 @@ pub enum TrapKind {
     Arena,
     Overflow,
     Stack,
+    NullPointer,
+    BadFree,
 }
 
 pub fn trap_message(kind: TrapKind) -> &'static str {
@@ -556,6 +558,8 @@ pub fn trap_message(kind: TrapKind) -> &'static str {
         TrapKind::Arena => "__rt_msg_arena",
         TrapKind::Overflow => "__rt_msg_overflow",
         TrapKind::Stack => "__rt_msg_stack",
+        TrapKind::NullPointer => "__rt_msg_null",
+        TrapKind::BadFree => "__rt_msg_heap",
     }
 }
 
@@ -567,6 +571,8 @@ pub fn trap_code(kind: TrapKind) -> i64 {
         TrapKind::Arena => 73,
         TrapKind::Overflow => 74,
         TrapKind::Stack => 75,
+        TrapKind::NullPointer => 76,
+        TrapKind::BadFree => 77,
     }
 }
 
@@ -606,6 +612,10 @@ pub fn emit(
             TrapKind::Arena => b"error: text memory exhausted\n\0",
             TrapKind::Overflow => b"error: integer overflow\n\0",
             TrapKind::Stack => b"error: call stack exhausted\n\0",
+            TrapKind::NullPointer => b"error: null pointer dereference
+ ",
+            TrapKind::BadFree => b"error: invalid heap pointer
+ ",
         };
         g.add_data(trap_message(*kind), bytes, 1)?;
     }

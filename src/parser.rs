@@ -236,6 +236,7 @@ impl<'a> Parser<'a> {
         let mut consts = Vec::new();
         let mut records = Vec::new();
         let mut globals = Vec::new();
+        let mut foreigns = Vec::new();
         let mut names = std::collections::HashSet::new();
         let mut const_names = std::collections::HashSet::new();
         let mut global_names = std::collections::HashSet::new();
@@ -301,6 +302,15 @@ impl<'a> Parser<'a> {
                 self.enums.insert(def.0, def.1);
                 continue;
             }
+            if self.is(&TokenKind::Foreign) {
+                let f = self.foreign_item()?;
+                if names.contains(&f.name) || const_names.contains(&f.name) || global_names.contains(&f.name) {
+                    return Err(self.err(f.span, &format!("'{}' is already declared", f.name)));
+                }
+                names.insert(f.name.clone());
+                foreigns.push(f);
+                continue;
+            }
             if self.is(&TokenKind::Make) {
                 let g = self.global_item()?;
                 if !global_names.insert(g.name.clone()) {
@@ -342,6 +352,7 @@ impl<'a> Parser<'a> {
             consts,
             records,
             globals,
+            foreigns,
         })
     }
 
@@ -522,6 +533,126 @@ impl<'a> Parser<'a> {
         Ok((name, vals))
     }
 
+    fn parse_global_value(&mut self, ty: &Type, what: &str) -> Result<GlobalInit, String> {
+        if self.eat(TokenKind::Zero) {
+            return Ok(match ty {
+                Type::Int => GlobalInit::Integer(0),
+                Type::Real => GlobalInit::Real(0.0),
+                Type::Bool | Type::Byte => GlobalInit::Boolean(false),
+                Type::Str => GlobalInit::Text(String::new()),
+                Type::Ptr(_) | Type::Fn(_, _) => GlobalInit::Null,
+                Type::Array(n) => GlobalInit::ByteArray(vec![0; *n]),
+                Type::IntArray(n) => GlobalInit::IntArray(vec![0; *n]),
+                Type::Struct(_, size) => GlobalInit::ByteArray(vec![0; *size]),
+                Type::Void => return Err(self.err(self.peek().span, "a global cannot have type 'nothing'")),
+            });
+        }
+        let tok = self.peek().clone();
+        match ty {
+            Type::Int => {
+                let (v, _) = self.signed_int_literal("an integer literal")?;
+                Ok(GlobalInit::Integer(v))
+            }
+            Type::Real => {
+                if self.eat(TokenKind::Minus) {
+                    match self.peek().kind {
+                        TokenKind::RealLit(v) => {
+                            self.advance();
+                            Ok(GlobalInit::Real(-v))
+                        }
+                        TokenKind::Int(v) => {
+                            self.advance();
+                            Ok(GlobalInit::Real(-(v as f64)))
+                        }
+                        _ => Err(self.err(tok.span, "expected a real literal")),
+                    }
+                } else {
+                    match tok.kind {
+                        TokenKind::RealLit(v) => {
+                            self.advance();
+                            Ok(GlobalInit::Real(v))
+                        }
+                        TokenKind::Int(v) => {
+                            self.advance();
+                            Ok(GlobalInit::Real(v as f64))
+                        }
+                        _ => Err(self.err(tok.span, "expected a real literal")),
+                    }
+                }
+            }
+            Type::Bool => {
+                if self.eat(TokenKind::True) {
+                    Ok(GlobalInit::Boolean(true))
+                } else if self.eat(TokenKind::False) {
+                    Ok(GlobalInit::Boolean(false))
+                } else {
+                    Err(self.err(tok.span, "expected 'true' or 'false'"))
+                }
+            }
+            Type::Str => match tok.kind {
+                TokenKind::Str(ref text) => {
+                    self.advance();
+                    Ok(GlobalInit::Text(text.clone()))
+                }
+                _ => Err(self.err(tok.span, "expected a text literal")),
+            },
+            Type::Ptr(_) | Type::Fn(_, _) => {
+                if self.eat(TokenKind::Null) {
+                    Ok(GlobalInit::Null)
+                } else {
+                    Err(self.err(tok.span, "a global pointer needs 'null' or 'zero'"))
+                }
+            }
+            Type::IntArray(n) => Ok(GlobalInit::IntArray(self.integer_array_literal(*n, what)?)),
+            Type::Array(n) => {
+                let items = self.integer_array_literal(*n, what)?;
+                let mut bytes = Vec::with_capacity(*n);
+                for v in items {
+                    if !(0..=255).contains(&v) {
+                        return Err(self.err(tok.span, "bytes[N] elements must be in 0..255"));
+                    }
+                    bytes.push(v as u8);
+                }
+                Ok(GlobalInit::ByteArray(bytes))
+            }
+            Type::Struct(rname, _) => {
+                let (lit_name, lspan) = self.take_ident("a record name")?;
+                let actual = if lit_name == *rname {
+                    lit_name
+                } else if let Some(Type::Struct(r, _)) = self.aliases.get(&lit_name) {
+                    if r != rname {
+                        return Err(self.err(lspan, &format!("expected record {}", rname)));
+                    }
+                    r.clone()
+                } else {
+                    return Err(self.err(lspan, &format!("expected record {}", rname)));
+                };
+                self.expect(TokenKind::LParen, "'(' after the record name")?;
+                let def = self.records.get(rname).cloned().ok_or_else(|| self.err(lspan, "unknown record"))?;
+                let want = if def.is_union { 1 } else { def.fields.len() };
+                let mut args = Vec::new();
+                if !self.is(&TokenKind::RParen) {
+                    loop {
+                        if args.len() >= want {
+                            return Err(self.err(self.peek().span, "too many record initializer values"));
+                        }
+                        let fty = def.fields[args.len()].ty.clone();
+                        args.push(self.parse_global_value(&fty, what)?);
+                        if !self.eat(TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(TokenKind::RParen, "')' after record initializer")?;
+                if args.len() != want {
+                    return Err(self.err(lspan, &format!("{} expects {} initializer value(s)", actual, want)));
+                }
+                Ok(GlobalInit::Record { name: rname.clone(), args })
+            }
+            _ => Err(self.err(tok.span, "unsupported global initializer type")),
+        }
+    }
+
     /// Top-level mutable global: `make NAME: type = literal`.
     fn global_item(&mut self) -> Result<GlobalItem, String> {
         let start = self.expect(TokenKind::Make, "'make'")?.span;
@@ -532,86 +663,81 @@ impl<'a> Parser<'a> {
             return Err(self.err(start, "a global cannot have type 'nothing'"));
         }
         self.expect(TokenKind::Assign, "'=' and a literal value")?;
-        let tok = self.peek().clone();
-        let init = match (&ty, &tok.kind) {
-            (Type::Int, _) => {
-                let (v, _) = self.signed_int_literal("an integer literal")?;
-                GlobalInit::Integer(v)
-            }
-            (Type::Real, TokenKind::Minus) => {
-                self.advance();
-                match self.peek().kind {
-                    TokenKind::RealLit(v) => {
-                        self.advance();
-                        GlobalInit::Real(-v)
-                    }
-                    TokenKind::Int(v) => {
-                        self.advance();
-                        GlobalInit::Real(-(v as f64))
-                    }
-                    _ => return Err(self.err(tok.span, "expected a real literal")),
-                }
-            }
-            (Type::Real, TokenKind::RealLit(v)) => {
-                self.advance();
-                GlobalInit::Real(*v)
-            }
-            (Type::Real, TokenKind::Int(v)) => {
-                self.advance();
-                GlobalInit::Real(*v as f64)
-            }
-            (Type::Bool, TokenKind::True) => {
-                self.advance();
-                GlobalInit::Boolean(true)
-            }
-            (Type::Bool, TokenKind::False) => {
-                self.advance();
-                GlobalInit::Boolean(false)
-            }
-            (Type::Str, TokenKind::Str(s)) => {
-                self.advance();
-                GlobalInit::Text(s.clone())
-            }
-            (Type::Ptr(_), TokenKind::Null) | (Type::Fn(_, _), TokenKind::Null) => {
-                self.advance();
-                GlobalInit::Null
-            }
-            (Type::IntArray(n), _) => {
-                let items = self.integer_array_literal(*n, &name)?;
-                GlobalInit::IntArray(items)
-            }
-            (Type::Array(n), _) => {
-                if self.eat(TokenKind::Zero) {
-                    GlobalInit::ByteArray(vec![0; *n])
-                } else {
-                    let items = self.integer_array_literal(*n, &name)?;
-                    let mut bytes = Vec::with_capacity(*n);
-                    for v in items {
-                        if !(0..=255).contains(&v) {
-                            return Err(self.err(tok.span, "bytes[N] elements must be in 0..255"));
-                        }
-                        bytes.push(v as u8);
-                    }
-                    GlobalInit::ByteArray(bytes)
-                }
-            }
-            (Type::Struct(_, size), TokenKind::Zero) => {
-                self.advance();
-                GlobalInit::ByteArray(vec![0; *size])
-            }
-            _ => {
-                return Err(self.err(
-                    tok.span,
-                    &format!("a global '{}' needs a literal initializer (use 'null' for a pointer)", ty.name()),
-                ))
-            }
-        };
+        let init = self.parse_global_value(&ty, &name)?;
         self.line_end("after the global")?;
         Ok(GlobalItem {
             name,
             ty,
             init,
             span: start.join(nspan),
+        })
+    }
+
+    /// `foreign "dll" task name(params) -> type`: external C-ABI function.
+    fn foreign_item(&mut self) -> Result<ForeignItem, String> {
+        let start = self.expect(TokenKind::Foreign, "'foreign'")?.span;
+        let dll_tok = self.peek().clone();
+        let dll = match dll_tok.kind {
+            TokenKind::Str(ref s) => {
+                self.advance();
+                s.clone()
+            }
+            _ => return Err(self.err(dll_tok.span, "expected a quoted DLL name after 'foreign'")),
+        };
+        self.expect(TokenKind::Fn, "'task' after the DLL name")?;
+        let (name, nspan) = self.take_ident("a foreign task name")?;
+        if RESERVED_BUILTINS.contains(&name.as_str()) {
+            return Err(self.err(nspan, &format!("'{}' is a reserved builtin name", name)));
+        }
+        self.expect(TokenKind::LParen, "'(' after the foreign task name")?;
+        let mut params = Vec::new();
+        if !self.is(&TokenKind::RParen) {
+            loop {
+                if self.eat(TokenKind::Mut) {
+                    return Err(self.err(self.peek().span, "'mut' is not supported on foreign tasks"));
+                }
+                let (pname, pspan) = self.take_ident("a parameter name")?;
+                self.expect(TokenKind::Colon, "':' before the parameter type")?;
+                let ty = self.ty()?;
+                if matches!(ty, Type::Real | Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
+                    return Err(self.err(
+                        pspan,
+                        "foreign parameters support integer, boolean, text and pointer/task-pointer types",
+                    ));
+                }
+                if ty == Type::Void {
+                    return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
+                }
+                params.push(Param { name: pname, ty, mutable: false, span: pspan });
+                if params.len() > MAX_PARAMS {
+                    return Err(self.err(pspan, "at most 4 parameters per task"));
+                }
+                if !self.eat(TokenKind::Comma) {
+                    break;
+                }
+                if self.is(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RParen, "')'")?;
+        let mut ret = Type::Void;
+        if self.eat(TokenKind::Arrow) {
+            ret = self.ty()?;
+            if matches!(ret, Type::Real | Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
+                return Err(self.err(
+                    start,
+                    "foreign return types support integer, boolean, text, pointer/task-pointer or nothing",
+                ));
+            }
+        }
+        self.line_end("after the foreign task declaration")?;
+        Ok(ForeignItem {
+            dll,
+            name,
+            params,
+            ret,
+            span: start,
         })
     }
 
@@ -785,17 +911,17 @@ impl<'a> Parser<'a> {
                 if ty == Type::Void {
                     return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
                 }
+                if mutable && matches!(ty, Type::Struct(_, _)) {
+                    return Err(self.err(
+                        pspan,
+                        "'mut' records are not supported; pass a pointer[RecordName] to share a record",
+                    ));
+                }
                 if mutable && ty == Type::Str {
                     return Err(self.err(
                         pspan,
                         "'mut' text parameters are not supported; \
                          use a 'bytes[N]' buffer to write text back",
-                    ));
-                }
-                if matches!(ty, Type::Struct(_, _)) {
-                    return Err(self.err(
-                        pspan,
-                        "records are passed by pointer: use 'pointer[RecordName]' instead",
                     ));
                 }
                 params.push(Param {
@@ -822,12 +948,6 @@ impl<'a> Parser<'a> {
         let mut ret = Type::Void;
         if self.eat(TokenKind::Arrow) {
             ret = self.ty()?;
-            if matches!(ret, Type::Struct(_, _)) {
-                return Err(self.err(
-                    start,
-                    "a task cannot return a record by value; return a pointer[RecordName]",
-                ));
-            }
         }
         self.line_end("after the function header")?;
         let body = self.block_until(&[TokenKind::End])?;
@@ -2106,6 +2226,7 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::Union => "'union'".into(),
         TokenKind::Enum => "'enum'".into(),
         TokenKind::Alias => "'alias'".into(),
+        TokenKind::Foreign => "'foreign'".into(),
         TokenKind::Dot => "'.'".into(),
         TokenKind::Pointer => "'pointer'".into(),
         TokenKind::Null => "'null'".into(),

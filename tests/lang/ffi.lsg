@@ -1,0 +1,10 @@
+# Windows foreign task imports (win-x64 only).
+foreign "kernel32.dll" task GetCurrentProcessId() -> integer
+foreign "kernel32.dll" task GetTickCount64() -> integer
+
+task main()
+    make pid: integer = GetCurrentProcessId()
+    make t: integer = GetTickCount64()
+    say(pid > 0)
+    say(t >= 0)
+end
