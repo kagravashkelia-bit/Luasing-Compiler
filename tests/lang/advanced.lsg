@@ -1,0 +1,109 @@
+# Advanced low-level features: aliases, records, unions, enums, casts,
+# mutable globals and task pointers, all in the English-style syntax.
+alias Count = integer
+
+record Point
+    x: integer
+    y: integer
+end
+
+record Box
+    p: Point
+    tag: integer
+end
+
+union Bits
+    i: integer
+    b: bytes[8]
+end
+
+enum Color
+    red
+    green
+    blue
+end
+
+make counter: Count = 0
+make table: integer[3] = [10, 20, 30]
+make origin: Point = zero
+
+task add_to(mut c: integer, delta: integer)
+    c += delta
+end
+
+task twice(n: integer) -> integer
+    give n * 2
+end
+
+task apply(f: task(integer) -> integer, v: integer) -> integer
+    give f(v)
+end
+
+task main()
+    add_to(counter, 5)
+    add_to(counter, 2)
+    say(counter)
+    counter = counter + 10
+    say(counter)
+    say(table[1])
+    table[2] = 33
+    say(table[2])
+
+    make p: Point = Point(1, 2)
+    make q: Point = p
+    q.x = 9
+    say(p.x)
+    say(q.x)
+    say(q.y)
+    make z: Point = zero
+    z = q
+    say(z.x)
+
+    make pp: pointer[Point] = &p
+    say(pp.x)
+    pp.x = 99
+    say(p.x)
+    say(sizeof(Point))
+
+    make box: Box = zero
+    box.p = p
+    box.tag = 7
+    say(box.p.x)
+    say(box.p.y)
+    say(box.tag)
+    say(sizeof(Box))
+
+    make u: Bits = zero
+    u.i = 65
+    say(u.b[0])
+    u.b[1] = 66
+    say(u.i)
+
+    origin.x = 11
+    say(origin.x)
+
+    make c: Color = Color.green
+    say(c)
+    match c
+    case Color.red
+        say("red")
+    case Color.green
+        say("green")
+    otherwise
+        say("other")
+    end
+
+    make a: integer = 2.9 as integer
+    make r: real = 5 as real
+    make b: boolean = 2 as boolean
+    say(a)
+    say(r)
+    say(b)
+
+    make f: task(integer) -> integer = twice
+    say(f(21))
+    say(apply(twice, 7))
+    make missing: task(integer) -> integer = null
+    say(missing == null)
+    say(sizeof(task(integer) -> integer))
+end

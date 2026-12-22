@@ -1,5 +1,5 @@
-fn main()
-integer p = 4096
-integer x = p[0]
-    println(x)
+task main()
+make p: integer = 4096
+make x: integer = p[0]
+    say(x)
 end

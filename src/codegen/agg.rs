@@ -1,0 +1,770 @@
+use super::*;
+
+impl<'a, 'b> FnCompiler<'a, 'b> {
+    /// Copy `size` bytes from [src] to [dst]. Uses RAX, RCX, R10 as scratch;
+    /// dst and src registers are preserved.
+    pub(crate) fn emit_mem_copy_regs(&mut self, dst: Reg, src: Reg, size: usize) {
+        self.c.asm.xor_eax_eax();
+        let loop_l = self.c.next_label("copy_loop");
+        let done = self.c.next_label("copy_done");
+        self.c.asm.label(&loop_l);
+        self.c.asm.cmp_ri(Reg::Rax, size as i64);
+        self.c.asm.jcc(Cond::Ae, &done);
+        self.c
+            .asm
+            .movzx_rm8(Reg::R10, Mem::index(src, Reg::Rax, 1, 0));
+        self.c
+            .asm
+            .mov_mr_byte(Mem::index(dst, Reg::Rax, 1, 0), Reg::R10);
+        self.c.asm.inc_r(Reg::Rax);
+        self.c.asm.jmp_label(&loop_l);
+        self.c.asm.label(&done);
+    }
+
+    /// Compute an address `base + index * size` into RAX. `size` may be any
+    /// record/array width (not only the x86 SIB scales 1/2/4/8).
+    pub(crate) fn emit_scaled_addr(&mut self, base: Reg, index: Reg, size: usize) {
+        self.c.asm.mov_rr(Reg::Rax, index);
+        if size == 8 {
+            self.c.asm.shl_ri(Reg::Rax, 3);
+        } else if size > 1 {
+            self.c.asm.mov_ri(Reg::R10, size as i64);
+            self.c.asm.imul_rr(Reg::Rax, Reg::R10);
+        }
+        self.c.asm.add_rr(Reg::Rax, base);
+    }
+
+    /// Return the storage type of an lvalue and leave its address in RAX.
+    /// Supports variables, globals, fields, pointer/array elements and `*p`.
+    pub(crate) fn lvalue_addr(&mut self, e: &Expr) -> Result<Type, String> {
+        match e {
+            Expr::Var(name, span) => {
+                if let Some(var) = self.lookup(name) {
+                    let ty = var.ty.clone();
+                    if matches!(ty, Type::Struct(_, _)) {
+                        self.c
+                            .asm
+                            .lea(Reg::Rax, Mem::base(Reg::Rbp, -(var.offset as i32)));
+                        return Ok(ty);
+                    }
+                    if var.param_out {
+                        self.load_slot(var.offset, Reg::Rax);
+                        return Ok(ty);
+                    }
+                    self.materialize_for_out(name, &var);
+                    self.demote_pinned(name);
+                    self.literal_lets.remove(name);
+                    self.alias_lets.remove(name);
+                    self.nonneg_vars.remove(name);
+                    self.c
+                        .asm
+                        .lea(Reg::Rax, Mem::base(Reg::Rbp, -(var.offset as i32)));
+                    return Ok(ty);
+                }
+                if let Some(g) = self.c.globals.get(name).cloned() {
+                    self.c.asm.lea(Reg::Rax, Mem::rip(&g.label));
+                    return Ok(g.ty);
+                }
+                Err(self.c.err(*span, &format!("undeclared variable: {name}")))
+            }
+            Expr::Deref(inner, span) => {
+                let t = self.compile_expr(inner)?;
+                if let Type::Ptr(elem) = t {
+                    Ok(*elem)
+                } else {
+                    let _ = span;
+                    Err(self.c.err(inner.span(), "cannot dereference a non-pointer value"))
+                }
+            }
+            Expr::Field { base, field, span } => {
+                let rec = self.field_base_addr(base)?;
+                let def = self
+                    .c
+                    .records
+                    .get(&rec)
+                    .cloned()
+                    .ok_or_else(|| self.c.err(*span, "unknown record type"))?;
+                let fd = def
+                    .fields
+                    .iter()
+                    .find(|f| f.name == *field)
+                    .cloned()
+                    .ok_or_else(|| {
+                        self.c
+                            .err(*span, &format!("record {} has no field '{}'", rec, field))
+                    })?;
+                if fd.offset != 0 {
+                    self.c.asm.add_ri(Reg::Rax, fd.offset as i64);
+                }
+                Ok(fd.ty)
+            }
+            Expr::Index { name, index, span } => {
+                if let Some(var) = self.lookup(name) {
+                    match var.ty.clone() {
+                        Type::Ptr(elem) => {
+                            let it = self.compile_expr(index)?;
+                            if it != Type::Int {
+                                return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                            }
+                            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                            self.load_var(&var, Reg::Rdx);
+                            self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
+                            return Ok(*elem);
+                        }
+                        Type::Array(n) => {
+                            let it = self.compile_expr(index)?;
+                            if it != Type::Int {
+                                return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                            }
+                            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                            self.array_base(&var, Reg::Rdx);
+                            self.bounds_check(n);
+                            self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
+                            self.c.asm.add_rr(Reg::Rax, Reg::Rcx);
+                            return Ok(Type::Byte);
+                        }
+                        Type::IntArray(n) => {
+                            let it = self.compile_expr(index)?;
+                            if it != Type::Int {
+                                return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                            }
+                            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                            self.array_base(&var, Reg::Rdx);
+                            self.bounds_check(n);
+                            self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, 8);
+                            return Ok(Type::Int);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(g) = self.c.globals.get(name).cloned() {
+                    if let Type::Ptr(elem) = g.ty {
+                        let it = self.compile_expr(index)?;
+                        if it != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        let label = g.label.clone();
+                        self.c.asm.mov_rm(Reg::Rdx, Mem::rip(&label));
+                        self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
+                        return Ok(*elem);
+                    }
+                }
+                Err(self.c.err(*span, &format!("{} is not an indexable lvalue", name)))
+            }
+            Expr::IndexPost { base, index, span } => {
+                let bt = self
+                    .static_ty(base)
+                    .ok_or_else(|| self.c.err(*span, "unknown base type for indexing"))?;
+                match bt {
+                    Type::Ptr(elem) => {
+                        self.compile_expr(base)?;
+                        self.push_rax(*span)?;
+                        let it = self.compile_expr(index)?;
+                        if it != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.pop_reg(Reg::Rdx, *span)?;
+                        self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
+                        Ok(*elem)
+                    }
+                    Type::Array(n) => {
+                        self.lvalue_addr(base)?;
+                        self.push_rax(*span)?;
+                        let it = self.compile_expr(index)?;
+                        if it != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.pop_reg(Reg::Rdx, *span)?;
+                        self.bounds_check(n);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
+                        self.c.asm.add_rr(Reg::Rax, Reg::Rcx);
+                        Ok(Type::Byte)
+                    }
+                    Type::IntArray(n) => {
+                        self.lvalue_addr(base)?;
+                        self.push_rax(*span)?;
+                        let it = self.compile_expr(index)?;
+                        if it != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.pop_reg(Reg::Rdx, *span)?;
+                        self.bounds_check(n);
+                        self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, 8);
+                        Ok(Type::Int)
+                    }
+                    _ => Err(self.c.err(*span, "indexed lvalue must be a pointer or array")),
+                }
+            }
+            other => Err(self
+                .c
+                .err(other.span(), "this expression is not an assignable location")),
+        }
+    }
+
+    /// Leave the address of the record behind `base` in RAX and return the
+    /// record type name. A pointer to a record is auto-dereferenced.
+    pub(crate) fn field_base_addr(&mut self, base: &Expr) -> Result<String, String> {
+        let bt = self
+            .static_ty(base)
+            .ok_or_else(|| self.c.err(base.span(), "unknown field base type"))?;
+        match bt {
+            Type::Struct(name, _) => {
+                self.lvalue_addr(base)?;
+                Ok(name)
+            }
+            Type::Ptr(inner) => {
+                if let Type::Struct(name, _) = *inner {
+                    self.compile_expr(base)?;
+                    Ok(name)
+                } else {
+                    Err(self
+                        .c
+                        .err(base.span(), "field access needs a record or a pointer to a record"))
+                }
+            }
+            _ => Err(self
+                .c
+                .err(base.span(), "field access needs a record or a pointer to a record")),
+        }
+    }
+
+    pub(crate) fn field_def(&self, rec: &str, field: &str, span: Span) -> Result<FieldDef, String> {
+        let def = self
+            .c
+            .records
+            .get(rec)
+            .cloned()
+            .ok_or_else(|| self.c.err(span, "unknown record type"))?;
+        def.fields
+            .iter()
+            .find(|f| f.name == field)
+            .cloned()
+            .ok_or_else(|| {
+                self.c
+                    .err(span, &format!("record {} has no field '{}'", rec, field))
+            })
+    }
+
+    pub(crate) fn compile_field_read(
+        &mut self,
+        base: &Expr,
+        field: &str,
+        span: Span,
+    ) -> Result<Type, String> {
+        let rec = self.field_base_addr(base)?;
+        let fd = self.field_def(&rec, field, span)?;
+        if matches!(fd.ty, Type::Struct(_, _)) {
+            return Err(self.c.err(
+                span,
+                "cannot read a whole record value; access one of its fields or take its address",
+            ));
+        }
+        if fd.offset != 0 {
+            self.c.asm.add_ri(Reg::Rax, fd.offset as i64);
+        }
+        Ok(self.load_ptr_elem(&fd.ty, Mem::base(Reg::Rax, 0)))
+    }
+
+    /// Store a value of type `elem` at the address currently in RAX.
+    pub(crate) fn compile_store_at(
+        &mut self,
+        elem: &Type,
+        op: AssignOp,
+        value: &Expr,
+        span: Span,
+    ) -> Result<(), String> {
+        if matches!(elem, Type::Struct(_, _)) {
+            return Err(self.c.err(
+                span,
+                "whole record values cannot be assigned; assign their fields or use a pointer",
+            ));
+        }
+        if op == AssignOp::Set {
+            self.push_rax(span)?;
+            let vt = self.compile_expr(value)?;
+            let vt = if *elem == Type::Real {
+                self.coerce_int_to_real(vt, &Type::Real)
+            } else {
+                vt
+            };
+            let want = elem.ptr_value_type();
+            self.expect_assignable(&vt, &want, value.span(), "assignment")?;
+            match elem {
+                Type::Byte | Type::Bool => {
+                    self.pop_reg(Reg::Rdx, span)?;
+                    self.c.asm.mov_mr_byte(Mem::base(Reg::Rdx, 0), Reg::Rax);
+                }
+                Type::Real => {
+                    self.c.asm.movq_r_xmm(Reg::R11, 0);
+                    self.pop_reg(Reg::Rdx, span)?;
+                    self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::R11);
+                }
+                _ => {
+                    self.pop_reg(Reg::Rdx, span)?;
+                    self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::Rax);
+                }
+            }
+            return Ok(());
+        }
+        if elem.is_ptr() {
+            if !matches!(op, AssignOp::Add | AssignOp::Sub) {
+                return Err(self
+                    .c
+                    .err(span, "only '+=' and '-=' accept an integer on a pointer"));
+            }
+            self.push_rax(span)?;
+            let vt = self.compile_expr(value)?;
+            if vt != Type::Int {
+                return Err(self
+                    .c
+                    .err(value.span(), "the right-hand side must be 'integer'"));
+            }
+            self.scale_pointer_offset(Reg::Rax, elem);
+            self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+            self.pop_reg(Reg::Rdx, span)?;
+            self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rdx, 0));
+            if op == AssignOp::Add {
+                self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+            } else {
+                self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+            }
+            self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::Rcx);
+            return Ok(());
+        }
+        if *elem == Type::Real {
+            if !matches!(op, AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div) {
+                return Err(self.c.err(
+                    span,
+                    "only '+', '-', '*', '/' support compound assignment on 'real'",
+                ));
+            }
+            self.push_rax(span)?;
+            let vt = self.compile_expr(value)?;
+            let vt = self.coerce_int_to_real(vt, &Type::Real);
+            if vt != Type::Real {
+                return Err(self
+                    .c
+                    .err(value.span(), "the right-hand side must be 'integer' or 'real'"));
+            }
+            self.pop_reg(Reg::Rdx, span)?;
+            self.c.asm.movsd_xmm_mem(1, Mem::base(Reg::Rdx, 0));
+            match op {
+                AssignOp::Add => self.c.asm.addsd(1, 0),
+                AssignOp::Sub => self.c.asm.subsd(1, 0),
+                AssignOp::Mul => self.c.asm.mulsd(1, 0),
+                AssignOp::Div => self.c.asm.divsd(1, 0),
+                _ => unreachable!(),
+            }
+            self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rdx, 0), 1);
+            return Ok(());
+        }
+        if *elem == Type::Int || *elem == Type::Byte {
+            self.push_rax(span)?;
+            let vt = self.compile_expr(value)?;
+            if vt != Type::Int {
+                return Err(self
+                    .c
+                    .err(value.span(), "the right-hand side must be 'integer'"));
+            }
+            self.push_rax(span)?;
+            self.pop_reg(Reg::R8, span)?;
+            self.pop_reg(Reg::Rdx, span)?;
+            self.push_reg(Reg::Rdx, span)?;
+            if *elem == Type::Byte {
+                self.c.asm.movzx_rm8(Reg::Rcx, Mem::base(Reg::Rdx, 0));
+            } else {
+                self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rdx, 0));
+            }
+            self.emit_arith(op, span)?;
+            self.pop_reg(Reg::Rdx, span)?;
+            if *elem == Type::Byte {
+                self.c.asm.mov_mr_byte(Mem::base(Reg::Rdx, 0), Reg::Rax);
+            } else {
+                self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::Rax);
+            }
+            return Ok(());
+        }
+        Err(self.c.err(
+            span,
+            "compound assignment is not supported for this field type",
+        ))
+    }
+
+    pub(crate) fn compile_field_assign(
+        &mut self,
+        base: &Expr,
+        field: &str,
+        op: AssignOp,
+        value: &Expr,
+        span: Span,
+    ) -> Result<(), String> {
+        let rec = self.field_base_addr(base)?;
+        let fd = self.field_def(&rec, field, span)?;
+        if fd.offset != 0 {
+            self.c.asm.add_ri(Reg::Rax, fd.offset as i64);
+        }
+        if let Type::Struct(rn, sz) = fd.ty.clone() {
+            if op != AssignOp::Set {
+                return Err(self.c.err(span, "a whole record only supports '=' assignment"));
+            }
+            self.push_rax(span)?;
+            let ty = self.lvalue_addr(value)?;
+            let Type::Struct(vn, vs) = ty else {
+                return Err(self.c.err(value.span(), "a record can only be copied from another record"));
+            };
+            if vn != rn || vs != sz {
+                return Err(self.c.err(value.span(), &format!("expected {} but got {}", rn, vn)));
+            }
+            self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+            self.pop_reg(Reg::R11, span)?;
+            self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, sz);
+            return Ok(());
+        }
+        self.compile_store_at(&fd.ty, op, value, span)
+    }
+
+    pub(crate) fn compile_store_assign(
+        &mut self,
+        target: &Expr,
+        op: AssignOp,
+        value: &Expr,
+        span: Span,
+    ) -> Result<(), String> {
+        let ty = self.lvalue_addr(target)?;
+        self.compile_store_at(&ty, op, value, span)
+    }
+
+    pub(crate) fn compile_index_post(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        span: Span,
+    ) -> Result<Type, String> {
+        let bt = self
+            .static_ty(base)
+            .ok_or_else(|| self.c.err(span, "unknown base type for indexing"))?;
+        if matches!(bt, Type::Array(_) | Type::IntArray(_)) {
+            let ty = self.lvalue_addr(&Expr::IndexPost {
+                base: Box::new(base.clone()),
+                index: Box::new(index.clone()),
+                span,
+            })?;
+            return match ty {
+                Type::Byte => {
+                    self.c.asm.movzx_rm8(Reg::Rax, Mem::base(Reg::Rax, 0));
+                    Ok(Type::Int)
+                }
+                other => {
+                    self.c.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rax, 0));
+                    Ok(other)
+                }
+            };
+        }
+        let Type::Ptr(elem) = bt else {
+            return Err(self.c.err(span, "only a pointer can be indexed"));
+        };
+        if matches!(elem.as_ref(), Type::Struct(_, _)) {
+            return Err(self.c.err(
+                span,
+                "cannot read a whole record from a pointer; use pointer[index].field",
+            ));
+        }
+        self.compile_expr(base)?;
+        self.push_rax(span)?;
+        let it = self.compile_expr(index)?;
+        if it != Type::Int {
+            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+        }
+        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+        self.pop_reg(Reg::Rdx, span)?;
+        self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
+        Ok(self.load_ptr_elem(&elem, Mem::base(Reg::Rax, 0)))
+    }
+
+    /// Zero or construct a record/union into the stack slot at `off`.
+    pub(crate) fn compile_record_init(
+        &mut self,
+        off: usize,
+        expected: &RecordDef,
+        value: &Expr,
+        span: Span,
+    ) -> Result<(), String> {
+        match value {
+            Expr::ArrayRepeat(_, _, _) => {
+                self.c
+                    .asm
+                    .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+                self.c.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+                let loop_l = self.c.next_label("rec_zero");
+                let done = self.c.next_label("rec_zero_done");
+                self.c.asm.label(&loop_l);
+                self.c.asm.cmp_ri(Reg::Rcx, expected.size as i64);
+                self.c.asm.jcc(Cond::Ae, &done);
+                self.c
+                    .asm
+                    .mov_mr_byte(Mem::index(Reg::R11, Reg::Rcx, 1, 0), Reg::Rax);
+                self.c.asm.inc_r(Reg::Rcx);
+                self.c.asm.jmp_label(&loop_l);
+                self.c.asm.label(&done);
+                Ok(())
+            }
+            Expr::RecordLit { name, args, span: lspan } => {
+                if *name != expected.name {
+                    return Err(self.c.err(
+                        *lspan,
+                        &format!("expected a {} initializer but got {}", expected.name, name),
+                    ));
+                }
+                let want_len = if expected.is_union { 1 } else { expected.fields.len() };
+                if args.len() != want_len {
+                    return Err(self.c.err(
+                        *lspan,
+                        &format!(
+                            "{} expects {} initializer value(s), got {}",
+                            expected.name,
+                            want_len,
+                            args.len()
+                        ),
+                    ));
+                }
+                for (i, arg) in args.iter().enumerate() {
+                    let fd = &expected.fields[i];
+                    if matches!(fd.ty, Type::Struct(_, _)) {
+                        return Err(self.c.err(
+                            arg.span(),
+                            "nested record fields cannot be initialized in a constructor; use zero and assign fields",
+                        ));
+                    }
+                    let vt = self.compile_expr(arg)?;
+                    let vt = if fd.ty == Type::Real {
+                        self.coerce_int_to_real(vt, &Type::Real)
+                    } else {
+                        vt
+                    };
+                    let want = fd.ty.ptr_value_type();
+                    self.expect_assignable(&vt, &want, arg.span(), "record field")?;
+                    match fd.ty {
+                        Type::Byte | Type::Bool => {
+                            self.c
+                                .asm
+                                .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+                            self.c
+                                .asm
+                                .mov_mr_byte(Mem::base(Reg::R11, fd.offset as i32), Reg::Rax);
+                        }
+                        Type::Real => {
+                            self.c.asm.movq_r_xmm(Reg::R10, 0);
+                            self.c
+                                .asm
+                                .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+                            self.c
+                                .asm
+                                .mov_mr(Mem::base(Reg::R11, fd.offset as i32), Reg::R10);
+                        }
+                        _ => {
+                            self.c
+                                .asm
+                                .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+                            self.c
+                                .asm
+                                .mov_mr(Mem::base(Reg::R11, fd.offset as i32), Reg::Rax);
+                        }
+                    }
+                    let _ = span;
+                }
+                Ok(())
+            }
+            _ => {
+                // Copy from another lvalue record of the same type.
+                let ty = self.lvalue_addr(value)?;
+                let Type::Struct(rn, sz) = ty else {
+                    return Err(self
+                        .c
+                        .err(value.span(), "a record can only be copied from another record"));
+                };
+                if rn != expected.name || sz != expected.size {
+                    return Err(self.c.err(
+                        value.span(),
+                        &format!(
+                            "expected a {} initializer but got {}",
+                            expected.name, rn
+                        ),
+                    ));
+                }
+                self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+                self.c
+                    .asm
+                    .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+                self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, expected.size);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn compile_global_read(&mut self, g: &GlobalVar) -> Result<Type, String> {
+        match &g.ty {
+            Type::Struct(_, _) => Err(self
+                .c
+                .err(Span::new(0, 0), "a record global must be accessed through its fields")),
+            Type::Real => {
+                self.c.asm.mov_rm(Reg::R10, Mem::rip(&g.label));
+                self.c.asm.movq_xmm_r(0, Reg::R10);
+                Ok(Type::Real)
+            }
+            Type::Bool => {
+                self.c.asm.movzx_rm8(Reg::Rax, Mem::rip(&g.label));
+                Ok(Type::Bool)
+            }
+            Type::Array(n) => {
+                let label = g.label.clone();
+                self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                Ok(Type::Array(*n))
+            }
+            Type::IntArray(n) => {
+                let label = g.label.clone();
+                self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                Ok(Type::IntArray(*n))
+            }
+            other => {
+                self.c.asm.mov_rm(Reg::Rax, Mem::rip(&g.label));
+                Ok(other.clone())
+            }
+        }
+    }
+
+    pub(crate) fn compile_global_assign(
+        &mut self,
+        name: &str,
+        g: &GlobalVar,
+        op: AssignOp,
+        value: &Expr,
+        span: Span,
+    ) -> Result<(), String> {
+        if let Type::Struct(rn, sz) = g.ty.clone() {
+            if op != AssignOp::Set {
+                return Err(self.c.err(span, "a whole record only supports '=' assignment"));
+            }
+            let ty = self.lvalue_addr(value)?;
+            let Type::Struct(vn, vs) = ty else {
+                return Err(self.c.err(value.span(), "a record can only be copied from another record"));
+            };
+            if vn != rn || vs != sz {
+                return Err(self.c.err(
+                    value.span(),
+                    &format!("expected {} but got {}", rn, vn),
+                ));
+            }
+            self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+            let label = g.label.clone();
+            self.c.asm.lea(Reg::R11, Mem::rip(&label));
+            self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, sz);
+            return Ok(());
+        }
+        if matches!(g.ty, Type::Array(_) | Type::IntArray(_)) {
+            return Err(self.c.err(span, "whole array globals cannot be reassigned"));
+        }
+        if op == AssignOp::Set {
+            let t = self.compile_expr(value)?;
+            let t = self.coerce_int_to_real(t, &g.ty);
+            self.expect_assignable(&t, &g.ty, value.span(), "assignment")?;
+            let label = g.label.clone();
+            match g.ty {
+                Type::Real => {
+                    self.c.asm.movq_r_xmm(Reg::R11, 0);
+                    self.c.asm.mov_mr(Mem::rip(&label), Reg::R11);
+                }
+                Type::Bool | Type::Byte => {
+                    self.c.asm.mov_mr_byte(Mem::rip(&label), Reg::Rax);
+                }
+                _ => {
+                    self.c.asm.mov_mr(Mem::rip(&label), Reg::Rax);
+                }
+            }
+            return Ok(());
+        }
+        if g.ty.is_ptr() {
+            if !matches!(op, AssignOp::Add | AssignOp::Sub) {
+                return Err(self.c.err(span, "only '+=' and '-=' accept an integer on a pointer"));
+            }
+            let t = self.compile_expr(value)?;
+            if t != Type::Int {
+                return Err(self.c.err(value.span(), "the right-hand side must be 'integer'"));
+            }
+            self.scale_pointer_offset(Reg::Rax, &g.ty);
+            self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+            let label = g.label.clone();
+            self.c.asm.mov_rm(Reg::Rcx, Mem::rip(&label));
+            if op == AssignOp::Add {
+                self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+            } else {
+                self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+            }
+            self.c.asm.mov_mr(Mem::rip(&label), Reg::Rcx);
+            return Ok(());
+        }
+        if g.ty == Type::Real {
+            if !matches!(op, AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div) {
+                return Err(self.c.err(span, "only '+', '-', '*', '/' support compound assignment on 'real'"));
+            }
+            let t = self.compile_expr(value)?;
+            let t = self.coerce_int_to_real(t, &Type::Real);
+            if t != Type::Real {
+                return Err(self.c.err(value.span(), "the right-hand side must be 'integer' or 'real'"));
+            }
+            let label = g.label.clone();
+            self.c.asm.movsd_xmm_mem(1, Mem::rip(&label));
+            match op {
+                AssignOp::Add => self.c.asm.addsd(1, 0),
+                AssignOp::Sub => self.c.asm.subsd(1, 0),
+                AssignOp::Mul => self.c.asm.mulsd(1, 0),
+                AssignOp::Div => self.c.asm.divsd(1, 0),
+                _ => unreachable!(),
+            }
+            self.c.asm.movsd_mem_xmm(Mem::rip(&label), 1);
+            let _ = name;
+            return Ok(());
+        }
+        if g.ty != Type::Int {
+            return Err(self.c.err(span, "only 'integer' values support compound assignment"));
+        }
+        let t = self.compile_expr(value)?;
+        if t != Type::Int {
+            return Err(self.c.err(value.span(), "the right-hand side must be 'integer'"));
+        }
+        self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+        let label = g.label.clone();
+        self.c.asm.mov_rm(Reg::Rcx, Mem::rip(&label));
+        self.emit_arith(op, span)?;
+        self.c.asm.mov_mr(Mem::rip(&label), Reg::Rax);
+        let _ = name;
+        Ok(())
+    }
+}
+
+impl<'a, 'b> FnCompiler<'a, 'b> {
+    /// Resolve a name used as an index base: local, mutable array global,
+    /// or top-level constant array.
+    pub(crate) fn lookup_index_var(&mut self, name: &str) -> Option<VarInfo> {
+        if let Some(v) = self.lookup(name) {
+            return Some(v);
+        }
+        if let Some(g) = self.c.globals.get(name).cloned() {
+            if matches!(g.ty, Type::Array(_) | Type::IntArray(_)) {
+                return Some(VarInfo {
+                    ty: g.ty,
+                    offset: 0,
+                    mutable: true,
+                    param_array: false,
+                    param_out: false,
+                    reg: None,
+                    const_label: Some(g.label),
+                });
+            }
+        }
+        self.const_array_var(name)
+    }
+}

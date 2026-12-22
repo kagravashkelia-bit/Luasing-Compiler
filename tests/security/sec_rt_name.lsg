@@ -1,4 +1,4 @@
-fn main()
-integer x = __rt_trap(0)
-    println(x)
+task main()
+make x: integer = __rt_trap(0)
+    say(x)
 end

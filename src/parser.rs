@@ -13,6 +13,8 @@ const MAX_PARAMS: usize = 4;
 const RESERVED_BUILTINS: &[&str] = &[
     "print",
     "println",
+    "show",
+    "say",
     "eprint",
     "eprintln",
     "len",
@@ -83,6 +85,9 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         pos: 0,
         depth: 0,
         prelude: false,
+        aliases: std::collections::HashMap::new(),
+        records: std::collections::HashMap::new(),
+        enums: std::collections::HashMap::new(),
     };
     let mut program = p.program()?;
     // Function names may not be repeated, but a prelude helper is only added
@@ -102,6 +107,9 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             pos: 0,
             depth: 0,
             prelude: true,
+            aliases: std::collections::HashMap::new(),
+            records: std::collections::HashMap::new(),
+            enums: std::collections::HashMap::new(),
         };
         let extra = pp.program()?;
         for f in extra.functions {
@@ -121,6 +129,12 @@ struct Parser<'a> {
     /// Parsing the compiler's own standard-library prelude: its names are
     /// not reserved.
     prelude: bool,
+    /// `alias Name = type` declarations seen so far.
+    aliases: std::collections::HashMap<String, Type>,
+    /// `record` and `union` layouts seen so far.
+    records: std::collections::HashMap<String, RecordDef>,
+    /// `enum Name` member values seen so far.
+    enums: std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
 }
 
 impl<'a> Parser<'a> {
@@ -220,8 +234,12 @@ impl<'a> Parser<'a> {
     fn program(&mut self) -> Result<Program, String> {
         let mut functions = Vec::new();
         let mut consts = Vec::new();
+        let mut records = Vec::new();
+        let mut globals = Vec::new();
         let mut names = std::collections::HashSet::new();
         let mut const_names = std::collections::HashSet::new();
+        let mut global_names = std::collections::HashSet::new();
+        let mut type_names = std::collections::HashSet::new();
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::Eof) {
@@ -230,7 +248,7 @@ impl<'a> Parser<'a> {
             if self.is(&TokenKind::Function) {
                 return Err(self.err(
                     self.peek().span,
-                    "the 'function' keyword was removed; use 'fn'",
+                    "use 'task' to declare a function",
                 ));
             }
             if self.is(&TokenKind::Const) {
@@ -250,11 +268,55 @@ impl<'a> Parser<'a> {
                 consts.push(k);
                 continue;
             }
+            if self.is(&TokenKind::Record) || self.is(&TokenKind::Union) {
+                let is_union = self.is(&TokenKind::Union);
+                let start = self.advance().span;
+                let def = self.record_item(start, is_union)?;
+                if self.records.contains_key(&def.name) || !type_names.insert(def.name.clone()) {
+                    return Err(self.err(def.span, &format!("duplicate type '{}'", def.name)));
+                }
+                self.records.insert(def.name.clone(), def.clone());
+                records.push(def);
+                continue;
+            }
+            if self.is(&TokenKind::Alias) {
+                let start = self.advance().span;
+                let (name, nspan) = self.take_ident("an alias name")?;
+                self.expect(TokenKind::Assign, "'=' after the alias name")?;
+                let ty = self.ty()?;
+                if !type_names.insert(name.clone()) {
+                    return Err(self.err(nspan, &format!("duplicate type '{name}'")));
+                }
+                self.aliases.insert(name, ty);
+                self.line_end("after the alias")?;
+                let _ = start;
+                continue;
+            }
+            if self.is(&TokenKind::Enum) {
+                let start = self.advance().span;
+                let def = self.enum_item(start)?;
+                if !type_names.insert(def.0.clone()) {
+                    return Err(self.err(start, &format!("duplicate type '{}'", def.0)));
+                }
+                self.enums.insert(def.0, def.1);
+                continue;
+            }
+            if self.is(&TokenKind::Make) {
+                let g = self.global_item()?;
+                if !global_names.insert(g.name.clone()) {
+                    return Err(self.err(g.span, &format!("duplicate global '{}'", g.name)));
+                }
+                if names.contains(&g.name) || const_names.contains(&g.name) {
+                    return Err(self.err(g.span, &format!("'{}' is already declared", g.name)));
+                }
+                globals.push(g);
+                continue;
+            }
             if !self.is(&TokenKind::Fn) {
                 let t = self.peek();
                 return Err(self.err(
                     t.span,
-                    "only functions and 'const' declarations are allowed at the top level: write 'fn name(...)' or 'const NAME: type = literal'",
+                    "only 'task' functions, 'const'/'make' declarations and type declarations are allowed at the top level",
                 ));
             }
             let f = self.function()?;
@@ -272,10 +334,285 @@ impl<'a> Parser<'a> {
         if functions.is_empty() {
             return Err(self.err(
                 Span::new(0, 0),
-                "the program has no functions (missing 'fn main')",
+                "the program has no functions (missing 'task main')",
             ));
         }
-        Ok(Program { functions, consts })
+        Ok(Program {
+            functions,
+            consts,
+            records,
+            globals,
+        })
+    }
+
+    fn signed_int_literal(&mut self, what: &str) -> Result<(i64, Span), String> {
+        let tok = self.peek().clone();
+        if self.eat(TokenKind::Minus) {
+            let num = self.peek().clone();
+            let v = match num.kind {
+                TokenKind::Int(v) => {
+                    self.advance();
+                    match v.checked_neg() {
+                        Some(n) => n,
+                        None => return Err(self.err(num.span, "this integer literal does not fit in 64 bits")),
+                    }
+                }
+                TokenKind::IntMin => {
+                    self.advance();
+                    i64::MIN
+                }
+                _ => return Err(self.err(num.span, "expected an integer literal after '-'")),
+            };
+            return Ok((v, tok.span.join(num.span)));
+        }
+        match tok.kind {
+            TokenKind::Int(v) => {
+                self.advance();
+                Ok((v, tok.span))
+            }
+            TokenKind::IntMin => Err(self.err(
+                tok.span,
+                "9223372036854775808 does not fit in 64 bits; write -9223372036854775808",
+            )),
+            _ => Err(self.err(tok.span, &format!("expected {what}"))),
+        }
+    }
+
+    fn integer_array_literal(&mut self, count: usize, what: &str) -> Result<Vec<i64>, String> {
+        let start = self.peek().span;
+        if self.eat(TokenKind::Zero) {
+            return Ok(vec![0; count]);
+        }
+        self.expect(TokenKind::LBracket, "'[' or 'zero' for the array literal")?;
+        let mut items = Vec::new();
+        if !self.is(&TokenKind::RBracket) {
+            loop {
+                let (v, _) = self.signed_int_literal("an integer literal")?;
+                items.push(v);
+                if !self.eat(TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RBracket, "']' after the array literal")?;
+        if items.len() != count {
+            return Err(self.err(
+                start,
+                &format!("'{}' has {} element(s) but the type says {}", what, items.len(), count),
+            ));
+        }
+        Ok(items)
+    }
+
+    /// `record Name` / `union Name` with `field: type` lines and `end`.
+    fn record_item(&mut self, start: Span, is_union: bool) -> Result<RecordDef, String> {
+        let (name, nspan) = self.take_ident(if is_union { "a union name" } else { "a record name" })?;
+        if self.aliases.contains_key(&name) || self.enums.contains_key(&name) || self.records.contains_key(&name) {
+            return Err(self.err(nspan, &format!("duplicate type '{name}'")));
+        }
+        self.line_end("after the type name")?;
+        let mut fields: Vec<FieldDef> = Vec::new();
+        let mut offset = 0usize;
+        let mut max_size = 0usize;
+        let mut max_align = 1usize;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            self.skip_newlines();
+            if self.is(&TokenKind::End) {
+                break;
+            }
+            let (fname, fspan) = self.take_ident("a field name")?;
+            if !seen.insert(fname.clone()) {
+                return Err(self.err(fspan, &format!("duplicate field '{fname}'")));
+            }
+            self.expect(TokenKind::Colon, "':' and a field type")?;
+            let fty = self.ty()?;
+            if fty == Type::Void {
+                return Err(self.err(fspan, "a field cannot have type 'nothing'"));
+            }
+            let fsize = fty.byte_size().ok_or_else(|| self.err(fspan, "bad field type"))?;
+            let falign = if matches!(fty, Type::Struct(_, _) | Type::Ptr(_) | Type::Fn(_, _) | Type::Real | Type::Str | Type::IntArray(_)) {
+                8
+            } else {
+                1
+            };
+            let foff = if is_union {
+                0
+            } else {
+                let rem = offset % falign;
+                if rem != 0 {
+                    offset += falign - rem;
+                }
+                offset
+            };
+            fields.push(FieldDef {
+                name: fname,
+                ty: fty,
+                offset: foff,
+                span: fspan,
+            });
+            if is_union {
+                if fsize > max_size {
+                    max_size = fsize;
+                }
+            } else {
+                offset += fsize;
+                if fsize > max_size {
+                    max_size = fsize;
+                }
+            }
+            if falign > max_align {
+                max_align = falign;
+            }
+            self.line_end("after the field")?;
+        }
+        let end = self.expect(TokenKind::End, "'end' to close the type")?.span;
+        if fields.is_empty() {
+            return Err(self.err(start, "a record or union needs at least one field"));
+        }
+        let mut size = if is_union { max_size } else { offset };
+        if max_align > 1 {
+            let rem = size % max_align;
+            if rem != 0 {
+                size += max_align - rem;
+            }
+        }
+        if size == 0 {
+            size = 1;
+        }
+        Ok(RecordDef {
+            name,
+            is_union,
+            fields,
+            size,
+            span: start.join(end),
+        })
+    }
+
+    /// `enum Name` with one member per line, optional `= integer`, `end`.
+    fn enum_item(&mut self, start: Span) -> Result<(String, std::collections::HashMap<String, i64>), String> {
+        let (name, nspan) = self.take_ident("an enum name")?;
+        self.line_end("after the enum name")?;
+        let mut vals = std::collections::HashMap::new();
+        let mut next = 0i64;
+        loop {
+            self.skip_newlines();
+            if self.is(&TokenKind::End) {
+                break;
+            }
+            let (mname, mspan) = self.take_ident("an enum member name")?;
+            if vals.contains_key(&mname) {
+                return Err(self.err(mspan, &format!("duplicate enum member '{mname}'")));
+            }
+            if self.eat(TokenKind::Assign) {
+                let (v, _) = self.signed_int_literal("an integer value for the enum member")?;
+                next = v;
+                vals.insert(mname, v);
+            } else {
+                vals.insert(mname, next);
+            }
+            next = next.checked_add(1).ok_or_else(|| self.err(mspan, "enum value overflow"))?;
+            self.line_end("after the enum member")?;
+        }
+        let end = self.expect(TokenKind::End, "'end' to close the enum")?.span;
+        if vals.is_empty() {
+            return Err(self.err(start, "an enum needs at least one member"));
+        }
+        let _ = (nspan, end);
+        Ok((name, vals))
+    }
+
+    /// Top-level mutable global: `make NAME: type = literal`.
+    fn global_item(&mut self) -> Result<GlobalItem, String> {
+        let start = self.expect(TokenKind::Make, "'make'")?.span;
+        let (name, nspan) = self.take_ident("a global name")?;
+        self.expect(TokenKind::Colon, "':' and a type after the global name")?;
+        let ty = self.ty()?;
+        if ty == Type::Void {
+            return Err(self.err(start, "a global cannot have type 'nothing'"));
+        }
+        self.expect(TokenKind::Assign, "'=' and a literal value")?;
+        let tok = self.peek().clone();
+        let init = match (&ty, &tok.kind) {
+            (Type::Int, _) => {
+                let (v, _) = self.signed_int_literal("an integer literal")?;
+                GlobalInit::Integer(v)
+            }
+            (Type::Real, TokenKind::Minus) => {
+                self.advance();
+                match self.peek().kind {
+                    TokenKind::RealLit(v) => {
+                        self.advance();
+                        GlobalInit::Real(-v)
+                    }
+                    TokenKind::Int(v) => {
+                        self.advance();
+                        GlobalInit::Real(-(v as f64))
+                    }
+                    _ => return Err(self.err(tok.span, "expected a real literal")),
+                }
+            }
+            (Type::Real, TokenKind::RealLit(v)) => {
+                self.advance();
+                GlobalInit::Real(*v)
+            }
+            (Type::Real, TokenKind::Int(v)) => {
+                self.advance();
+                GlobalInit::Real(*v as f64)
+            }
+            (Type::Bool, TokenKind::True) => {
+                self.advance();
+                GlobalInit::Boolean(true)
+            }
+            (Type::Bool, TokenKind::False) => {
+                self.advance();
+                GlobalInit::Boolean(false)
+            }
+            (Type::Str, TokenKind::Str(s)) => {
+                self.advance();
+                GlobalInit::Text(s.clone())
+            }
+            (Type::Ptr(_), TokenKind::Null) | (Type::Fn(_, _), TokenKind::Null) => {
+                self.advance();
+                GlobalInit::Null
+            }
+            (Type::IntArray(n), _) => {
+                let items = self.integer_array_literal(*n, &name)?;
+                GlobalInit::IntArray(items)
+            }
+            (Type::Array(n), _) => {
+                if self.eat(TokenKind::Zero) {
+                    GlobalInit::ByteArray(vec![0; *n])
+                } else {
+                    let items = self.integer_array_literal(*n, &name)?;
+                    let mut bytes = Vec::with_capacity(*n);
+                    for v in items {
+                        if !(0..=255).contains(&v) {
+                            return Err(self.err(tok.span, "bytes[N] elements must be in 0..255"));
+                        }
+                        bytes.push(v as u8);
+                    }
+                    GlobalInit::ByteArray(bytes)
+                }
+            }
+            (Type::Struct(_, size), TokenKind::Zero) => {
+                self.advance();
+                GlobalInit::ByteArray(vec![0; *size])
+            }
+            _ => {
+                return Err(self.err(
+                    tok.span,
+                    &format!("a global '{}' needs a literal initializer (use 'null' for a pointer)", ty.name()),
+                ))
+            }
+        };
+        self.line_end("after the global")?;
+        Ok(GlobalItem {
+            name,
+            ty,
+            init,
+            span: start.join(nspan),
+        })
     }
 
     /// `const NAME: type = literal` at the top level.
@@ -432,8 +769,8 @@ impl<'a> Parser<'a> {
     }
 
     fn function(&mut self) -> Result<Function, String> {
-        let start = self.expect(TokenKind::Fn, "'fn'")?.span;
-        let (name, nspan) = self.take_ident("a function name")?;
+        let start = self.expect(TokenKind::Fn, "'task'")?.span;
+        let (name, nspan) = self.take_ident("a task name")?;
         if !self.prelude && RESERVED_BUILTINS.contains(&name.as_str()) {
             return Err(self.err(nspan, &format!("'{}' is a reserved builtin name", name)));
         }
@@ -453,6 +790,12 @@ impl<'a> Parser<'a> {
                         pspan,
                         "'mut' text parameters are not supported; \
                          use a 'bytes[N]' buffer to write text back",
+                    ));
+                }
+                if matches!(ty, Type::Struct(_, _)) {
+                    return Err(self.err(
+                        pspan,
+                        "records are passed by pointer: use 'pointer[RecordName]' instead",
                     ));
                 }
                 params.push(Param {
@@ -479,11 +822,17 @@ impl<'a> Parser<'a> {
         let mut ret = Type::Void;
         if self.eat(TokenKind::Arrow) {
             ret = self.ty()?;
+            if matches!(ret, Type::Struct(_, _)) {
+                return Err(self.err(
+                    start,
+                    "a task cannot return a record by value; return a pointer[RecordName]",
+                ));
+            }
         }
         self.line_end("after the function header")?;
         let body = self.block_until(&[TokenKind::End])?;
         let end = self
-            .expect(TokenKind::End, "'end' to close the function")?
+            .expect(TokenKind::End, "'end' to close the task")?
             .span;
         Ok(Function {
             name,
@@ -594,10 +943,43 @@ impl<'a> Parser<'a> {
                 "the old 'bytes of N'/'all' syntax was removed; use 'bytes[N]' and 'zero'",
             ));
         }
+        if self.eat(TokenKind::Fn) {
+            // Function pointer type: task(integer, text) -> boolean
+            self.expect(TokenKind::LParen, "'(' after 'task' in a function type")?;
+            let mut params = Vec::new();
+            if !self.is(&TokenKind::RParen) {
+                loop {
+                    params.push(self.ty()?);
+                    if !self.eat(TokenKind::Comma) {
+                        break;
+                    }
+                }
+            }
+            self.expect(TokenKind::RParen, "')' after function type parameters")?;
+            let mut ret = Type::Void;
+            if self.eat(TokenKind::Arrow) {
+                ret = self.ty()?;
+            }
+            return Ok(Type::Fn(params, Box::new(ret)));
+        }
+        if let TokenKind::Ident(name) = self.peek().kind.clone() {
+            if let Some(ty) = self.aliases.get(&name).cloned() {
+                self.advance();
+                return Ok(ty);
+            }
+            if let Some((rname, rsize)) = self.records.get(&name).map(|d| (d.name.clone(), d.size)) {
+                self.advance();
+                return Ok(Type::Struct(rname, rsize));
+            }
+            if self.enums.contains_key(&name) {
+                self.advance();
+                return Ok(Type::Int);
+            }
+        }
         let t = self.peek();
         Err(self.err(
             t.span,
-            "expected a type: 'integer' (or 'int'), 'real' (or 'float'/'double'), 'boolean', 'text', 'bytes[N]', 'integer[N]', 'pointer[T]' or 'nothing'",
+            "expected a type: 'integer' (or 'int'), 'real', 'boolean', 'text', 'bytes[N]', 'integer[N]', 'pointer[T]', a record/union/enum/alias name, a task type or 'nothing'",
         ))
     }
 
@@ -625,21 +1007,7 @@ impl<'a> Parser<'a> {
 
     fn stmt(&mut self) -> Result<Stmt, String> {
         let start = self.peek().span;
-        if self.is(&TokenKind::Variable) {
-            return Err(self.err(start, "the 'variable' keyword was removed; use 'var'"));
-        }
-        if self.is(&TokenKind::Returns) {
-            return Err(self.err(start, "the 'returns' keyword was removed; use 'return' for a return statement or '->' for the return type"));
-        }
-        if self.is(&TokenKind::Otherwise) {
-            return Err(self.err(start, "the 'otherwise' keyword was removed; use 'else'"));
-        }
-        if self.is(&TokenKind::Repeat) {
-            return Err(self.err(start, "the 'repeat' keyword was removed; use 'loop'"));
-        }
-        if self.is(&TokenKind::As) {
-            return Err(self.err(start, "the 'as' keyword was removed; use ':' before a type"));
-        }
+
         if self.is(&TokenKind::Of) || self.is(&TokenKind::All) {
             return Err(self.err(
                 start,
@@ -650,14 +1018,9 @@ impl<'a> Parser<'a> {
         // The only declaration form is `type name = value`, optionally
         // preceded by `const`: `integer x = 0`, `bytes[16] b = zero`.
         // `var`, `let` and `name: type` are rejected with a hint.
-        if self.is(&TokenKind::Var) {
-            return Err(self.err(
-                start,
-                "the 'var' keyword was removed; write the type first, for example 'integer x = 0'",
-            ));
-        }
-        let declare = self.is(&TokenKind::Const)
-            || matches!(
+        let declare = self.is(&TokenKind::Make) || self.is(&TokenKind::Const);
+        if !declare
+            && matches!(
                 self.peek().kind,
                 TokenKind::Integer
                     | TokenKind::Real
@@ -665,14 +1028,19 @@ impl<'a> Parser<'a> {
                     | TokenKind::Text
                     | TokenKind::Bytes
                     | TokenKind::Pointer
-            );
+            )
+        {
+            return Err(self.err(
+                start,
+                "declare variables with 'make name: type = value'",
+            ));
+        }
         if declare {
-            let mutable = !self.is(&TokenKind::Const);
-            if !mutable {
-                self.advance();
-            }
-            let ty = self.ty()?;
+            let mutable = self.is(&TokenKind::Make);
+            self.advance();
             let (name, _nspan) = self.take_ident("a variable name")?;
+            self.expect(TokenKind::Colon, "':' and a type after the variable name")?;
+            let ty = self.ty()?;
             if ty == Type::Void {
                 return Err(self.err(start, "a variable cannot have type 'nothing'"));
             }
@@ -685,10 +1053,11 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let n = match &ty {
                     Type::Array(n) | Type::IntArray(n) => *n,
+                    Type::Struct(_, size) => *size,
                     _ => {
                         return Err(self.err(
                             start,
-                            "'zero' needs an explicit array type: 'bytes[N] b = zero' or 'integer[N] a = zero'",
+                            "'zero' needs an explicit array or record type",
                         ))
                     }
                 };
@@ -790,9 +1159,9 @@ impl<'a> Parser<'a> {
         }
         if self.is(&TokenKind::Loop) {
             self.advance();
-            self.line_end("after 'loop'")?;
+            self.line_end("after 'repeat'")?;
             let body = self.block_until(&[TokenKind::End])?;
-            let end = self.expect(TokenKind::End, "'end' to close the loop")?.span;
+            let end = self.expect(TokenKind::End, "'end' to close 'repeat'")?.span;
             return Ok(Stmt::Loop {
                 body,
                 span: start.join(end),
@@ -816,7 +1185,7 @@ impl<'a> Parser<'a> {
                 None
             };
             let span = start.join(self.peek_span(0));
-            self.line_end("after 'return'")?;
+            self.line_end("after 'give'")?;
             return Ok(Stmt::Return { value, span });
         }
 
@@ -851,15 +1220,19 @@ impl<'a> Parser<'a> {
                 Var(String),
                 Index(String, Expr),
                 Deref(Expr),
+                Field(Expr, String),
+                Store(Expr),
             }
             let target = match expr {
                 Expr::Var(name, _) => Target::Var(name),
                 Expr::Index { name, index, .. } => Target::Index(name, *index),
                 Expr::Deref(inner, _) => Target::Deref(*inner),
+                Expr::Field { base, field, .. } => Target::Field(*base, field),
+                Expr::IndexPost { .. } => Target::Store(expr),
                 other => {
                     return Err(self.err(
                         other.span(),
-                        "only a variable, an array/pointer element or '*pointer' can be on the left of '='",
+                        "only a variable, element, field or '*pointer' can be on the left of '='",
                     ));
                 }
             };
@@ -878,6 +1251,19 @@ impl<'a> Parser<'a> {
                     pointer: Box::new(pointer),
                     op,
                     value: Box::new(value),
+                    span,
+                },
+                Target::Field(base, field) => Stmt::FieldAssign {
+                    base: Box::new(base),
+                    field,
+                    op,
+                    value: Box::new(value),
+                    span,
+                },
+                Target::Store(target) => Stmt::StoreAssign {
+                    target,
+                    op,
+                    value,
                     span,
                 },
                 Target::Var(name) => Stmt::Assign {
@@ -917,16 +1303,16 @@ impl<'a> Parser<'a> {
             self.advance();
             if self.eat(TokenKind::If) {
                 let cond = self.expr()?;
-                self.line_end("after the 'else if' condition")?;
+                self.line_end("after the 'otherwise when' condition")?;
                 let body = self.block_until(&[TokenKind::Else, TokenKind::End])?;
                 branches.push((cond, body));
             } else {
-                self.line_end("after 'else'")?;
+                self.line_end("after 'otherwise'")?;
                 else_block = Some(self.block_until(&[TokenKind::End])?);
                 break;
             }
         }
-        self.expect(TokenKind::End, "'end' to close the 'if'")?;
+        self.expect(TokenKind::End, "'end' to close the 'when'")?;
         self.leave();
         let mut acc = else_block;
         for (cond, then_block) in branches.into_iter().rev() {
@@ -962,40 +1348,55 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let mut values = Vec::new();
                 loop {
-                    let neg = self.eat(TokenKind::Minus);
-                    let tok = self.advance();
-                    let v = match tok.kind {
-                        TokenKind::Int(v) => v,
-                        TokenKind::IntMin if neg => i64::MIN,
-                        TokenKind::IntMin => {
-                            return Err(self.err(
-                                tok.span,
-                                "9223372036854775808 does not fit in 64 bits; write -9223372036854775808 for the minimum integer",
-                            ))
-                        }
-                        _ => {
-                            return Err(self.err(
-                                tok.span,
-                                "expected an integer literal after 'case'",
-                            ))
-                        }
-                    };
-                    let v = if neg && v != i64::MIN {
-                        match v.checked_neg() {
-                            Some(n) => n,
+                    let v = if matches!(self.peek().kind, TokenKind::Ident(_)) {
+                        let (ename, _) = self.take_ident("an enum name")?;
+                        self.expect(TokenKind::Dot, "'.' after the enum name")?;
+                        let (member, _) = self.take_ident("an enum member")?;
+                        match self.enums.get(&ename).and_then(|m| m.get(&member)) {
+                            Some(v) => *v,
                             None => {
                                 return Err(self.err(
-                                    tok.span,
-                                    "this integer literal does not fit in 64 bits",
+                                    self.peek().span,
+                                    &format!("unknown enum value {ename}.{member}"),
                                 ))
                             }
                         }
                     } else {
-                        v
+                        let neg = self.eat(TokenKind::Minus);
+                        let tok = self.advance();
+                        let raw = match tok.kind {
+                            TokenKind::Int(v) => v,
+                            TokenKind::IntMin if neg => i64::MIN,
+                            TokenKind::IntMin => {
+                                return Err(self.err(
+                                    tok.span,
+                                    "9223372036854775808 does not fit in 64 bits; write -9223372036854775808 for the minimum integer",
+                                ))
+                            }
+                            _ => {
+                                return Err(self.err(
+                                    tok.span,
+                                    "expected an integer literal or Enum.member after 'case'",
+                                ))
+                            }
+                        };
+                        if neg && raw != i64::MIN {
+                            match raw.checked_neg() {
+                                Some(n) => n,
+                                None => {
+                                    return Err(self.err(
+                                        tok.span,
+                                        "this integer literal does not fit in 64 bits",
+                                    ))
+                                }
+                            }
+                        } else {
+                            raw
+                        }
                     };
                     if !seen.insert(v) {
                         return Err(self.err(
-                            tok.span,
+                            self.peek_span(0),
                             &format!("'{v}' is already handled by another 'case'"),
                         ));
                     }
@@ -1083,6 +1484,9 @@ impl<'a> Parser<'a> {
                         pos: 0,
                         depth: self.depth,
                         prelude: self.prelude,
+                        aliases: self.aliases.clone(),
+                        records: self.records.clone(),
+                        enums: self.enums.clone(),
                     };
                     let e = sub.expr()?;
                     if !sub.is(&TokenKind::Eof) {
@@ -1338,7 +1742,7 @@ impl<'a> Parser<'a> {
     }
 
     fn mul_expr(&mut self) -> Result<Expr, String> {
-        let mut lhs = self.unary()?;
+        let mut lhs = self.cast_expr()?;
         loop {
             let op = if self.eat(TokenKind::Star) {
                 BinOp::Mul
@@ -1349,7 +1753,7 @@ impl<'a> Parser<'a> {
             } else {
                 break;
             };
-            let rhs = self.unary()?;
+            let rhs = self.cast_expr()?;
             let span = lhs.span().join(rhs.span());
             lhs = Expr::Binary {
                 op,
@@ -1359,6 +1763,17 @@ impl<'a> Parser<'a> {
             };
         }
         Ok(lhs)
+    }
+
+    /// `value as type` binds tighter than `*`, `-`, `+` and comparisons.
+    fn cast_expr(&mut self) -> Result<Expr, String> {
+        let mut e = self.unary()?;
+        while self.eat(TokenKind::As) {
+            let ty = self.ty()?;
+            let span = e.span().join(self.peek_span(0));
+            e = Expr::Cast(Box::new(e), ty, span);
+        }
+        Ok(e)
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
@@ -1411,7 +1826,44 @@ impl<'a> Parser<'a> {
             return Ok(Expr::AddrOf(Box::new(e), span));
         }
         let e = self.primary()?;
+        let e = self.postfix(e)?;
         self.leave();
+        Ok(e)
+    }
+
+    /// Postfix `.field` and `[index]` applied to any primary expression.
+    /// `Color.red` resolves enum members to integer constants here.
+    fn postfix(&mut self, mut e: Expr) -> Result<Expr, String> {
+        loop {
+            if self.eat(TokenKind::Dot) {
+                let (field, fspan) = self.take_ident("a field name")?;
+                if let Expr::Var(ename, espan) = &e {
+                    if let Some(vals) = self.enums.get(ename) {
+                        if let Some(v) = vals.get(&field) {
+                            e = Expr::Int(*v, espan.join(fspan));
+                            continue;
+                        }
+                    }
+                }
+                let span = e.span().join(fspan);
+                e = Expr::Field {
+                    base: Box::new(e),
+                    field,
+                    span,
+                };
+            } else if self.eat(TokenKind::LBracket) {
+                let index = self.expr()?;
+                let end = self.expect(TokenKind::RBracket, "']'")?.span;
+                let span = e.span().join(end);
+                e = Expr::IndexPost {
+                    base: Box::new(e),
+                    index: Box::new(index),
+                    span,
+                };
+            } else {
+                break;
+            }
+        }
         Ok(e)
     }
 
@@ -1446,11 +1898,29 @@ impl<'a> Parser<'a> {
                         }
                     }
                     let end = self.expect(TokenKind::RParen, "')'")?.span;
-                    Ok(Expr::Call {
-                        name,
-                        args,
-                        span: tok.span.join(end),
-                    })
+                    if self.records.contains_key(&name)
+                        || self.aliases.get(&name).is_some_and(|t| matches!(t, Type::Struct(_, _)))
+                    {
+                        let rname = if self.records.contains_key(&name) {
+                            name
+                        } else {
+                            match self.aliases.get(&name) {
+                                Some(Type::Struct(r, _)) => r.clone(),
+                                _ => name,
+                            }
+                        };
+                        Ok(Expr::RecordLit {
+                            name: rname,
+                            args,
+                            span: tok.span.join(end),
+                        })
+                    } else {
+                        Ok(Expr::Call {
+                            name,
+                            args,
+                            span: tok.span.join(end),
+                        })
+                    }
                 } else if self.eat(TokenKind::LBracket) {
                     let index = self.expr()?;
                     let end = self.expect(TokenKind::RBracket, "']'")?.span;
@@ -1631,6 +2101,12 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::Boolean => "'boolean'".into(),
         TokenKind::Text => "'text'".into(),
         TokenKind::Bytes => "'bytes'".into(),
+        TokenKind::Make => "'make'".into(),
+        TokenKind::Record => "'record'".into(),
+        TokenKind::Union => "'union'".into(),
+        TokenKind::Enum => "'enum'".into(),
+        TokenKind::Alias => "'alias'".into(),
+        TokenKind::Dot => "'.'".into(),
         TokenKind::Pointer => "'pointer'".into(),
         TokenKind::Null => "'null'".into(),
         TokenKind::Sizeof => "'sizeof'".into(),

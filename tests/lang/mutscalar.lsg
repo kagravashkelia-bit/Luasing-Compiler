@@ -1,33 +1,33 @@
 # Scalar `mut` parameters are out-parameters: the callee writes through a
 # pointer, so the caller's variable changes when the call returns.
 
-fn bump(mut x: integer)
+task bump(mut x: integer)
     x = x + 1
 end
 
-fn half(mut r: real)
+task half(mut r: real)
     r = r / 2.0
 end
 
-fn flip(mut b: boolean)
+task flip(mut b: boolean)
     b = !b
 end
 
 # A scalar out-parameter next to an ordinary one.
-fn seed(mut x: integer, v: integer)
+task seed(mut x: integer, v: integer)
     x = v * 10
 end
 
 # Two out-parameters in one call.
-fn swap(mut a: integer, mut b: integer)
-    integer t = a
+task swap(mut a: integer, mut b: integer)
+    make t: integer = a
     a = b
     b = t
 end
 
 # A scalar out-parameter next to an array parameter.
-fn tally(mut total: integer, t: integer[4])
-integer i = 0
+task tally(mut total: integer, t: integer[4])
+make i: integer = 0
     while i < 4
         total = total + t[i]
         i = i + 1
@@ -36,54 +36,54 @@ end
 
 # Forwarding a `mut` parameter to another `mut` parameter writes through to
 # the original caller's variable.
-fn twice(mut x: integer)
+task twice(mut x: integer)
     bump(x)
     bump(x)
 end
 
 # An array element is addressable too.
-fn raise(mut x: integer)
+task raise(mut x: integer)
     x = x + 100
 end
 
-fn main()
-integer n = 41
+task main()
+make n: integer = 41
     bump(n)
-    println(n)
+    say(n)
     bump(n)
-    println(n)
+    say(n)
 
-real r = 5.0
+make r: real = 5.0
     half(r)
-    println(r)
+    say(r)
 
-boolean flag = false
+make flag: boolean = false
     flip(flag)
-    println(flag)
+    say(flag)
     flip(flag)
-    println(flag)
+    say(flag)
 
-integer z = 0
+make z: integer = 0
     seed(z, 3)
-    println(z)
+    say(z)
 
-integer p = 1
-integer q = 2
+make p: integer = 1
+make q: integer = 2
     swap(p, q)
-    println(p)
-    println(q)
+    say(p)
+    say(q)
 
-integer[4] qty = [1, 2, 3, 4]
-integer total = 0
+make qty: integer[4] = [1, 2, 3, 4]
+make total: integer = 0
     tally(total, qty)
-    println(total)
+    say(total)
 
-integer w = 10
+make w: integer = 10
     twice(w)
-    println(w)
+    say(w)
 
-integer[3] cells = zero
+make cells: integer[3] = zero
     cells[1] = 5
     raise(cells[1])
-    println(cells[1])
+    say(cells[1])
 end

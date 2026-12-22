@@ -1,10 +1,10 @@
-fn fib(n: integer) -> integer
-    if n < 2
-        return n
+task fib(n: integer) -> integer
+    when n < 2
+        give n
     end
-    return fib(n - 1) + fib(n - 2)
+    give fib(n - 1) + fib(n - 2)
 end
 
-fn main()
-    println(fib(30))
+task main()
+    say(fib(30))
 end

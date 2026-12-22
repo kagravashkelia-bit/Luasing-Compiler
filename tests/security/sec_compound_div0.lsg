@@ -1,5 +1,5 @@
-fn main()
-integer d = 0
-integer x = 10
+task main()
+make d: integer = 0
+make x: integer = 10
     x /= d
 end

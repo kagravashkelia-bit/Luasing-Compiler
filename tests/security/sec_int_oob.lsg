@@ -1,5 +1,5 @@
-fn main()
-integer[4] a = zero
-integer i = 4
-    println(a[i])
+task main()
+make a: integer[4] = zero
+make i: integer = 4
+    say(a[i])
 end

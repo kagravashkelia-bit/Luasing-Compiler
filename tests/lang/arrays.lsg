@@ -1,27 +1,27 @@
-fn sum(b: bytes[16], len: integer) -> integer
-integer i = 0
-integer s = 0
+task sum(b: bytes[16], len: integer) -> integer
+make i: integer = 0
+make s: integer = 0
     while i < len
         s = s + b[i]
         i = i + 1
     end
-    return s
+    give s
 end
 
-fn fill(mut b: bytes[16])
-integer i = 0
+task fill(mut b: bytes[16])
+make i: integer = 0
     while i < 16
         b[i] = (i * 2) % 16
         i = i + 1
     end
 end
 
-fn main()
-bytes[16] a = zero
+task main()
+make a: bytes[16] = zero
     fill(a)
-    println(a[3])       # 6
-    println(sum(a, 16)) # 112
-bytes[1024] big = zero
+    say(a[3])       # 6
+    say(sum(a, 16)) # 112
+make big: bytes[1024] = zero
     big[1023] = 7
-    println(big[1023])  # 7
+    say(big[1023])  # 7
 end

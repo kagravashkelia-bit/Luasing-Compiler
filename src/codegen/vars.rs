@@ -210,10 +210,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     pub(crate) fn load_var(&mut self, var: &VarInfo, reg: Reg) {
         if var.param_out {
             // The slot holds the pointer the caller passed: read through it.
-            // R8 holds the pointer: it is scratch here and, unlike the
-            // expression temporaries, never carries a value in flight.
-            self.load_slot(var.offset, Reg::R8);
-            self.c.asm.mov_rm(reg, Mem::base(Reg::R8, 0));
+            // R11 is scratch here; R8 must be preserved because compound
+            // assignments keep the right-hand side there.
+            let scratch = if reg == Reg::R11 { Reg::R8 } else { Reg::R11 };
+            self.load_slot(var.offset, scratch);
+            self.c.asm.mov_rm(reg, Mem::base(scratch, 0));
             return;
         }
         match var.reg {

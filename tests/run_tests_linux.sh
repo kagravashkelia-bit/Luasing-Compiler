@@ -89,6 +89,7 @@ declare -A expected=(
     [consts]='42|luasing|true|7|7|8|9'
     [pointers]='10|20|25|26|10|3|30|2|false|true|true|true|5|true|hola|65|66|false|true|8|8|1|8|16|24|8'
     [heap]='false|false|10|20|30|40|false|0|0|200|90|90|90|false|18|123|true|true'
+    [advanced]='7|17|20|33|1|9|2|9|1|99|16|99|2|7|24|65|16961|11|1|green|2|5|true|42|14|true|8'
 )
 echo '== language execution (linux-x64) =='
 for name in "${!expected[@]}"; do
@@ -126,21 +127,21 @@ done
 # ---- file and text API ----
 echo '== file and text API (linux-x64) =='
 cat >"$out/api.lsg" <<'LSG'
-fn main()
-    text path = "tests/out/linux/api.txt"
-    println(write_text_file(path, "hola mundo"))
-    println(file_exists(path))
-    text t = read_text(path)
-    println(t)
-    println(len(t))
-    println(append_text(path, "!"))
-    println(read_text(path))
-    println(len(read_text("tests/out/linux/api_missing.txt")))
-    bytes[32] buf = zero
-    integer n = read_file(path, buf)
-    println(n)
-    println(to_text(buf))
-    println(file_exists("tests/out/linux/api_missing.txt"))
+task main()
+    make path: text = "tests/out/linux/api.txt"
+    say(write_text_file(path, "hola mundo"))
+    say(file_exists(path))
+    make t: text = read_text(path)
+    say(t)
+    say(len(t))
+    say(append_text(path, "!"))
+    say(read_text(path))
+    say(len(read_text("tests/out/linux/api_missing.txt")))
+    make buf: bytes[32] = zero
+    make n: integer = read_file(path, buf)
+    say(n)
+    say(to_text(buf))
+    say(file_exists("tests/out/linux/api_missing.txt"))
 end
 LSG
 if compile "$out/api.lsg" "$out/api"; then
@@ -162,15 +163,15 @@ fi
 # ---- arguments, system, stdin ----
 echo '== arguments, system and stdin (linux-x64) =='
 cat >"$out/misc.lsg" <<'LSG'
-fn main()
-    println(argc())
-    println(arg(1))
-    println(arg(9))
-    println(system("exit 3"))
-    bytes[32] buf = zero
-    integer n = read_line(buf)
-    println(n)
-    println(to_text(buf))
+task main()
+    say(argc())
+    say(arg(1))
+    say(arg(9))
+    say(system("exit 3"))
+    make buf: bytes[32] = zero
+    make n: integer = read_line(buf)
+    say(n)
+    say(to_text(buf))
 end
 LSG
 if compile "$out/misc.lsg" "$out/misc"; then
@@ -183,17 +184,17 @@ fi
 # ---- text helpers from the prelude ----
 echo '== text helpers (linux-x64) =='
 cat >"$out/text.lsg" <<'LSG'
-fn main()
-    text u = "hola" + " mundo"
-    println(trim("  x  "))
-    println(u)
-    println(len(u))
-    println(to_string(12345))
-    println(replace("a-b-c", "-", ":"))
-    println(upper("abc"))
-    println(lower("ABC"))
-    println(substr(u, 1, 4))
-    println(slice(u, 5, 10))
+task main()
+    make u: text = "hola" + " mundo"
+    say(trim("  x  "))
+    say(u)
+    say(len(u))
+    say(to_string(12345))
+    say(replace("a-b-c", "-", ":"))
+    say(upper("abc"))
+    say(lower("ABC"))
+    say(substr(u, 1, 4))
+    say(slice(u, 5, 10))
 end
 LSG
 if compile "$out/text.lsg" "$out/text"; then

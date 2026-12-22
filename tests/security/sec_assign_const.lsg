@@ -1,5 +1,5 @@
-fn main()
-const integer c = 5
+task main()
+const c: integer = 5
     c = 6
-    println(c)
+    say(c)
 end

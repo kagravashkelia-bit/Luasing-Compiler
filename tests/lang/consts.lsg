@@ -1,21 +1,21 @@
 # Top-level constants are folded into every use. They may appear after the
 # functions that read them: there is no initialisation order.
-fn answer() -> integer
-    return LIMIT + 1
+task answer() -> integer
+    give LIMIT + 1
 end
 
-fn label() -> text
-    return NAME
+task label() -> text
+    give NAME
 end
 
-fn main()
-    println(answer())     # 42
-    println(label())      # luasing
-    println(FLAG)         # true
-    println(len(NAME))    # 7
-    println(TABLE[0])     # 7
-    println(TABLE[1])     # 8
-    println(TABLE[2])     # 9
+task main()
+    say(answer())     # 42
+    say(label())      # luasing
+    say(FLAG)         # true
+    say(len(NAME))    # 7
+    say(TABLE[0])     # 7
+    say(TABLE[1])     # 8
+    say(TABLE[2])     # 9
 end
 
 const LIMIT: integer = 41

@@ -6,40 +6,40 @@
 # File format: fixed 124 bytes
 #   "LSGVAULT" | version u32 | reserved u32 | salt 16 | nonce 12 | ciphertext 64 | tag 16
 #   PBKDF2-HMAC-SHA256 (100000 iterations) + AES-256-GCM (Windows CNG).
-fn main()
-    if argc() < 2
-        println("usage: caja.exe create|enter <file>")
+task main()
+    when argc() < 2
+        say("usage: caja.exe create|enter <file>")
         exit(2)
     end
-bytes[64] pw = zero
-integer n = 0
-integer r = 0
-    if str_eq(arg(1), "create")
-        print("new password: ")
+make pw: bytes[64] = zero
+make n: integer = 0
+make r: integer = 0
+    when str_eq(arg(1), "create")
+        show("new password: ")
         n = read_password(pw)
         r = create_vault(arg(2), pw, n)
-        if r == 0
-            println("vault created")
+        when r == 0
+            say("vault created")
             exit(0)
         end
-        println(r)
+        say(r)
         exit(1)
     end
-    if str_eq(arg(1), "enter")
-        print("password: ")
+    when str_eq(arg(1), "enter")
+        show("password: ")
         n = read_password(pw)
         r = enter_vault(arg(2), pw, n)
-        if r == 0
-            println("access granted")
+        when r == 0
+            say("access granted")
             exit(0)
         end
-        if r == 1
-            println("access denied")
+        when r == 1
+            say("access denied")
             exit(1)
         end
-        println(r)
+        say(r)
         exit(1)
     end
-    println("usage: caja.exe create|enter <file>")
+    say("usage: caja.exe create|enter <file>")
     exit(2)
 end

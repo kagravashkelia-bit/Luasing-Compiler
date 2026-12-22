@@ -3,8 +3,8 @@ use super::*;
 impl<'a, 'b> FnCompiler<'a, 'b> {
     pub(crate) fn compile_print(&mut self, name: &str, args: &[Expr], span: Span) -> Result<Type, String> {
         let (newline, err) = match name {
-            "print" => (false, false),
-            "println" => (true, false),
+            "print" | "show" => (false, false),
+            "println" | "say" => (true, false),
             "eprint" => (false, true),
             "eprintln" => (true, true),
             _ => unreachable!(),
@@ -96,7 +96,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.used.insert(text_builtin);
                     self.call_label(&text_builtin.label());
                 }
-                Type::Ptr(_) => {
+                Type::Ptr(_) | Type::Fn(_, _) => {
                     // Print pointers as lowercase hexadecimal addresses
                     // without a prefix (same convention as to_hex).
                     self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
@@ -113,6 +113,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         "print/println expects integer, boolean or text; index the array or use 'len'/'to_text'",
                     ));
                 }
+                Type::Struct(_, _) => {
+                    return Err(self.c.err(
+                        arg.span(),
+                        "cannot print a whole record; print one of its fields",
+                    ));
+                }
                 Type::Void | Type::Byte => unreachable!(),
             }
         }
@@ -120,8 +126,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     }
 
     pub(crate) fn compile_call(&mut self, name: &str, args: &[Expr], span: Span) -> Result<Type, String> {
-        if matches!(name, "print" | "println" | "eprint" | "eprintln") {
+        if matches!(name, "print" | "println" | "show" | "say" | "eprint" | "eprintln") {
             return self.compile_print(name, args, span);
+        }
+        if let Some(var) = self.lookup(name) {
+            if let Type::Fn(params, ret) = var.ty.clone() {
+                return self.compile_indirect_call(&var, &params, &ret, args, span);
+            }
         }
         if let Some(b) = Builtin::from_name(name) {
             if !b.available(self.c.target) {
@@ -296,6 +307,52 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         Ok(sig.ret.clone())
     }
 
+    pub(crate) fn compile_indirect_call(
+        &mut self,
+        var: &VarInfo,
+        params: &[Type],
+        ret: &Type,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Type, String> {
+        if args.len() != params.len() {
+            return Err(self.c.err(
+                span,
+                &format!(
+                    "this task pointer expects {} arguments, got {}",
+                    params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        for (i, a) in args.iter().enumerate() {
+            let t = self.compile_expr(a)?;
+            let t = self.coerce_int_to_real(t, &params[i]);
+            if !Self::assignable(&t, &params[i]) {
+                return Err(self.c.err(
+                    a.span(),
+                    &format!(
+                        "argument {}: expected {} but got {}",
+                        i + 1,
+                        params[i].name(),
+                        t.name()
+                    ),
+                ));
+            }
+            if t == Type::Real {
+                self.c.asm.movq_r_xmm(Reg::Rax, 0);
+            }
+            self.push_rax(a.span())?;
+        }
+        self.load_var(var, Reg::Rax);
+        let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+        for i in (0..args.len()).rev() {
+            self.pop_reg(regs[i], span)?;
+        }
+        self.call_reg_direct(Reg::Rax);
+        Ok(ret.clone())
+    }
+
     /// Make a variable's stack slot the authoritative copy of its value.
     ///
     /// A local declared from a literal is folded: the value is never stored
@@ -337,16 +394,27 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         };
         match a {
             Expr::Var(name, span) => {
-                let var = self.lookup(name).ok_or_else(|| {
+                let Some(var) = self.lookup(name) else {
+                    if let Some(g) = self.c.globals.get(name).cloned() {
+                        check(g.ty.clone(), *span)?;
+                        if matches!(g.ty, Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
+                            return Err(self.c.err(
+                                *span,
+                                "this global cannot be passed as a 'mut' out-argument",
+                            ));
+                        }
+                        let label = g.label.clone();
+                        self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                        return Ok(());
+                    }
                     if self.const_ty(name).is_some() {
-                        self.c.err(
+                        return Err(self.c.err(
                             *span,
                             &format!("cannot write back to the constant '{name}'"),
-                        )
-                    } else {
-                        self.c.err(*span, &format!("undeclared variable: {name}"))
+                        ));
                     }
-                })?;
+                    return Err(self.c.err(*span, &format!("undeclared variable: {name}")));
+                };
                 let ty = var.ty.clone();
                 check(ty.clone(), *span)?;
                 if ty.is_array() {
@@ -404,7 +472,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.compile_expr(index)?;
                 self.bounds_check(match var.ty {
                     Type::IntArray(n) | Type::Array(n) => n,
-                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str | Type::Ptr(_) | Type::Byte => unreachable!(),
+                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str | Type::Ptr(_) | Type::Byte | Type::Struct(_, _) | Type::Fn(_, _) => unreachable!(),
                 });
                 self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                 self.array_base(&var, Reg::Rax);

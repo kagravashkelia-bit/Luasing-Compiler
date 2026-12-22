@@ -9,126 +9,126 @@ pub fn prelude() -> Option<&'static str> {
 }
 
 const PRELUDE: &str = r#"
-fn trim(s: text) -> text
-    return trim_end(trim_start(s))
+task trim(s: text) -> text
+    give trim_end(trim_start(s))
 end
 
-fn trim_start(s: text) -> text
-integer n = len(s)
-integer i = 0
-    loop
-        if i >= n
+task trim_start(s: text) -> text
+make n: integer = len(s)
+make i: integer = 0
+    repeat
+        when i >= n
             break
         end
-integer c = s[i]
-        if c == 32 || c == 9 || c == 10 || c == 13
+make c: integer = s[i]
+        when c == 32 || c == 9 || c == 10 || c == 13
             i = i + 1
-        else
+        otherwise
             break
         end
     end
-    return substr(s, i, n - i)
+    give substr(s, i, n - i)
 end
 
-fn trim_end(s: text) -> text
-integer n = len(s)
-    loop
-        if n <= 0
+task trim_end(s: text) -> text
+make n: integer = len(s)
+    repeat
+        when n <= 0
             break
         end
-integer c = s[n - 1]
-        if c == 32 || c == 9 || c == 10 || c == 13
+make c: integer = s[n - 1]
+        when c == 32 || c == 9 || c == 10 || c == 13
             n = n - 1
-        else
+        otherwise
             break
         end
     end
-    return substr(s, 0, n)
+    give substr(s, 0, n)
 end
 
-fn chomp(s: text) -> text
-integer n = len(s)
-    if n > 0 && s[n - 1] == 10
+task chomp(s: text) -> text
+make n: integer = len(s)
+    when n > 0 && s[n - 1] == 10
         n = n - 1
-        if n > 0 && s[n - 1] == 13
+        when n > 0 && s[n - 1] == 13
             n = n - 1
         end
     end
-    return substr(s, 0, n)
+    give substr(s, 0, n)
 end
 
-fn replace(s: text, old: text, new: text) -> text
-text out = ""
-integer n = len(s)
-integer m = len(old)
-integer i = 0
-    if m == 0
-        return s
+task replace(s: text, old: text, new: text) -> text
+make out: text = ""
+make n: integer = len(s)
+make m: integer = len(old)
+make i: integer = 0
+    when m == 0
+        give s
     end
     while i < n
-        if i + m <= n && substr(s, i, m) == old
+        when i + m <= n && substr(s, i, m) == old
             out = out + new
             i = i + m
-        else
+        otherwise
             out = out + substr(s, i, 1)
             i = i + 1
         end
     end
-    return out
+    give out
 end
 
-fn upper(s: text) -> text
-text out = ""
-integer n = len(s)
-integer i = 0
+task upper(s: text) -> text
+make out: text = ""
+make n: integer = len(s)
+make i: integer = 0
     while i < n
-integer c = s[i]
-        if c >= 97 && c <= 122
+make c: integer = s[i]
+        when c >= 97 && c <= 122
             c = c - 32
         end
         out = out + to_char(c)
         i = i + 1
     end
-    return out
+    give out
 end
 
-fn lower(s: text) -> text
-text out = ""
-integer n = len(s)
-integer i = 0
+task lower(s: text) -> text
+make out: text = ""
+make n: integer = len(s)
+make i: integer = 0
     while i < n
-integer c = s[i]
-        if c >= 65 && c <= 90
+make c: integer = s[i]
+        when c >= 65 && c <= 90
             c = c + 32
         end
         out = out + to_char(c)
         i = i + 1
     end
-    return out
+    give out
 end
 
-fn to_char(c: integer) -> text
-bytes[8] b = zero
-integer n = 0
-integer v = c
-    if v < 0
+task to_char(c: integer) -> text
+make b: bytes[8] = zero
+make n: integer = 0
+make v: integer = c
+    when v < 0
         v = 0
     end
-    if v < 128
+    when v < 128
         b[0] = v
         n = 1
-    else
-        if v < 2048
+    otherwise
+        when v < 2048
             b[0] = 192 + (v >> 6)
             b[1] = 128 + (v & 63)
             n = 2
-        else
-            if v < 65536
+        otherwise
+            when v < 65536
                 b[0] = 224 + (v >> 12)
                 b[1] = 128 + ((v >> 6) & 63)
                 b[2] = 128 + (v & 63)
                 n = 3
-            else
+            otherwise
                 b[0] = 240 + ((v >> 18) & 7)
                 b[1] = 128 + ((v >> 12) & 63)
                 b[2] = 128 + ((v >> 6) & 63)
@@ -138,6 +138,6 @@ integer v = c
         end
     end
     b[n] = 0
-    return to_text(b)
+    give to_text(b)
 end
 "#;

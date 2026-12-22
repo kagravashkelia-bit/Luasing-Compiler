@@ -1,0 +1,23 @@
+record Point
+    x: integer
+    y: integer
+end
+
+task main()
+    make arr: pointer[Point] = malloc(32)
+    arr[0].x = 5
+    arr[0].y = 6
+    arr[1] = arr[0]
+    arr[1].x += 4
+    say(arr[0].x + arr[0].y)
+    say(arr[1].x + arr[1].y)
+    make p: pointer[integer] = malloc(16)
+    p[0] = 7
+    make q: pointer[integer] = p + 1
+    *q = 9
+    say(p[0] + p[1])
+    make r: pointer[integer] = realloc(p, 32)
+    say(r[0] + r[1])
+    free(r)
+    free(arr)
+end

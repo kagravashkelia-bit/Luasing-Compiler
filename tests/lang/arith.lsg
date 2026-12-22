@@ -1,12 +1,12 @@
-fn main()
-    println(7 / 2)         # 3
-    println(-7 / 2)        # -3
-    println(7 % 3)         # 1
-    println(-7 % 3)        # -1
-    println(1 << 20)       # 1048576
-    println(-16 >> 2)      # -4
-    println(5 ^ 3 & 6 | 8) # 15
-    println(abs(-9))       # 9
-    println(min(3, -4))    # -4
-    println(max(3, -4))    # 3
+task main()
+    say(7 / 2)         # 3
+    say(-7 / 2)        # -3
+    say(7 % 3)         # 1
+    say(-7 % 3)        # -1
+    say(1 << 20)       # 1048576
+    say(-16 >> 2)      # -4
+    say(5 ^ 3 & 6 | 8) # 15
+    say(abs(-9))       # 9
+    say(min(3, -4))    # -4
+    say(max(3, -4))    # 3
 end

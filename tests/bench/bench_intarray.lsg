@@ -1,36 +1,36 @@
-fn bytes_work(n: integer) -> integer
-bytes[1024] buf = zero
-integer i = 0
+task bytes_work(n: integer) -> integer
+make buf: bytes[1024] = zero
+make i: integer = 0
     while i < n
         buf[i % 1024] = (i * 31) % 251
         i = i + 1
     end
-integer h = 0
+make h: integer = 0
     i = 0
     while i < 1024
         h = (h * 131 + buf[i]) % 1000003
         i = i + 1
     end
-    return h
+    give h
 end
 
-fn ints_work(n: integer) -> integer
-integer[1024] buf = zero
-integer i = 0
+task ints_work(n: integer) -> integer
+make buf: integer[1024] = zero
+make i: integer = 0
     while i < n
         buf[i % 1024] = (i * 31) % 251
         i = i + 1
     end
-integer h = 0
+make h: integer = 0
     i = 0
     while i < 1024
         h = (h * 131 + buf[i]) % 1000003
         i = i + 1
     end
-    return h
+    give h
 end
 
-fn main()
-    println(bytes_work(20000000))
-    println(ints_work(20000000))
+task main()
+    say(bytes_work(20000000))
+    say(ints_work(20000000))
 end

@@ -1,2003 +1,2003 @@
-fn f0(x: integer) -> integer
-return x + 0
+task f0(x: integer) -> integer
+give x + 0
 end
 
-fn f1(x: integer) -> integer
-return x + 1
+task f1(x: integer) -> integer
+give x + 1
 end
 
-fn f2(x: integer) -> integer
-return x + 2
+task f2(x: integer) -> integer
+give x + 2
 end
 
-fn f3(x: integer) -> integer
-return x + 3
+task f3(x: integer) -> integer
+give x + 3
 end
 
-fn f4(x: integer) -> integer
-return x + 4
+task f4(x: integer) -> integer
+give x + 4
 end
 
-fn f5(x: integer) -> integer
-return x + 5
+task f5(x: integer) -> integer
+give x + 5
 end
 
-fn f6(x: integer) -> integer
-return x + 6
+task f6(x: integer) -> integer
+give x + 6
 end
 
-fn f7(x: integer) -> integer
-return x + 7
+task f7(x: integer) -> integer
+give x + 7
 end
 
-fn f8(x: integer) -> integer
-return x + 8
+task f8(x: integer) -> integer
+give x + 8
 end
 
-fn f9(x: integer) -> integer
-return x + 9
+task f9(x: integer) -> integer
+give x + 9
 end
 
-fn f10(x: integer) -> integer
-return x + 10
+task f10(x: integer) -> integer
+give x + 10
 end
 
-fn f11(x: integer) -> integer
-return x + 11
+task f11(x: integer) -> integer
+give x + 11
 end
 
-fn f12(x: integer) -> integer
-return x + 12
+task f12(x: integer) -> integer
+give x + 12
 end
 
-fn f13(x: integer) -> integer
-return x + 13
+task f13(x: integer) -> integer
+give x + 13
 end
 
-fn f14(x: integer) -> integer
-return x + 14
+task f14(x: integer) -> integer
+give x + 14
 end
 
-fn f15(x: integer) -> integer
-return x + 15
+task f15(x: integer) -> integer
+give x + 15
 end
 
-fn f16(x: integer) -> integer
-return x + 16
+task f16(x: integer) -> integer
+give x + 16
 end
 
-fn f17(x: integer) -> integer
-return x + 17
+task f17(x: integer) -> integer
+give x + 17
 end
 
-fn f18(x: integer) -> integer
-return x + 18
+task f18(x: integer) -> integer
+give x + 18
 end
 
-fn f19(x: integer) -> integer
-return x + 19
+task f19(x: integer) -> integer
+give x + 19
 end
 
-fn f20(x: integer) -> integer
-return x + 20
+task f20(x: integer) -> integer
+give x + 20
 end
 
-fn f21(x: integer) -> integer
-return x + 21
+task f21(x: integer) -> integer
+give x + 21
 end
 
-fn f22(x: integer) -> integer
-return x + 22
+task f22(x: integer) -> integer
+give x + 22
 end
 
-fn f23(x: integer) -> integer
-return x + 23
+task f23(x: integer) -> integer
+give x + 23
 end
 
-fn f24(x: integer) -> integer
-return x + 24
+task f24(x: integer) -> integer
+give x + 24
 end
 
-fn f25(x: integer) -> integer
-return x + 25
+task f25(x: integer) -> integer
+give x + 25
 end
 
-fn f26(x: integer) -> integer
-return x + 26
+task f26(x: integer) -> integer
+give x + 26
 end
 
-fn f27(x: integer) -> integer
-return x + 27
+task f27(x: integer) -> integer
+give x + 27
 end
 
-fn f28(x: integer) -> integer
-return x + 28
+task f28(x: integer) -> integer
+give x + 28
 end
 
-fn f29(x: integer) -> integer
-return x + 29
+task f29(x: integer) -> integer
+give x + 29
 end
 
-fn f30(x: integer) -> integer
-return x + 30
+task f30(x: integer) -> integer
+give x + 30
 end
 
-fn f31(x: integer) -> integer
-return x + 31
+task f31(x: integer) -> integer
+give x + 31
 end
 
-fn f32(x: integer) -> integer
-return x + 32
+task f32(x: integer) -> integer
+give x + 32
 end
 
-fn f33(x: integer) -> integer
-return x + 33
+task f33(x: integer) -> integer
+give x + 33
 end
 
-fn f34(x: integer) -> integer
-return x + 34
+task f34(x: integer) -> integer
+give x + 34
 end
 
-fn f35(x: integer) -> integer
-return x + 35
+task f35(x: integer) -> integer
+give x + 35
 end
 
-fn f36(x: integer) -> integer
-return x + 36
+task f36(x: integer) -> integer
+give x + 36
 end
 
-fn f37(x: integer) -> integer
-return x + 37
+task f37(x: integer) -> integer
+give x + 37
 end
 
-fn f38(x: integer) -> integer
-return x + 38
+task f38(x: integer) -> integer
+give x + 38
 end
 
-fn f39(x: integer) -> integer
-return x + 39
+task f39(x: integer) -> integer
+give x + 39
 end
 
-fn f40(x: integer) -> integer
-return x + 40
+task f40(x: integer) -> integer
+give x + 40
 end
 
-fn f41(x: integer) -> integer
-return x + 41
+task f41(x: integer) -> integer
+give x + 41
 end
 
-fn f42(x: integer) -> integer
-return x + 42
+task f42(x: integer) -> integer
+give x + 42
 end
 
-fn f43(x: integer) -> integer
-return x + 43
+task f43(x: integer) -> integer
+give x + 43
 end
 
-fn f44(x: integer) -> integer
-return x + 44
+task f44(x: integer) -> integer
+give x + 44
 end
 
-fn f45(x: integer) -> integer
-return x + 45
+task f45(x: integer) -> integer
+give x + 45
 end
 
-fn f46(x: integer) -> integer
-return x + 46
+task f46(x: integer) -> integer
+give x + 46
 end
 
-fn f47(x: integer) -> integer
-return x + 47
+task f47(x: integer) -> integer
+give x + 47
 end
 
-fn f48(x: integer) -> integer
-return x + 48
+task f48(x: integer) -> integer
+give x + 48
 end
 
-fn f49(x: integer) -> integer
-return x + 49
+task f49(x: integer) -> integer
+give x + 49
 end
 
-fn f50(x: integer) -> integer
-return x + 50
+task f50(x: integer) -> integer
+give x + 50
 end
 
-fn f51(x: integer) -> integer
-return x + 51
+task f51(x: integer) -> integer
+give x + 51
 end
 
-fn f52(x: integer) -> integer
-return x + 52
+task f52(x: integer) -> integer
+give x + 52
 end
 
-fn f53(x: integer) -> integer
-return x + 53
+task f53(x: integer) -> integer
+give x + 53
 end
 
-fn f54(x: integer) -> integer
-return x + 54
+task f54(x: integer) -> integer
+give x + 54
 end
 
-fn f55(x: integer) -> integer
-return x + 55
+task f55(x: integer) -> integer
+give x + 55
 end
 
-fn f56(x: integer) -> integer
-return x + 56
+task f56(x: integer) -> integer
+give x + 56
 end
 
-fn f57(x: integer) -> integer
-return x + 57
+task f57(x: integer) -> integer
+give x + 57
 end
 
-fn f58(x: integer) -> integer
-return x + 58
+task f58(x: integer) -> integer
+give x + 58
 end
 
-fn f59(x: integer) -> integer
-return x + 59
+task f59(x: integer) -> integer
+give x + 59
 end
 
-fn f60(x: integer) -> integer
-return x + 60
+task f60(x: integer) -> integer
+give x + 60
 end
 
-fn f61(x: integer) -> integer
-return x + 61
+task f61(x: integer) -> integer
+give x + 61
 end
 
-fn f62(x: integer) -> integer
-return x + 62
+task f62(x: integer) -> integer
+give x + 62
 end
 
-fn f63(x: integer) -> integer
-return x + 63
+task f63(x: integer) -> integer
+give x + 63
 end
 
-fn f64(x: integer) -> integer
-return x + 64
+task f64(x: integer) -> integer
+give x + 64
 end
 
-fn f65(x: integer) -> integer
-return x + 65
+task f65(x: integer) -> integer
+give x + 65
 end
 
-fn f66(x: integer) -> integer
-return x + 66
+task f66(x: integer) -> integer
+give x + 66
 end
 
-fn f67(x: integer) -> integer
-return x + 67
+task f67(x: integer) -> integer
+give x + 67
 end
 
-fn f68(x: integer) -> integer
-return x + 68
+task f68(x: integer) -> integer
+give x + 68
 end
 
-fn f69(x: integer) -> integer
-return x + 69
+task f69(x: integer) -> integer
+give x + 69
 end
 
-fn f70(x: integer) -> integer
-return x + 70
+task f70(x: integer) -> integer
+give x + 70
 end
 
-fn f71(x: integer) -> integer
-return x + 71
+task f71(x: integer) -> integer
+give x + 71
 end
 
-fn f72(x: integer) -> integer
-return x + 72
+task f72(x: integer) -> integer
+give x + 72
 end
 
-fn f73(x: integer) -> integer
-return x + 73
+task f73(x: integer) -> integer
+give x + 73
 end
 
-fn f74(x: integer) -> integer
-return x + 74
+task f74(x: integer) -> integer
+give x + 74
 end
 
-fn f75(x: integer) -> integer
-return x + 75
+task f75(x: integer) -> integer
+give x + 75
 end
 
-fn f76(x: integer) -> integer
-return x + 76
+task f76(x: integer) -> integer
+give x + 76
 end
 
-fn f77(x: integer) -> integer
-return x + 77
+task f77(x: integer) -> integer
+give x + 77
 end
 
-fn f78(x: integer) -> integer
-return x + 78
+task f78(x: integer) -> integer
+give x + 78
 end
 
-fn f79(x: integer) -> integer
-return x + 79
+task f79(x: integer) -> integer
+give x + 79
 end
 
-fn f80(x: integer) -> integer
-return x + 80
+task f80(x: integer) -> integer
+give x + 80
 end
 
-fn f81(x: integer) -> integer
-return x + 81
+task f81(x: integer) -> integer
+give x + 81
 end
 
-fn f82(x: integer) -> integer
-return x + 82
+task f82(x: integer) -> integer
+give x + 82
 end
 
-fn f83(x: integer) -> integer
-return x + 83
+task f83(x: integer) -> integer
+give x + 83
 end
 
-fn f84(x: integer) -> integer
-return x + 84
+task f84(x: integer) -> integer
+give x + 84
 end
 
-fn f85(x: integer) -> integer
-return x + 85
+task f85(x: integer) -> integer
+give x + 85
 end
 
-fn f86(x: integer) -> integer
-return x + 86
+task f86(x: integer) -> integer
+give x + 86
 end
 
-fn f87(x: integer) -> integer
-return x + 87
+task f87(x: integer) -> integer
+give x + 87
 end
 
-fn f88(x: integer) -> integer
-return x + 88
+task f88(x: integer) -> integer
+give x + 88
 end
 
-fn f89(x: integer) -> integer
-return x + 89
+task f89(x: integer) -> integer
+give x + 89
 end
 
-fn f90(x: integer) -> integer
-return x + 90
+task f90(x: integer) -> integer
+give x + 90
 end
 
-fn f91(x: integer) -> integer
-return x + 91
+task f91(x: integer) -> integer
+give x + 91
 end
 
-fn f92(x: integer) -> integer
-return x + 92
+task f92(x: integer) -> integer
+give x + 92
 end
 
-fn f93(x: integer) -> integer
-return x + 93
+task f93(x: integer) -> integer
+give x + 93
 end
 
-fn f94(x: integer) -> integer
-return x + 94
+task f94(x: integer) -> integer
+give x + 94
 end
 
-fn f95(x: integer) -> integer
-return x + 95
+task f95(x: integer) -> integer
+give x + 95
 end
 
-fn f96(x: integer) -> integer
-return x + 96
+task f96(x: integer) -> integer
+give x + 96
 end
 
-fn f97(x: integer) -> integer
-return x + 97
+task f97(x: integer) -> integer
+give x + 97
 end
 
-fn f98(x: integer) -> integer
-return x + 98
+task f98(x: integer) -> integer
+give x + 98
 end
 
-fn f99(x: integer) -> integer
-return x + 99
+task f99(x: integer) -> integer
+give x + 99
 end
 
-fn f100(x: integer) -> integer
-return x + 100
+task f100(x: integer) -> integer
+give x + 100
 end
 
-fn f101(x: integer) -> integer
-return x + 101
+task f101(x: integer) -> integer
+give x + 101
 end
 
-fn f102(x: integer) -> integer
-return x + 102
+task f102(x: integer) -> integer
+give x + 102
 end
 
-fn f103(x: integer) -> integer
-return x + 103
+task f103(x: integer) -> integer
+give x + 103
 end
 
-fn f104(x: integer) -> integer
-return x + 104
+task f104(x: integer) -> integer
+give x + 104
 end
 
-fn f105(x: integer) -> integer
-return x + 105
+task f105(x: integer) -> integer
+give x + 105
 end
 
-fn f106(x: integer) -> integer
-return x + 106
+task f106(x: integer) -> integer
+give x + 106
 end
 
-fn f107(x: integer) -> integer
-return x + 107
+task f107(x: integer) -> integer
+give x + 107
 end
 
-fn f108(x: integer) -> integer
-return x + 108
+task f108(x: integer) -> integer
+give x + 108
 end
 
-fn f109(x: integer) -> integer
-return x + 109
+task f109(x: integer) -> integer
+give x + 109
 end
 
-fn f110(x: integer) -> integer
-return x + 110
+task f110(x: integer) -> integer
+give x + 110
 end
 
-fn f111(x: integer) -> integer
-return x + 111
+task f111(x: integer) -> integer
+give x + 111
 end
 
-fn f112(x: integer) -> integer
-return x + 112
+task f112(x: integer) -> integer
+give x + 112
 end
 
-fn f113(x: integer) -> integer
-return x + 113
+task f113(x: integer) -> integer
+give x + 113
 end
 
-fn f114(x: integer) -> integer
-return x + 114
+task f114(x: integer) -> integer
+give x + 114
 end
 
-fn f115(x: integer) -> integer
-return x + 115
+task f115(x: integer) -> integer
+give x + 115
 end
 
-fn f116(x: integer) -> integer
-return x + 116
+task f116(x: integer) -> integer
+give x + 116
 end
 
-fn f117(x: integer) -> integer
-return x + 117
+task f117(x: integer) -> integer
+give x + 117
 end
 
-fn f118(x: integer) -> integer
-return x + 118
+task f118(x: integer) -> integer
+give x + 118
 end
 
-fn f119(x: integer) -> integer
-return x + 119
+task f119(x: integer) -> integer
+give x + 119
 end
 
-fn f120(x: integer) -> integer
-return x + 120
+task f120(x: integer) -> integer
+give x + 120
 end
 
-fn f121(x: integer) -> integer
-return x + 121
+task f121(x: integer) -> integer
+give x + 121
 end
 
-fn f122(x: integer) -> integer
-return x + 122
+task f122(x: integer) -> integer
+give x + 122
 end
 
-fn f123(x: integer) -> integer
-return x + 123
+task f123(x: integer) -> integer
+give x + 123
 end
 
-fn f124(x: integer) -> integer
-return x + 124
+task f124(x: integer) -> integer
+give x + 124
 end
 
-fn f125(x: integer) -> integer
-return x + 125
+task f125(x: integer) -> integer
+give x + 125
 end
 
-fn f126(x: integer) -> integer
-return x + 126
+task f126(x: integer) -> integer
+give x + 126
 end
 
-fn f127(x: integer) -> integer
-return x + 127
+task f127(x: integer) -> integer
+give x + 127
 end
 
-fn f128(x: integer) -> integer
-return x + 128
+task f128(x: integer) -> integer
+give x + 128
 end
 
-fn f129(x: integer) -> integer
-return x + 129
+task f129(x: integer) -> integer
+give x + 129
 end
 
-fn f130(x: integer) -> integer
-return x + 130
+task f130(x: integer) -> integer
+give x + 130
 end
 
-fn f131(x: integer) -> integer
-return x + 131
+task f131(x: integer) -> integer
+give x + 131
 end
 
-fn f132(x: integer) -> integer
-return x + 132
+task f132(x: integer) -> integer
+give x + 132
 end
 
-fn f133(x: integer) -> integer
-return x + 133
+task f133(x: integer) -> integer
+give x + 133
 end
 
-fn f134(x: integer) -> integer
-return x + 134
+task f134(x: integer) -> integer
+give x + 134
 end
 
-fn f135(x: integer) -> integer
-return x + 135
+task f135(x: integer) -> integer
+give x + 135
 end
 
-fn f136(x: integer) -> integer
-return x + 136
+task f136(x: integer) -> integer
+give x + 136
 end
 
-fn f137(x: integer) -> integer
-return x + 137
+task f137(x: integer) -> integer
+give x + 137
 end
 
-fn f138(x: integer) -> integer
-return x + 138
+task f138(x: integer) -> integer
+give x + 138
 end
 
-fn f139(x: integer) -> integer
-return x + 139
+task f139(x: integer) -> integer
+give x + 139
 end
 
-fn f140(x: integer) -> integer
-return x + 140
+task f140(x: integer) -> integer
+give x + 140
 end
 
-fn f141(x: integer) -> integer
-return x + 141
+task f141(x: integer) -> integer
+give x + 141
 end
 
-fn f142(x: integer) -> integer
-return x + 142
+task f142(x: integer) -> integer
+give x + 142
 end
 
-fn f143(x: integer) -> integer
-return x + 143
+task f143(x: integer) -> integer
+give x + 143
 end
 
-fn f144(x: integer) -> integer
-return x + 144
+task f144(x: integer) -> integer
+give x + 144
 end
 
-fn f145(x: integer) -> integer
-return x + 145
+task f145(x: integer) -> integer
+give x + 145
 end
 
-fn f146(x: integer) -> integer
-return x + 146
+task f146(x: integer) -> integer
+give x + 146
 end
 
-fn f147(x: integer) -> integer
-return x + 147
+task f147(x: integer) -> integer
+give x + 147
 end
 
-fn f148(x: integer) -> integer
-return x + 148
+task f148(x: integer) -> integer
+give x + 148
 end
 
-fn f149(x: integer) -> integer
-return x + 149
+task f149(x: integer) -> integer
+give x + 149
 end
 
-fn f150(x: integer) -> integer
-return x + 150
+task f150(x: integer) -> integer
+give x + 150
 end
 
-fn f151(x: integer) -> integer
-return x + 151
+task f151(x: integer) -> integer
+give x + 151
 end
 
-fn f152(x: integer) -> integer
-return x + 152
+task f152(x: integer) -> integer
+give x + 152
 end
 
-fn f153(x: integer) -> integer
-return x + 153
+task f153(x: integer) -> integer
+give x + 153
 end
 
-fn f154(x: integer) -> integer
-return x + 154
+task f154(x: integer) -> integer
+give x + 154
 end
 
-fn f155(x: integer) -> integer
-return x + 155
+task f155(x: integer) -> integer
+give x + 155
 end
 
-fn f156(x: integer) -> integer
-return x + 156
+task f156(x: integer) -> integer
+give x + 156
 end
 
-fn f157(x: integer) -> integer
-return x + 157
+task f157(x: integer) -> integer
+give x + 157
 end
 
-fn f158(x: integer) -> integer
-return x + 158
+task f158(x: integer) -> integer
+give x + 158
 end
 
-fn f159(x: integer) -> integer
-return x + 159
+task f159(x: integer) -> integer
+give x + 159
 end
 
-fn f160(x: integer) -> integer
-return x + 160
+task f160(x: integer) -> integer
+give x + 160
 end
 
-fn f161(x: integer) -> integer
-return x + 161
+task f161(x: integer) -> integer
+give x + 161
 end
 
-fn f162(x: integer) -> integer
-return x + 162
+task f162(x: integer) -> integer
+give x + 162
 end
 
-fn f163(x: integer) -> integer
-return x + 163
+task f163(x: integer) -> integer
+give x + 163
 end
 
-fn f164(x: integer) -> integer
-return x + 164
+task f164(x: integer) -> integer
+give x + 164
 end
 
-fn f165(x: integer) -> integer
-return x + 165
+task f165(x: integer) -> integer
+give x + 165
 end
 
-fn f166(x: integer) -> integer
-return x + 166
+task f166(x: integer) -> integer
+give x + 166
 end
 
-fn f167(x: integer) -> integer
-return x + 167
+task f167(x: integer) -> integer
+give x + 167
 end
 
-fn f168(x: integer) -> integer
-return x + 168
+task f168(x: integer) -> integer
+give x + 168
 end
 
-fn f169(x: integer) -> integer
-return x + 169
+task f169(x: integer) -> integer
+give x + 169
 end
 
-fn f170(x: integer) -> integer
-return x + 170
+task f170(x: integer) -> integer
+give x + 170
 end
 
-fn f171(x: integer) -> integer
-return x + 171
+task f171(x: integer) -> integer
+give x + 171
 end
 
-fn f172(x: integer) -> integer
-return x + 172
+task f172(x: integer) -> integer
+give x + 172
 end
 
-fn f173(x: integer) -> integer
-return x + 173
+task f173(x: integer) -> integer
+give x + 173
 end
 
-fn f174(x: integer) -> integer
-return x + 174
+task f174(x: integer) -> integer
+give x + 174
 end
 
-fn f175(x: integer) -> integer
-return x + 175
+task f175(x: integer) -> integer
+give x + 175
 end
 
-fn f176(x: integer) -> integer
-return x + 176
+task f176(x: integer) -> integer
+give x + 176
 end
 
-fn f177(x: integer) -> integer
-return x + 177
+task f177(x: integer) -> integer
+give x + 177
 end
 
-fn f178(x: integer) -> integer
-return x + 178
+task f178(x: integer) -> integer
+give x + 178
 end
 
-fn f179(x: integer) -> integer
-return x + 179
+task f179(x: integer) -> integer
+give x + 179
 end
 
-fn f180(x: integer) -> integer
-return x + 180
+task f180(x: integer) -> integer
+give x + 180
 end
 
-fn f181(x: integer) -> integer
-return x + 181
+task f181(x: integer) -> integer
+give x + 181
 end
 
-fn f182(x: integer) -> integer
-return x + 182
+task f182(x: integer) -> integer
+give x + 182
 end
 
-fn f183(x: integer) -> integer
-return x + 183
+task f183(x: integer) -> integer
+give x + 183
 end
 
-fn f184(x: integer) -> integer
-return x + 184
+task f184(x: integer) -> integer
+give x + 184
 end
 
-fn f185(x: integer) -> integer
-return x + 185
+task f185(x: integer) -> integer
+give x + 185
 end
 
-fn f186(x: integer) -> integer
-return x + 186
+task f186(x: integer) -> integer
+give x + 186
 end
 
-fn f187(x: integer) -> integer
-return x + 187
+task f187(x: integer) -> integer
+give x + 187
 end
 
-fn f188(x: integer) -> integer
-return x + 188
+task f188(x: integer) -> integer
+give x + 188
 end
 
-fn f189(x: integer) -> integer
-return x + 189
+task f189(x: integer) -> integer
+give x + 189
 end
 
-fn f190(x: integer) -> integer
-return x + 190
+task f190(x: integer) -> integer
+give x + 190
 end
 
-fn f191(x: integer) -> integer
-return x + 191
+task f191(x: integer) -> integer
+give x + 191
 end
 
-fn f192(x: integer) -> integer
-return x + 192
+task f192(x: integer) -> integer
+give x + 192
 end
 
-fn f193(x: integer) -> integer
-return x + 193
+task f193(x: integer) -> integer
+give x + 193
 end
 
-fn f194(x: integer) -> integer
-return x + 194
+task f194(x: integer) -> integer
+give x + 194
 end
 
-fn f195(x: integer) -> integer
-return x + 195
+task f195(x: integer) -> integer
+give x + 195
 end
 
-fn f196(x: integer) -> integer
-return x + 196
+task f196(x: integer) -> integer
+give x + 196
 end
 
-fn f197(x: integer) -> integer
-return x + 197
+task f197(x: integer) -> integer
+give x + 197
 end
 
-fn f198(x: integer) -> integer
-return x + 198
+task f198(x: integer) -> integer
+give x + 198
 end
 
-fn f199(x: integer) -> integer
-return x + 199
+task f199(x: integer) -> integer
+give x + 199
 end
 
-fn f200(x: integer) -> integer
-return x + 200
+task f200(x: integer) -> integer
+give x + 200
 end
 
-fn f201(x: integer) -> integer
-return x + 201
+task f201(x: integer) -> integer
+give x + 201
 end
 
-fn f202(x: integer) -> integer
-return x + 202
+task f202(x: integer) -> integer
+give x + 202
 end
 
-fn f203(x: integer) -> integer
-return x + 203
+task f203(x: integer) -> integer
+give x + 203
 end
 
-fn f204(x: integer) -> integer
-return x + 204
+task f204(x: integer) -> integer
+give x + 204
 end
 
-fn f205(x: integer) -> integer
-return x + 205
+task f205(x: integer) -> integer
+give x + 205
 end
 
-fn f206(x: integer) -> integer
-return x + 206
+task f206(x: integer) -> integer
+give x + 206
 end
 
-fn f207(x: integer) -> integer
-return x + 207
+task f207(x: integer) -> integer
+give x + 207
 end
 
-fn f208(x: integer) -> integer
-return x + 208
+task f208(x: integer) -> integer
+give x + 208
 end
 
-fn f209(x: integer) -> integer
-return x + 209
+task f209(x: integer) -> integer
+give x + 209
 end
 
-fn f210(x: integer) -> integer
-return x + 210
+task f210(x: integer) -> integer
+give x + 210
 end
 
-fn f211(x: integer) -> integer
-return x + 211
+task f211(x: integer) -> integer
+give x + 211
 end
 
-fn f212(x: integer) -> integer
-return x + 212
+task f212(x: integer) -> integer
+give x + 212
 end
 
-fn f213(x: integer) -> integer
-return x + 213
+task f213(x: integer) -> integer
+give x + 213
 end
 
-fn f214(x: integer) -> integer
-return x + 214
+task f214(x: integer) -> integer
+give x + 214
 end
 
-fn f215(x: integer) -> integer
-return x + 215
+task f215(x: integer) -> integer
+give x + 215
 end
 
-fn f216(x: integer) -> integer
-return x + 216
+task f216(x: integer) -> integer
+give x + 216
 end
 
-fn f217(x: integer) -> integer
-return x + 217
+task f217(x: integer) -> integer
+give x + 217
 end
 
-fn f218(x: integer) -> integer
-return x + 218
+task f218(x: integer) -> integer
+give x + 218
 end
 
-fn f219(x: integer) -> integer
-return x + 219
+task f219(x: integer) -> integer
+give x + 219
 end
 
-fn f220(x: integer) -> integer
-return x + 220
+task f220(x: integer) -> integer
+give x + 220
 end
 
-fn f221(x: integer) -> integer
-return x + 221
+task f221(x: integer) -> integer
+give x + 221
 end
 
-fn f222(x: integer) -> integer
-return x + 222
+task f222(x: integer) -> integer
+give x + 222
 end
 
-fn f223(x: integer) -> integer
-return x + 223
+task f223(x: integer) -> integer
+give x + 223
 end
 
-fn f224(x: integer) -> integer
-return x + 224
+task f224(x: integer) -> integer
+give x + 224
 end
 
-fn f225(x: integer) -> integer
-return x + 225
+task f225(x: integer) -> integer
+give x + 225
 end
 
-fn f226(x: integer) -> integer
-return x + 226
+task f226(x: integer) -> integer
+give x + 226
 end
 
-fn f227(x: integer) -> integer
-return x + 227
+task f227(x: integer) -> integer
+give x + 227
 end
 
-fn f228(x: integer) -> integer
-return x + 228
+task f228(x: integer) -> integer
+give x + 228
 end
 
-fn f229(x: integer) -> integer
-return x + 229
+task f229(x: integer) -> integer
+give x + 229
 end
 
-fn f230(x: integer) -> integer
-return x + 230
+task f230(x: integer) -> integer
+give x + 230
 end
 
-fn f231(x: integer) -> integer
-return x + 231
+task f231(x: integer) -> integer
+give x + 231
 end
 
-fn f232(x: integer) -> integer
-return x + 232
+task f232(x: integer) -> integer
+give x + 232
 end
 
-fn f233(x: integer) -> integer
-return x + 233
+task f233(x: integer) -> integer
+give x + 233
 end
 
-fn f234(x: integer) -> integer
-return x + 234
+task f234(x: integer) -> integer
+give x + 234
 end
 
-fn f235(x: integer) -> integer
-return x + 235
+task f235(x: integer) -> integer
+give x + 235
 end
 
-fn f236(x: integer) -> integer
-return x + 236
+task f236(x: integer) -> integer
+give x + 236
 end
 
-fn f237(x: integer) -> integer
-return x + 237
+task f237(x: integer) -> integer
+give x + 237
 end
 
-fn f238(x: integer) -> integer
-return x + 238
+task f238(x: integer) -> integer
+give x + 238
 end
 
-fn f239(x: integer) -> integer
-return x + 239
+task f239(x: integer) -> integer
+give x + 239
 end
 
-fn f240(x: integer) -> integer
-return x + 240
+task f240(x: integer) -> integer
+give x + 240
 end
 
-fn f241(x: integer) -> integer
-return x + 241
+task f241(x: integer) -> integer
+give x + 241
 end
 
-fn f242(x: integer) -> integer
-return x + 242
+task f242(x: integer) -> integer
+give x + 242
 end
 
-fn f243(x: integer) -> integer
-return x + 243
+task f243(x: integer) -> integer
+give x + 243
 end
 
-fn f244(x: integer) -> integer
-return x + 244
+task f244(x: integer) -> integer
+give x + 244
 end
 
-fn f245(x: integer) -> integer
-return x + 245
+task f245(x: integer) -> integer
+give x + 245
 end
 
-fn f246(x: integer) -> integer
-return x + 246
+task f246(x: integer) -> integer
+give x + 246
 end
 
-fn f247(x: integer) -> integer
-return x + 247
+task f247(x: integer) -> integer
+give x + 247
 end
 
-fn f248(x: integer) -> integer
-return x + 248
+task f248(x: integer) -> integer
+give x + 248
 end
 
-fn f249(x: integer) -> integer
-return x + 249
+task f249(x: integer) -> integer
+give x + 249
 end
 
-fn f250(x: integer) -> integer
-return x + 250
+task f250(x: integer) -> integer
+give x + 250
 end
 
-fn f251(x: integer) -> integer
-return x + 251
+task f251(x: integer) -> integer
+give x + 251
 end
 
-fn f252(x: integer) -> integer
-return x + 252
+task f252(x: integer) -> integer
+give x + 252
 end
 
-fn f253(x: integer) -> integer
-return x + 253
+task f253(x: integer) -> integer
+give x + 253
 end
 
-fn f254(x: integer) -> integer
-return x + 254
+task f254(x: integer) -> integer
+give x + 254
 end
 
-fn f255(x: integer) -> integer
-return x + 255
+task f255(x: integer) -> integer
+give x + 255
 end
 
-fn f256(x: integer) -> integer
-return x + 256
+task f256(x: integer) -> integer
+give x + 256
 end
 
-fn f257(x: integer) -> integer
-return x + 257
+task f257(x: integer) -> integer
+give x + 257
 end
 
-fn f258(x: integer) -> integer
-return x + 258
+task f258(x: integer) -> integer
+give x + 258
 end
 
-fn f259(x: integer) -> integer
-return x + 259
+task f259(x: integer) -> integer
+give x + 259
 end
 
-fn f260(x: integer) -> integer
-return x + 260
+task f260(x: integer) -> integer
+give x + 260
 end
 
-fn f261(x: integer) -> integer
-return x + 261
+task f261(x: integer) -> integer
+give x + 261
 end
 
-fn f262(x: integer) -> integer
-return x + 262
+task f262(x: integer) -> integer
+give x + 262
 end
 
-fn f263(x: integer) -> integer
-return x + 263
+task f263(x: integer) -> integer
+give x + 263
 end
 
-fn f264(x: integer) -> integer
-return x + 264
+task f264(x: integer) -> integer
+give x + 264
 end
 
-fn f265(x: integer) -> integer
-return x + 265
+task f265(x: integer) -> integer
+give x + 265
 end
 
-fn f266(x: integer) -> integer
-return x + 266
+task f266(x: integer) -> integer
+give x + 266
 end
 
-fn f267(x: integer) -> integer
-return x + 267
+task f267(x: integer) -> integer
+give x + 267
 end
 
-fn f268(x: integer) -> integer
-return x + 268
+task f268(x: integer) -> integer
+give x + 268
 end
 
-fn f269(x: integer) -> integer
-return x + 269
+task f269(x: integer) -> integer
+give x + 269
 end
 
-fn f270(x: integer) -> integer
-return x + 270
+task f270(x: integer) -> integer
+give x + 270
 end
 
-fn f271(x: integer) -> integer
-return x + 271
+task f271(x: integer) -> integer
+give x + 271
 end
 
-fn f272(x: integer) -> integer
-return x + 272
+task f272(x: integer) -> integer
+give x + 272
 end
 
-fn f273(x: integer) -> integer
-return x + 273
+task f273(x: integer) -> integer
+give x + 273
 end
 
-fn f274(x: integer) -> integer
-return x + 274
+task f274(x: integer) -> integer
+give x + 274
 end
 
-fn f275(x: integer) -> integer
-return x + 275
+task f275(x: integer) -> integer
+give x + 275
 end
 
-fn f276(x: integer) -> integer
-return x + 276
+task f276(x: integer) -> integer
+give x + 276
 end
 
-fn f277(x: integer) -> integer
-return x + 277
+task f277(x: integer) -> integer
+give x + 277
 end
 
-fn f278(x: integer) -> integer
-return x + 278
+task f278(x: integer) -> integer
+give x + 278
 end
 
-fn f279(x: integer) -> integer
-return x + 279
+task f279(x: integer) -> integer
+give x + 279
 end
 
-fn f280(x: integer) -> integer
-return x + 280
+task f280(x: integer) -> integer
+give x + 280
 end
 
-fn f281(x: integer) -> integer
-return x + 281
+task f281(x: integer) -> integer
+give x + 281
 end
 
-fn f282(x: integer) -> integer
-return x + 282
+task f282(x: integer) -> integer
+give x + 282
 end
 
-fn f283(x: integer) -> integer
-return x + 283
+task f283(x: integer) -> integer
+give x + 283
 end
 
-fn f284(x: integer) -> integer
-return x + 284
+task f284(x: integer) -> integer
+give x + 284
 end
 
-fn f285(x: integer) -> integer
-return x + 285
+task f285(x: integer) -> integer
+give x + 285
 end
 
-fn f286(x: integer) -> integer
-return x + 286
+task f286(x: integer) -> integer
+give x + 286
 end
 
-fn f287(x: integer) -> integer
-return x + 287
+task f287(x: integer) -> integer
+give x + 287
 end
 
-fn f288(x: integer) -> integer
-return x + 288
+task f288(x: integer) -> integer
+give x + 288
 end
 
-fn f289(x: integer) -> integer
-return x + 289
+task f289(x: integer) -> integer
+give x + 289
 end
 
-fn f290(x: integer) -> integer
-return x + 290
+task f290(x: integer) -> integer
+give x + 290
 end
 
-fn f291(x: integer) -> integer
-return x + 291
+task f291(x: integer) -> integer
+give x + 291
 end
 
-fn f292(x: integer) -> integer
-return x + 292
+task f292(x: integer) -> integer
+give x + 292
 end
 
-fn f293(x: integer) -> integer
-return x + 293
+task f293(x: integer) -> integer
+give x + 293
 end
 
-fn f294(x: integer) -> integer
-return x + 294
+task f294(x: integer) -> integer
+give x + 294
 end
 
-fn f295(x: integer) -> integer
-return x + 295
+task f295(x: integer) -> integer
+give x + 295
 end
 
-fn f296(x: integer) -> integer
-return x + 296
+task f296(x: integer) -> integer
+give x + 296
 end
 
-fn f297(x: integer) -> integer
-return x + 297
+task f297(x: integer) -> integer
+give x + 297
 end
 
-fn f298(x: integer) -> integer
-return x + 298
+task f298(x: integer) -> integer
+give x + 298
 end
 
-fn f299(x: integer) -> integer
-return x + 299
+task f299(x: integer) -> integer
+give x + 299
 end
 
-fn f300(x: integer) -> integer
-return x + 300
+task f300(x: integer) -> integer
+give x + 300
 end
 
-fn f301(x: integer) -> integer
-return x + 301
+task f301(x: integer) -> integer
+give x + 301
 end
 
-fn f302(x: integer) -> integer
-return x + 302
+task f302(x: integer) -> integer
+give x + 302
 end
 
-fn f303(x: integer) -> integer
-return x + 303
+task f303(x: integer) -> integer
+give x + 303
 end
 
-fn f304(x: integer) -> integer
-return x + 304
+task f304(x: integer) -> integer
+give x + 304
 end
 
-fn f305(x: integer) -> integer
-return x + 305
+task f305(x: integer) -> integer
+give x + 305
 end
 
-fn f306(x: integer) -> integer
-return x + 306
+task f306(x: integer) -> integer
+give x + 306
 end
 
-fn f307(x: integer) -> integer
-return x + 307
+task f307(x: integer) -> integer
+give x + 307
 end
 
-fn f308(x: integer) -> integer
-return x + 308
+task f308(x: integer) -> integer
+give x + 308
 end
 
-fn f309(x: integer) -> integer
-return x + 309
+task f309(x: integer) -> integer
+give x + 309
 end
 
-fn f310(x: integer) -> integer
-return x + 310
+task f310(x: integer) -> integer
+give x + 310
 end
 
-fn f311(x: integer) -> integer
-return x + 311
+task f311(x: integer) -> integer
+give x + 311
 end
 
-fn f312(x: integer) -> integer
-return x + 312
+task f312(x: integer) -> integer
+give x + 312
 end
 
-fn f313(x: integer) -> integer
-return x + 313
+task f313(x: integer) -> integer
+give x + 313
 end
 
-fn f314(x: integer) -> integer
-return x + 314
+task f314(x: integer) -> integer
+give x + 314
 end
 
-fn f315(x: integer) -> integer
-return x + 315
+task f315(x: integer) -> integer
+give x + 315
 end
 
-fn f316(x: integer) -> integer
-return x + 316
+task f316(x: integer) -> integer
+give x + 316
 end
 
-fn f317(x: integer) -> integer
-return x + 317
+task f317(x: integer) -> integer
+give x + 317
 end
 
-fn f318(x: integer) -> integer
-return x + 318
+task f318(x: integer) -> integer
+give x + 318
 end
 
-fn f319(x: integer) -> integer
-return x + 319
+task f319(x: integer) -> integer
+give x + 319
 end
 
-fn f320(x: integer) -> integer
-return x + 320
+task f320(x: integer) -> integer
+give x + 320
 end
 
-fn f321(x: integer) -> integer
-return x + 321
+task f321(x: integer) -> integer
+give x + 321
 end
 
-fn f322(x: integer) -> integer
-return x + 322
+task f322(x: integer) -> integer
+give x + 322
 end
 
-fn f323(x: integer) -> integer
-return x + 323
+task f323(x: integer) -> integer
+give x + 323
 end
 
-fn f324(x: integer) -> integer
-return x + 324
+task f324(x: integer) -> integer
+give x + 324
 end
 
-fn f325(x: integer) -> integer
-return x + 325
+task f325(x: integer) -> integer
+give x + 325
 end
 
-fn f326(x: integer) -> integer
-return x + 326
+task f326(x: integer) -> integer
+give x + 326
 end
 
-fn f327(x: integer) -> integer
-return x + 327
+task f327(x: integer) -> integer
+give x + 327
 end
 
-fn f328(x: integer) -> integer
-return x + 328
+task f328(x: integer) -> integer
+give x + 328
 end
 
-fn f329(x: integer) -> integer
-return x + 329
+task f329(x: integer) -> integer
+give x + 329
 end
 
-fn f330(x: integer) -> integer
-return x + 330
+task f330(x: integer) -> integer
+give x + 330
 end
 
-fn f331(x: integer) -> integer
-return x + 331
+task f331(x: integer) -> integer
+give x + 331
 end
 
-fn f332(x: integer) -> integer
-return x + 332
+task f332(x: integer) -> integer
+give x + 332
 end
 
-fn f333(x: integer) -> integer
-return x + 333
+task f333(x: integer) -> integer
+give x + 333
 end
 
-fn f334(x: integer) -> integer
-return x + 334
+task f334(x: integer) -> integer
+give x + 334
 end
 
-fn f335(x: integer) -> integer
-return x + 335
+task f335(x: integer) -> integer
+give x + 335
 end
 
-fn f336(x: integer) -> integer
-return x + 336
+task f336(x: integer) -> integer
+give x + 336
 end
 
-fn f337(x: integer) -> integer
-return x + 337
+task f337(x: integer) -> integer
+give x + 337
 end
 
-fn f338(x: integer) -> integer
-return x + 338
+task f338(x: integer) -> integer
+give x + 338
 end
 
-fn f339(x: integer) -> integer
-return x + 339
+task f339(x: integer) -> integer
+give x + 339
 end
 
-fn f340(x: integer) -> integer
-return x + 340
+task f340(x: integer) -> integer
+give x + 340
 end
 
-fn f341(x: integer) -> integer
-return x + 341
+task f341(x: integer) -> integer
+give x + 341
 end
 
-fn f342(x: integer) -> integer
-return x + 342
+task f342(x: integer) -> integer
+give x + 342
 end
 
-fn f343(x: integer) -> integer
-return x + 343
+task f343(x: integer) -> integer
+give x + 343
 end
 
-fn f344(x: integer) -> integer
-return x + 344
+task f344(x: integer) -> integer
+give x + 344
 end
 
-fn f345(x: integer) -> integer
-return x + 345
+task f345(x: integer) -> integer
+give x + 345
 end
 
-fn f346(x: integer) -> integer
-return x + 346
+task f346(x: integer) -> integer
+give x + 346
 end
 
-fn f347(x: integer) -> integer
-return x + 347
+task f347(x: integer) -> integer
+give x + 347
 end
 
-fn f348(x: integer) -> integer
-return x + 348
+task f348(x: integer) -> integer
+give x + 348
 end
 
-fn f349(x: integer) -> integer
-return x + 349
+task f349(x: integer) -> integer
+give x + 349
 end
 
-fn f350(x: integer) -> integer
-return x + 350
+task f350(x: integer) -> integer
+give x + 350
 end
 
-fn f351(x: integer) -> integer
-return x + 351
+task f351(x: integer) -> integer
+give x + 351
 end
 
-fn f352(x: integer) -> integer
-return x + 352
+task f352(x: integer) -> integer
+give x + 352
 end
 
-fn f353(x: integer) -> integer
-return x + 353
+task f353(x: integer) -> integer
+give x + 353
 end
 
-fn f354(x: integer) -> integer
-return x + 354
+task f354(x: integer) -> integer
+give x + 354
 end
 
-fn f355(x: integer) -> integer
-return x + 355
+task f355(x: integer) -> integer
+give x + 355
 end
 
-fn f356(x: integer) -> integer
-return x + 356
+task f356(x: integer) -> integer
+give x + 356
 end
 
-fn f357(x: integer) -> integer
-return x + 357
+task f357(x: integer) -> integer
+give x + 357
 end
 
-fn f358(x: integer) -> integer
-return x + 358
+task f358(x: integer) -> integer
+give x + 358
 end
 
-fn f359(x: integer) -> integer
-return x + 359
+task f359(x: integer) -> integer
+give x + 359
 end
 
-fn f360(x: integer) -> integer
-return x + 360
+task f360(x: integer) -> integer
+give x + 360
 end
 
-fn f361(x: integer) -> integer
-return x + 361
+task f361(x: integer) -> integer
+give x + 361
 end
 
-fn f362(x: integer) -> integer
-return x + 362
+task f362(x: integer) -> integer
+give x + 362
 end
 
-fn f363(x: integer) -> integer
-return x + 363
+task f363(x: integer) -> integer
+give x + 363
 end
 
-fn f364(x: integer) -> integer
-return x + 364
+task f364(x: integer) -> integer
+give x + 364
 end
 
-fn f365(x: integer) -> integer
-return x + 365
+task f365(x: integer) -> integer
+give x + 365
 end
 
-fn f366(x: integer) -> integer
-return x + 366
+task f366(x: integer) -> integer
+give x + 366
 end
 
-fn f367(x: integer) -> integer
-return x + 367
+task f367(x: integer) -> integer
+give x + 367
 end
 
-fn f368(x: integer) -> integer
-return x + 368
+task f368(x: integer) -> integer
+give x + 368
 end
 
-fn f369(x: integer) -> integer
-return x + 369
+task f369(x: integer) -> integer
+give x + 369
 end
 
-fn f370(x: integer) -> integer
-return x + 370
+task f370(x: integer) -> integer
+give x + 370
 end
 
-fn f371(x: integer) -> integer
-return x + 371
+task f371(x: integer) -> integer
+give x + 371
 end
 
-fn f372(x: integer) -> integer
-return x + 372
+task f372(x: integer) -> integer
+give x + 372
 end
 
-fn f373(x: integer) -> integer
-return x + 373
+task f373(x: integer) -> integer
+give x + 373
 end
 
-fn f374(x: integer) -> integer
-return x + 374
+task f374(x: integer) -> integer
+give x + 374
 end
 
-fn f375(x: integer) -> integer
-return x + 375
+task f375(x: integer) -> integer
+give x + 375
 end
 
-fn f376(x: integer) -> integer
-return x + 376
+task f376(x: integer) -> integer
+give x + 376
 end
 
-fn f377(x: integer) -> integer
-return x + 377
+task f377(x: integer) -> integer
+give x + 377
 end
 
-fn f378(x: integer) -> integer
-return x + 378
+task f378(x: integer) -> integer
+give x + 378
 end
 
-fn f379(x: integer) -> integer
-return x + 379
+task f379(x: integer) -> integer
+give x + 379
 end
 
-fn f380(x: integer) -> integer
-return x + 380
+task f380(x: integer) -> integer
+give x + 380
 end
 
-fn f381(x: integer) -> integer
-return x + 381
+task f381(x: integer) -> integer
+give x + 381
 end
 
-fn f382(x: integer) -> integer
-return x + 382
+task f382(x: integer) -> integer
+give x + 382
 end
 
-fn f383(x: integer) -> integer
-return x + 383
+task f383(x: integer) -> integer
+give x + 383
 end
 
-fn f384(x: integer) -> integer
-return x + 384
+task f384(x: integer) -> integer
+give x + 384
 end
 
-fn f385(x: integer) -> integer
-return x + 385
+task f385(x: integer) -> integer
+give x + 385
 end
 
-fn f386(x: integer) -> integer
-return x + 386
+task f386(x: integer) -> integer
+give x + 386
 end
 
-fn f387(x: integer) -> integer
-return x + 387
+task f387(x: integer) -> integer
+give x + 387
 end
 
-fn f388(x: integer) -> integer
-return x + 388
+task f388(x: integer) -> integer
+give x + 388
 end
 
-fn f389(x: integer) -> integer
-return x + 389
+task f389(x: integer) -> integer
+give x + 389
 end
 
-fn f390(x: integer) -> integer
-return x + 390
+task f390(x: integer) -> integer
+give x + 390
 end
 
-fn f391(x: integer) -> integer
-return x + 391
+task f391(x: integer) -> integer
+give x + 391
 end
 
-fn f392(x: integer) -> integer
-return x + 392
+task f392(x: integer) -> integer
+give x + 392
 end
 
-fn f393(x: integer) -> integer
-return x + 393
+task f393(x: integer) -> integer
+give x + 393
 end
 
-fn f394(x: integer) -> integer
-return x + 394
+task f394(x: integer) -> integer
+give x + 394
 end
 
-fn f395(x: integer) -> integer
-return x + 395
+task f395(x: integer) -> integer
+give x + 395
 end
 
-fn f396(x: integer) -> integer
-return x + 396
+task f396(x: integer) -> integer
+give x + 396
 end
 
-fn f397(x: integer) -> integer
-return x + 397
+task f397(x: integer) -> integer
+give x + 397
 end
 
-fn f398(x: integer) -> integer
-return x + 398
+task f398(x: integer) -> integer
+give x + 398
 end
 
-fn f399(x: integer) -> integer
-return x + 399
+task f399(x: integer) -> integer
+give x + 399
 end
 
-fn f400(x: integer) -> integer
-return x + 400
+task f400(x: integer) -> integer
+give x + 400
 end
 
-fn f401(x: integer) -> integer
-return x + 401
+task f401(x: integer) -> integer
+give x + 401
 end
 
-fn f402(x: integer) -> integer
-return x + 402
+task f402(x: integer) -> integer
+give x + 402
 end
 
-fn f403(x: integer) -> integer
-return x + 403
+task f403(x: integer) -> integer
+give x + 403
 end
 
-fn f404(x: integer) -> integer
-return x + 404
+task f404(x: integer) -> integer
+give x + 404
 end
 
-fn f405(x: integer) -> integer
-return x + 405
+task f405(x: integer) -> integer
+give x + 405
 end
 
-fn f406(x: integer) -> integer
-return x + 406
+task f406(x: integer) -> integer
+give x + 406
 end
 
-fn f407(x: integer) -> integer
-return x + 407
+task f407(x: integer) -> integer
+give x + 407
 end
 
-fn f408(x: integer) -> integer
-return x + 408
+task f408(x: integer) -> integer
+give x + 408
 end
 
-fn f409(x: integer) -> integer
-return x + 409
+task f409(x: integer) -> integer
+give x + 409
 end
 
-fn f410(x: integer) -> integer
-return x + 410
+task f410(x: integer) -> integer
+give x + 410
 end
 
-fn f411(x: integer) -> integer
-return x + 411
+task f411(x: integer) -> integer
+give x + 411
 end
 
-fn f412(x: integer) -> integer
-return x + 412
+task f412(x: integer) -> integer
+give x + 412
 end
 
-fn f413(x: integer) -> integer
-return x + 413
+task f413(x: integer) -> integer
+give x + 413
 end
 
-fn f414(x: integer) -> integer
-return x + 414
+task f414(x: integer) -> integer
+give x + 414
 end
 
-fn f415(x: integer) -> integer
-return x + 415
+task f415(x: integer) -> integer
+give x + 415
 end
 
-fn f416(x: integer) -> integer
-return x + 416
+task f416(x: integer) -> integer
+give x + 416
 end
 
-fn f417(x: integer) -> integer
-return x + 417
+task f417(x: integer) -> integer
+give x + 417
 end
 
-fn f418(x: integer) -> integer
-return x + 418
+task f418(x: integer) -> integer
+give x + 418
 end
 
-fn f419(x: integer) -> integer
-return x + 419
+task f419(x: integer) -> integer
+give x + 419
 end
 
-fn f420(x: integer) -> integer
-return x + 420
+task f420(x: integer) -> integer
+give x + 420
 end
 
-fn f421(x: integer) -> integer
-return x + 421
+task f421(x: integer) -> integer
+give x + 421
 end
 
-fn f422(x: integer) -> integer
-return x + 422
+task f422(x: integer) -> integer
+give x + 422
 end
 
-fn f423(x: integer) -> integer
-return x + 423
+task f423(x: integer) -> integer
+give x + 423
 end
 
-fn f424(x: integer) -> integer
-return x + 424
+task f424(x: integer) -> integer
+give x + 424
 end
 
-fn f425(x: integer) -> integer
-return x + 425
+task f425(x: integer) -> integer
+give x + 425
 end
 
-fn f426(x: integer) -> integer
-return x + 426
+task f426(x: integer) -> integer
+give x + 426
 end
 
-fn f427(x: integer) -> integer
-return x + 427
+task f427(x: integer) -> integer
+give x + 427
 end
 
-fn f428(x: integer) -> integer
-return x + 428
+task f428(x: integer) -> integer
+give x + 428
 end
 
-fn f429(x: integer) -> integer
-return x + 429
+task f429(x: integer) -> integer
+give x + 429
 end
 
-fn f430(x: integer) -> integer
-return x + 430
+task f430(x: integer) -> integer
+give x + 430
 end
 
-fn f431(x: integer) -> integer
-return x + 431
+task f431(x: integer) -> integer
+give x + 431
 end
 
-fn f432(x: integer) -> integer
-return x + 432
+task f432(x: integer) -> integer
+give x + 432
 end
 
-fn f433(x: integer) -> integer
-return x + 433
+task f433(x: integer) -> integer
+give x + 433
 end
 
-fn f434(x: integer) -> integer
-return x + 434
+task f434(x: integer) -> integer
+give x + 434
 end
 
-fn f435(x: integer) -> integer
-return x + 435
+task f435(x: integer) -> integer
+give x + 435
 end
 
-fn f436(x: integer) -> integer
-return x + 436
+task f436(x: integer) -> integer
+give x + 436
 end
 
-fn f437(x: integer) -> integer
-return x + 437
+task f437(x: integer) -> integer
+give x + 437
 end
 
-fn f438(x: integer) -> integer
-return x + 438
+task f438(x: integer) -> integer
+give x + 438
 end
 
-fn f439(x: integer) -> integer
-return x + 439
+task f439(x: integer) -> integer
+give x + 439
 end
 
-fn f440(x: integer) -> integer
-return x + 440
+task f440(x: integer) -> integer
+give x + 440
 end
 
-fn f441(x: integer) -> integer
-return x + 441
+task f441(x: integer) -> integer
+give x + 441
 end
 
-fn f442(x: integer) -> integer
-return x + 442
+task f442(x: integer) -> integer
+give x + 442
 end
 
-fn f443(x: integer) -> integer
-return x + 443
+task f443(x: integer) -> integer
+give x + 443
 end
 
-fn f444(x: integer) -> integer
-return x + 444
+task f444(x: integer) -> integer
+give x + 444
 end
 
-fn f445(x: integer) -> integer
-return x + 445
+task f445(x: integer) -> integer
+give x + 445
 end
 
-fn f446(x: integer) -> integer
-return x + 446
+task f446(x: integer) -> integer
+give x + 446
 end
 
-fn f447(x: integer) -> integer
-return x + 447
+task f447(x: integer) -> integer
+give x + 447
 end
 
-fn f448(x: integer) -> integer
-return x + 448
+task f448(x: integer) -> integer
+give x + 448
 end
 
-fn f449(x: integer) -> integer
-return x + 449
+task f449(x: integer) -> integer
+give x + 449
 end
 
-fn f450(x: integer) -> integer
-return x + 450
+task f450(x: integer) -> integer
+give x + 450
 end
 
-fn f451(x: integer) -> integer
-return x + 451
+task f451(x: integer) -> integer
+give x + 451
 end
 
-fn f452(x: integer) -> integer
-return x + 452
+task f452(x: integer) -> integer
+give x + 452
 end
 
-fn f453(x: integer) -> integer
-return x + 453
+task f453(x: integer) -> integer
+give x + 453
 end
 
-fn f454(x: integer) -> integer
-return x + 454
+task f454(x: integer) -> integer
+give x + 454
 end
 
-fn f455(x: integer) -> integer
-return x + 455
+task f455(x: integer) -> integer
+give x + 455
 end
 
-fn f456(x: integer) -> integer
-return x + 456
+task f456(x: integer) -> integer
+give x + 456
 end
 
-fn f457(x: integer) -> integer
-return x + 457
+task f457(x: integer) -> integer
+give x + 457
 end
 
-fn f458(x: integer) -> integer
-return x + 458
+task f458(x: integer) -> integer
+give x + 458
 end
 
-fn f459(x: integer) -> integer
-return x + 459
+task f459(x: integer) -> integer
+give x + 459
 end
 
-fn f460(x: integer) -> integer
-return x + 460
+task f460(x: integer) -> integer
+give x + 460
 end
 
-fn f461(x: integer) -> integer
-return x + 461
+task f461(x: integer) -> integer
+give x + 461
 end
 
-fn f462(x: integer) -> integer
-return x + 462
+task f462(x: integer) -> integer
+give x + 462
 end
 
-fn f463(x: integer) -> integer
-return x + 463
+task f463(x: integer) -> integer
+give x + 463
 end
 
-fn f464(x: integer) -> integer
-return x + 464
+task f464(x: integer) -> integer
+give x + 464
 end
 
-fn f465(x: integer) -> integer
-return x + 465
+task f465(x: integer) -> integer
+give x + 465
 end
 
-fn f466(x: integer) -> integer
-return x + 466
+task f466(x: integer) -> integer
+give x + 466
 end
 
-fn f467(x: integer) -> integer
-return x + 467
+task f467(x: integer) -> integer
+give x + 467
 end
 
-fn f468(x: integer) -> integer
-return x + 468
+task f468(x: integer) -> integer
+give x + 468
 end
 
-fn f469(x: integer) -> integer
-return x + 469
+task f469(x: integer) -> integer
+give x + 469
 end
 
-fn f470(x: integer) -> integer
-return x + 470
+task f470(x: integer) -> integer
+give x + 470
 end
 
-fn f471(x: integer) -> integer
-return x + 471
+task f471(x: integer) -> integer
+give x + 471
 end
 
-fn f472(x: integer) -> integer
-return x + 472
+task f472(x: integer) -> integer
+give x + 472
 end
 
-fn f473(x: integer) -> integer
-return x + 473
+task f473(x: integer) -> integer
+give x + 473
 end
 
-fn f474(x: integer) -> integer
-return x + 474
+task f474(x: integer) -> integer
+give x + 474
 end
 
-fn f475(x: integer) -> integer
-return x + 475
+task f475(x: integer) -> integer
+give x + 475
 end
 
-fn f476(x: integer) -> integer
-return x + 476
+task f476(x: integer) -> integer
+give x + 476
 end
 
-fn f477(x: integer) -> integer
-return x + 477
+task f477(x: integer) -> integer
+give x + 477
 end
 
-fn f478(x: integer) -> integer
-return x + 478
+task f478(x: integer) -> integer
+give x + 478
 end
 
-fn f479(x: integer) -> integer
-return x + 479
+task f479(x: integer) -> integer
+give x + 479
 end
 
-fn f480(x: integer) -> integer
-return x + 480
+task f480(x: integer) -> integer
+give x + 480
 end
 
-fn f481(x: integer) -> integer
-return x + 481
+task f481(x: integer) -> integer
+give x + 481
 end
 
-fn f482(x: integer) -> integer
-return x + 482
+task f482(x: integer) -> integer
+give x + 482
 end
 
-fn f483(x: integer) -> integer
-return x + 483
+task f483(x: integer) -> integer
+give x + 483
 end
 
-fn f484(x: integer) -> integer
-return x + 484
+task f484(x: integer) -> integer
+give x + 484
 end
 
-fn f485(x: integer) -> integer
-return x + 485
+task f485(x: integer) -> integer
+give x + 485
 end
 
-fn f486(x: integer) -> integer
-return x + 486
+task f486(x: integer) -> integer
+give x + 486
 end
 
-fn f487(x: integer) -> integer
-return x + 487
+task f487(x: integer) -> integer
+give x + 487
 end
 
-fn f488(x: integer) -> integer
-return x + 488
+task f488(x: integer) -> integer
+give x + 488
 end
 
-fn f489(x: integer) -> integer
-return x + 489
+task f489(x: integer) -> integer
+give x + 489
 end
 
-fn f490(x: integer) -> integer
-return x + 490
+task f490(x: integer) -> integer
+give x + 490
 end
 
-fn f491(x: integer) -> integer
-return x + 491
+task f491(x: integer) -> integer
+give x + 491
 end
 
-fn f492(x: integer) -> integer
-return x + 492
+task f492(x: integer) -> integer
+give x + 492
 end
 
-fn f493(x: integer) -> integer
-return x + 493
+task f493(x: integer) -> integer
+give x + 493
 end
 
-fn f494(x: integer) -> integer
-return x + 494
+task f494(x: integer) -> integer
+give x + 494
 end
 
-fn f495(x: integer) -> integer
-return x + 495
+task f495(x: integer) -> integer
+give x + 495
 end
 
-fn f496(x: integer) -> integer
-return x + 496
+task f496(x: integer) -> integer
+give x + 496
 end
 
-fn f497(x: integer) -> integer
-return x + 497
+task f497(x: integer) -> integer
+give x + 497
 end
 
-fn f498(x: integer) -> integer
-return x + 498
+task f498(x: integer) -> integer
+give x + 498
 end
 
-fn f499(x: integer) -> integer
-return x + 499
+task f499(x: integer) -> integer
+give x + 499
 end
 
-fn main()
-    println(f250(f249(1)))
+task main()
+    say(f250(f249(1)))
 end

@@ -1,21 +1,21 @@
-fn half(x: real) -> real
-    return x / 2
+task half(x: real) -> real
+    give x / 2
 end
 
-fn main()
-real a = 1.5
-real b = 2.0
-    println(a + b)
-    println(a * b)
-    println(b - a)
-    println(b / 4)
-    println(-a)
-    println(half(3))
-    println(a < b)
-    println(a == 1.5)
-    println(1.5e2)
-    println(1234.5)
-real c = 0.1
+task main()
+make a: real = 1.5
+make b: real = 2.0
+    say(a + b)
+    say(a * b)
+    say(b - a)
+    say(b / 4)
+    say(-a)
+    say(half(3))
+    say(a < b)
+    say(a == 1.5)
+    say(1.5e2)
+    say(1234.5)
+make c: real = 0.1
     c += 0.2
-    println(c)
+    say(c)
 end

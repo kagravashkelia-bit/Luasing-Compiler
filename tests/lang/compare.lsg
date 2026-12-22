@@ -1,30 +1,30 @@
-fn twice(n: integer) -> integer
-    return n * 2
+task twice(n: integer) -> integer
+    give n * 2
 end
 
-fn main()
-integer x = 2
-integer y = 3
-bytes[4] a = zero
+task main()
+make x: integer = 2
+make y: integer = 3
+make a: bytes[4] = zero
     a[0] = 7
     # calls on either side
-    println(index_of("abc", "b") == 1)
-    println(1 == index_of("abc", "b"))
-    println(index_of("abc", "z") != -1)
-    println(twice(3) < 7)
-    println(7 > twice(3))
+    say(index_of("abc", "b") == 1)
+    say(1 == index_of("abc", "b"))
+    say(index_of("abc", "z") != -1)
+    say(twice(3) < 7)
+    say(7 > twice(3))
     # indexed elements
-    println(a[0] == 7)
-    println(a[0] < 8)
+    say(a[0] == 7)
+    say(a[0] < 8)
     # unary operands
-    println(-x == -2)
-    println(-x < 0)
-    println(!(x == y))
+    say(-x == -2)
+    say(-x < 0)
+    say(!(x == y))
     # two non-trivial sides
-    println(twice(3) == twice(3))
-    println(index_of("abc", "c") == twice(1))
+    say(twice(3) == twice(3))
+    say(index_of("abc", "c") == twice(1))
     # in a condition
-    if index_of("abc", "b") == 1
-        println("if ok")
+    when index_of("abc", "b") == 1
+        say("if ok")
     end
 end

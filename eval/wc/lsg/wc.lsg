@@ -1,31 +1,31 @@
-fn main()
-bytes[65536] buf = zero
-integer n = read_file("input.txt", buf)
-    if n < 0
-        println("read error")
+task main()
+make buf: bytes[65536] = zero
+make n: integer = read_file("input.txt", buf)
+    when n < 0
+        say("read error")
         exit(1)
     end
-integer lines = 0
-integer words = 0
-boolean inword = false
-integer i = 0
-integer b = 0
+make lines: integer = 0
+make words: integer = 0
+make inword: boolean = false
+make i: integer = 0
+make b: integer = 0
     while i < n
         b = buf[i]
-        if b == 10
+        when b == 10
             lines = lines + 1
         end
-        if b == 32 || b == 10 || b == 9 || b == 13
+        when b == 32 || b == 10 || b == 9 || b == 13
             inword = false
-        else
-            if !inword
+        otherwise
+            when !inword
                 words = words + 1
                 inword = true
             end
         end
         i = i + 1
     end
-    println(lines)
-    println(words)
-    println(n)
+    say(lines)
+    say(words)
+    say(n)
 end

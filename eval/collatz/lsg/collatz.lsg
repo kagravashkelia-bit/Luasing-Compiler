@@ -1,23 +1,23 @@
-fn collatz(n: integer) -> integer
-integer steps = 0
-integer x = n
+task collatz(n: integer) -> integer
+make steps: integer = 0
+make x: integer = n
     while x != 1
-        if x % 2 == 0
+        when x % 2 == 0
             x = x / 2
-        else
+        otherwise
             x = 3 * x + 1
         end
         steps = steps + 1
     end
-    return steps
+    give steps
 end
 
-fn main()
-integer total = 0
-integer i = 1
+task main()
+make total: integer = 0
+make i: integer = 1
     while i <= 100000
         total = total + collatz(i)
         i = i + 1
     end
-    println(total)
+    say(total)
 end

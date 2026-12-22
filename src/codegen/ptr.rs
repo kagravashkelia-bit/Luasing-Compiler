@@ -23,6 +23,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         match target {
             Expr::Var(name, vspan) => {
                 let Some(var) = self.lookup(name) else {
+                    if let Some(g) = self.c.globals.get(name).cloned() {
+                        let label = g.label.clone();
+                        self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                        return Ok(Type::Ptr(Box::new(g.ty)));
+                    }
                     if self.const_ty(name).is_some() {
                         return Err(self.c.err(
                             *vspan,
@@ -90,10 +95,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                         self.load_var(&var, Reg::Rdx);
-                        let scale = elem.ptr_elem_size() as u8;
-                        self.c
-                            .asm
-                            .lea(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, scale, 0));
+                        let scale = elem.ptr_elem_size();
+                        if scale == 1 || scale == 8 {
+                            self.c
+                                .asm
+                                .lea(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, scale as u8, 0));
+                        } else {
+                            self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, scale);
+                        }
                         Ok(Type::Ptr(elem))
                     }
                     _ => Err(self
@@ -110,6 +119,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     ));
                 }
                 Ok(t)
+            }
+            Expr::Field { .. } | Expr::IndexPost { .. } => {
+                let _ = span;
+                let ty = self.lvalue_addr(target)?;
+                Ok(Type::Ptr(Box::new(ty)))
             }
             other => {
                 let _ = span;
@@ -137,91 +151,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 &format!("cannot assign through a value of type {}", pt.name()),
             ));
         };
-        let elem = *elem;
-        if op == AssignOp::Set {
-            self.push_rax(span)?; // pointer
-            let vt = self.compile_expr(value)?;
-            let vt = if elem == Type::Real {
-                self.coerce_int_to_real(vt, &Type::Real)
-            } else {
-                vt
-            };
-            let want = elem.ptr_value_type();
-            self.expect_assignable(&vt, &want, value.span(), "assignment")?;
-            match elem {
-                Type::Byte | Type::Bool => {
-                    self.pop_reg(Reg::Rdx, span)?;
-                    self.c.asm.mov_mr_byte(Mem::base(Reg::Rdx, 0), Reg::Rax);
-                }
-                Type::Real => {
-                    self.c.asm.movq_r_xmm(Reg::R11, 0);
-                    self.pop_reg(Reg::Rdx, span)?;
-                    self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::R11);
-                }
-                _ => {
-                    self.pop_reg(Reg::Rdx, span)?;
-                    self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::Rax);
-                }
-            }
-            return Ok(());
-        }
-        if elem == Type::Real {
-            if !matches!(op, AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div) {
-                return Err(self.c.err(
-                    span,
-                    "only '+', '-', '*', '/' support compound assignment through a 'real' pointer",
-                ));
-            }
-            self.push_rax(span)?;
-            let vt = self.compile_expr(value)?;
-            let vt = self.coerce_int_to_real(vt, &Type::Real);
-            if vt != Type::Real {
-                return Err(self
-                    .c
-                    .err(value.span(), "the right-hand side must be 'integer' or 'real'"));
-            }
-            self.pop_reg(Reg::Rdx, span)?;
-            self.c.asm.movsd_xmm_mem(1, Mem::base(Reg::Rdx, 0));
-            match op {
-                AssignOp::Add => self.c.asm.addsd(1, 0),
-                AssignOp::Sub => self.c.asm.subsd(1, 0),
-                AssignOp::Mul => self.c.asm.mulsd(1, 0),
-                AssignOp::Div => self.c.asm.divsd(1, 0),
-                _ => unreachable!(),
-            }
-            self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rdx, 0), 1);
-            return Ok(());
-        }
-        if elem == Type::Int || elem == Type::Byte {
-            self.push_rax(span)?; // pointer
-            let vt = self.compile_expr(value)?;
-            if vt != Type::Int {
-                return Err(self
-                    .c
-                    .err(value.span(), "the right-hand side must be 'integer'"));
-            }
-            self.push_rax(span)?; // rhs
-            self.pop_reg(Reg::R8, span)?;
-            self.pop_reg(Reg::Rdx, span)?;
-            self.push_reg(Reg::Rdx, span)?;
-            if elem == Type::Byte {
-                self.c.asm.movzx_rm8(Reg::Rcx, Mem::base(Reg::Rdx, 0));
-            } else {
-                self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rdx, 0));
-            }
-            self.emit_arith(op, span)?;
-            self.pop_reg(Reg::Rdx, span)?;
-            if elem == Type::Byte {
-                self.c.asm.mov_mr_byte(Mem::base(Reg::Rdx, 0), Reg::Rax);
-            } else {
-                self.c.asm.mov_mr(Mem::base(Reg::Rdx, 0), Reg::Rax);
-            }
-            return Ok(());
-        }
-        Err(self.c.err(
-            span,
-            "compound assignment through this pointer type is not supported; use '='",
-        ))
+        self.compile_store_at(&elem, op, value, span)
     }
 
     /// `p[i] = value` / `p[i] += value` for a pointer variable.
@@ -237,7 +167,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Err(self.c.err(span, "not a pointer"));
         };
         let elem = *elem;
-        let scale = elem.ptr_elem_size() as u8;
+        let scale = elem.ptr_elem_size();
         // Compute the element address into RAX and push it.
         let it = self.compile_expr(index)?;
         if it != Type::Int {
@@ -245,9 +175,30 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
         self.load_var(var, Reg::Rdx);
-        self.c
-            .asm
-            .lea(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, scale, 0));
+        if scale == 1 || scale == 8 {
+            self.c
+                .asm
+                .lea(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, scale as u8, 0));
+        } else {
+            self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, scale);
+        }
+        if let Type::Struct(rn, sz) = elem {
+            if op != AssignOp::Set {
+                return Err(self.c.err(span, "a whole record only supports '=' assignment"));
+            }
+            self.push_rax(span)?;
+            let ty = self.lvalue_addr(value)?;
+            let Type::Struct(vn, vs) = ty else {
+                return Err(self.c.err(value.span(), "a record can only be copied from another record"));
+            };
+            if vn != rn || vs != sz {
+                return Err(self.c.err(value.span(), &format!("expected {} but got {}", rn, vn)));
+            }
+            self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+            self.pop_reg(Reg::R11, span)?;
+            self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, sz);
+            return Ok(());
+        }
         if op == AssignOp::Set {
             self.push_rax(span)?; // address
             let vt = self.compile_expr(value)?;

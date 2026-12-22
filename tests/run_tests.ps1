@@ -66,6 +66,7 @@ $lang = [ordered]@{
     'consts'     = @('42', 'luasing', 'true', '7', '7', '8', '9')
     'pointers'   = @('10', '20', '25', '26', '10', '3', '30', '2', 'false', 'true', 'true', 'true', '5', 'true', 'hola', '65', '66', 'false', 'true', '8', '8', '1', '8', '16', '24', '8')
     'heap'       = @('false', 'false', '10', '20', '30', '40', 'false', '0', '0', '200', '90', '90', '90', 'false', '18', '123', 'true', 'true')
+    'advanced'   = @('7', '17', '20', '33', '1', '9', '2', '9', '1', '99', '16', '99', '2', '7', '24', '65', '16961', '11', '1', 'green', '2', '5', 'true', '42', '14', 'true', '8')
 }
 foreach ($name in $lang.Keys) {
     $src = Join-Path $tests "lang/$name.lsg"
@@ -106,7 +107,7 @@ if ($c.Ok) {
 Write-Host '== compiler rejections =='
 $rejects = [ordered]@{
     'sec_ptr'           = 'is not an array';
-    'sec_ffi'           = "only functions and 'const' declarations are allowed at the top level";
+    'sec_ffi'           = "only 'task' functions";
     'sec_asm'           = 'unknown function: asm';
     'sec_cmd'           = '__rt_vault_login';
     'sec_import'        = 'unknown function: import';
@@ -219,6 +220,8 @@ $qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
 $fw = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd'
 $efi = Compile (Join-Path $tests 'uefi/uefi_input.lsg') (Join-Path $out 'uefi_input.efi') 'uefi-x64'
 Check 'uefi-x64 target compiles' $efi.Ok $efi.Text
+$efi2 = Compile (Join-Path $tests 'uefi/uefi_pointers.lsg') (Join-Path $out 'uefi_pointers.efi') 'uefi-x64'
+Check 'uefi-x64 pointers/heap compiles' $efi2.Ok $efi2.Text
 if ($efi.Ok -and (Test-Path $qemu) -and (Test-Path $fw)) {
     $boot = Join-Path $out 'uefi_boot'
     New-Item -ItemType Directory -Force -Path (Join-Path $boot 'EFI/BOOT') | Out-Null

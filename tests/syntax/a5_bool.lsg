@@ -1,26 +1,26 @@
 # A5: real booleans. file_exists returns boolean; comparing it with an
 # integer still compiles but warns (deprecated).
-fn main()
-boolean ok = write_text_file("tests/out/a5.txt", "x")
-    if file_exists("tests/out/a5.txt")
-        println("yes")
+task main()
+make ok: boolean = write_text_file("tests/out/a5.txt", "x")
+    when file_exists("tests/out/a5.txt")
+        say("yes")
     end
-    if !file_exists("tests/out/a5_nope.txt")
-        println("no")
+    when !file_exists("tests/out/a5_nope.txt")
+        say("no")
     end
-boolean b = true
-boolean f = false
-    println(b && f)
-    println(b || f)
-    println(!b)
-    println(!f)
-integer i = 0
-    if b
+make b: boolean = true
+make f: boolean = false
+    say(b && f)
+    say(b || f)
+    say(!b)
+    say(!f)
+make i: integer = 0
+    when b
         i = 1
     end
-    println(i)
+    say(i)
     # deprecated: integer comparison with a boolean still compiles
-    if file_exists("tests/out/a5.txt") == 1
-        println("legacy")
+    when file_exists("tests/out/a5.txt") == 1
+        say("legacy")
     end
 end

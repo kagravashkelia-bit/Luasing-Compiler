@@ -25,6 +25,11 @@ pub enum TokenKind {
     /// `{ expression }` is parsed as source when the compiler expands it.
     StrTemplate(Vec<TemplatePart>),
     Function,
+    Make,
+    Record,
+    Union,
+    Enum,
+    Alias,
     Fn,
     Returns,
     Return,
@@ -44,6 +49,7 @@ pub enum TokenKind {
     In,
     Match,
     Case,
+    Dot,
     DotDot,
     Break,
     Continue,
@@ -160,22 +166,21 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
             let text = &source[start..i];
             let kind = match text {
-                "function" => TokenKind::Function,
-                "fn" => TokenKind::Fn,
-                "returns" => TokenKind::Returns,
-                "return" => TokenKind::Return,
+                "task" => TokenKind::Fn,
+                "record" => TokenKind::Record,
+                "union" => TokenKind::Union,
+                "enum" => TokenKind::Enum,
+                "alias" => TokenKind::Alias,
+                "make" => TokenKind::Make,
+                "give" => TokenKind::Return,
                 "end" => TokenKind::End,
-                "variable" => TokenKind::Variable,
-                "var" => TokenKind::Var,
                 "const" => TokenKind::Const,
                 "as" => TokenKind::As,
                 "mut" => TokenKind::Mut,
-                "if" => TokenKind::If,
-                "otherwise" => TokenKind::Otherwise,
-                "else" => TokenKind::Else,
+                "when" => TokenKind::If,
+                "otherwise" => TokenKind::Else,
                 "while" => TokenKind::While,
-                "repeat" => TokenKind::Repeat,
-                "loop" => TokenKind::Loop,
+                "repeat" => TokenKind::Loop,
                 "for" => TokenKind::For,
                 "in" => TokenKind::In,
                 "match" => TokenKind::Match,
@@ -209,14 +214,28 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 "and" => TokenKind::And,
                 "or" => TokenKind::Or,
 
-                "let" => {
+                "let" | "var" | "variable" => {
                     return Err(keyword_hint(
                         source,
                         start,
                         i,
-                        "use 'var' to declare a variable",
+                        "use 'make name: type = value' to declare a variable",
                     ))
                 }
+                "function" | "fn" => {
+                    return Err(keyword_hint(
+                        source,
+                        start,
+                        i,
+                        "use 'task name(...)' for a function",
+                    ))
+                }
+                "return" | "returns" => {
+                    return Err(keyword_hint(source, start, i, "use 'give'"))
+                }
+                "if" => return Err(keyword_hint(source, start, i, "use 'when'")),
+                "else" => return Err(keyword_hint(source, start, i, "use 'otherwise'")),
+                "loop" => return Err(keyword_hint(source, start, i, "use 'repeat'")),
                 "i64" | "u64" | "i32" | "u32" | "u8" | "usize" => {
                     return Err(keyword_hint(
                         source,
@@ -591,6 +610,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
             (b'^', Some(b'='), _) => (TokenKind::AssignBitXor, 2),
             (b'-', Some(b'>'), _) => (TokenKind::Arrow, 2),
             (b'.', Some(b'.'), _) => (TokenKind::DotDot, 2),
+            (b'.', _, _) => (TokenKind::Dot, 1),
             (b'<', Some(b'<'), _) => (TokenKind::Shl, 2),
             (b'>', Some(b'>'), _) => (TokenKind::Shr, 2),
             (b'=', _, _) => (TokenKind::Assign, 1),

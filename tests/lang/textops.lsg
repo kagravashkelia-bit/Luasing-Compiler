@@ -1,21 +1,21 @@
-fn main()
-text a = "hello"
-text b = " world"
-text c = a + b
-    println(c)
-    println(c == "hello world")
-    println(c != "nope")
-    println("n=" + to_string(42))
-    println(starts_with(c, "hello"))
-    println(ends_with(c, "world"))
-    println(contains(c, "lo wo"))
-    println(index_of(c, "world"))
-    println(index_of(c, "zzz"))
-text d = ""
-integer i = 0
+task main()
+make a: text = "hello"
+make b: text = " world"
+make c: text = a + b
+    say(c)
+    say(c == "hello world")
+    say(c != "nope")
+    say("n=" + to_string(42))
+    say(starts_with(c, "hello"))
+    say(ends_with(c, "world"))
+    say(contains(c, "lo wo"))
+    say(index_of(c, "world"))
+    say(index_of(c, "zzz"))
+make d: text = ""
+make i: integer = 0
     while i < 5
         d = d + to_string(i)
         i = i + 1
     end
-    println(d)
+    say(d)
 end

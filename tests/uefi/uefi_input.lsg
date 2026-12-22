@@ -1,10 +1,10 @@
-fn main()
-bytes[64] buf = zero
-    print("Name? ")
-integer n = read_line(buf)
-    print("Hi ")
-    print(to_text(buf))
-    print(" len=")
-    print(n)
-    println("")
+task main()
+make buf: bytes[64] = zero
+    show("Name? ")
+make n: integer = read_line(buf)
+    show("Hi ")
+    show(to_text(buf))
+    show(" len=")
+    show(n)
+    say("")
 end

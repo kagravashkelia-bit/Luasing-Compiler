@@ -1,3 +1,3 @@
-fn main()
-    println("a\0b")
+task main()
+    say("a\0b")
 end

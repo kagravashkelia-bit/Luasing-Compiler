@@ -1,7 +1,7 @@
-fn recur(n: integer)
+task recur(n: integer)
     recur(n - 1)
 end
 
-fn main()
+task main()
     recur(1)
 end

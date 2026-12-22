@@ -1,9 +1,9 @@
-fn main()
-const text s = "hello world"
-    println(len(s))              # 11
-    if str_eq(s, "hello world")
-        println("equal")
+task main()
+const s: text = "hello world"
+    say(len(s))              # 11
+    when str_eq(s, "hello world")
+        say("equal")
     end
-bytes[8] b = [65, 66, 0, 0, 0, 0, 0, 0]
-    println(to_text(b))          # AB
+make b: bytes[8] = [65, 66, 0, 0, 0, 0, 0, 0]
+    say(to_text(b))          # AB
 end

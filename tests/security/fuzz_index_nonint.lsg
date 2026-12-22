@@ -1,4 +1,4 @@
-fn main()
-bytes[4] a = zero
+task main()
+make a: bytes[4] = zero
     a["x"] = 1
 end

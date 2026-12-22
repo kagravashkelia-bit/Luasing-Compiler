@@ -1,5 +1,5 @@
-fn main()
-    if 1
-        println("x")
+task main()
+    when 1
+        say("x")
     end
 end

@@ -1,36 +1,36 @@
 # Vault file tampering tests.
-fn main()
-bytes[64] pw = zero
+task main()
+make pw: bytes[64] = zero
     pw[0] = 97
     pw[1] = 98
     pw[2] = 99
-bytes[128] buf = zero
-    println(create_vault("tests/out/vault_t.bin", pw, 3)) # 0
-integer n = read_file("tests/out/vault_t.bin", buf)
-    println(n)                                       # 124
+make buf: bytes[128] = zero
+    say(create_vault("tests/out/vault_t.bin", pw, 3)) # 0
+make n: integer = read_file("tests/out/vault_t.bin", buf)
+    say(n)                                       # 124
     # Modified GCM tag.
     buf[100] = buf[100] ^ 1
     write_file("tests/out/vault_t.bin", buf, 124)
-    println(enter_vault("tests/out/vault_t.bin", pw, 3)) # 1
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # 1
     # Modified ciphertext.
     buf[100] = buf[100] ^ 1
     buf[40] = buf[40] ^ 255
     write_file("tests/out/vault_t.bin", buf, 124)
-    println(enter_vault("tests/out/vault_t.bin", pw, 3)) # 1
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # 1
     # Unsupported version.
     buf[40] = buf[40] ^ 255
     buf[8] = 2
     write_file("tests/out/vault_t.bin", buf, 124)
-    println(enter_vault("tests/out/vault_t.bin", pw, 3)) # -7
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -7
     # Bad magic header.
     buf[8] = 1
     buf[0] = 88
     write_file("tests/out/vault_t.bin", buf, 124)
-    println(enter_vault("tests/out/vault_t.bin", pw, 3)) # -7
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -7
     # Wrong size (truncated and extended).
     buf[0] = 76
     write_file("tests/out/vault_t.bin", buf, 100)
-    println(enter_vault("tests/out/vault_t.bin", pw, 3)) # -6
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -6
     write_file("tests/out/vault_t.bin", buf, 125)
-    println(enter_vault("tests/out/vault_t.bin", pw, 3)) # -6
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -6
 end

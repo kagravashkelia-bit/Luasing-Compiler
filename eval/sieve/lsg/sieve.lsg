@@ -1,12 +1,12 @@
-fn main()
-integer n = 65536
-bytes[65537] composite = zero
-integer count = 0
-integer i = 2
+task main()
+make n: integer = 65536
+make composite: bytes[65537] = zero
+make count: integer = 0
+make i: integer = 2
     while i <= n
-        if composite[i] == 0
+        when composite[i] == 0
             count = count + 1
-integer j = i * i
+make j: integer = i * i
             while j <= n
                 composite[j] = 1
                 j = j + i
@@ -14,5 +14,5 @@ integer j = i * i
         end
         i = i + 1
     end
-    println(count)
+    say(count)
 end

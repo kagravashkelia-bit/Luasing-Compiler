@@ -1,8 +1,8 @@
-fn fill(b: bytes[4])
+task fill(b: bytes[4])
     b[0] = 1
 end
 
-fn main()
-bytes[4] a = zero
+task main()
+make a: bytes[4] = zero
     fill(a)
 end

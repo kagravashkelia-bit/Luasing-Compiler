@@ -1,6 +1,6 @@
-fn f() -> integer
-    return true
+task f() -> integer
+    give true
 end
-fn main()
-    println(f())
+task main()
+    say(f())
 end

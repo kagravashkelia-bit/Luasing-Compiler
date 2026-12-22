@@ -1,76 +1,76 @@
 # Pointers: address-of, dereference, pointer arithmetic, typed pointers,
 # heap allocation and memory builtins. Output is checked by both test scripts.
-fn add_one(mut n: integer)
+task add_one(mut n: integer)
     n += 1
 end
 
-fn sum_values(p: pointer[integer], count: integer) -> integer
-    integer sum = 0
-    integer i = 0
+task sum_values(p: pointer[integer], count: integer) -> integer
+    make sum: integer = 0
+    make i: integer = 0
     while i < count
         sum += p[i]
         i += 1
     end
-    return sum
+    give sum
 end
 
-fn main()
+task main()
     # Address of a scalar, reads and writes through the pointer.
-    integer x = 10
-    pointer[integer] px = &x
-    println(*px)
+    make x: integer = 10
+    make px: pointer[integer] = &x
+    say(*px)
     *px = 20
-    println(x)
+    say(x)
     *px += 5
-    println(x)
+    say(x)
     add_one(x)
-    println(x)
+    say(x)
 
     # Heap array with pointer arithmetic and comparison.
-    pointer[integer] p = malloc(32)
+    make p: pointer[integer] = malloc(32)
     p[0] = 1
     p[1] = 2
     p[2] = 3
     p[3] = 4
-    println(sum_values(p, 4))
-    pointer[integer] q = p + 2
-    println(*q)
+    say(sum_values(p, 4))
+    make q: pointer[integer] = p + 2
+    say(*q)
     *q = 30
-    println(p[2])
-    println(q - p)
-    println(p == q)
-    println(p != q)
-    println(p < q)
-    println(q > p)
+    say(p[2])
+    say(q - p)
+    say(p == q)
+    say(p != q)
+    say(p < q)
+    say(q > p)
 
     # Typed pointers to real, boolean, text and raw bytes.
-    pointer[real] rp = malloc(8)
+    make rp: pointer[real] = malloc(8)
     *rp = 2.5
     *rp *= 2.0
-    println(*rp)
-    pointer[boolean] bp = malloc(1)
+    say(*rp)
+    make bp: pointer[boolean] = malloc(1)
     *bp = true
-    println(*bp)
-    pointer[text] tp = malloc(8)
+    say(*bp)
+    make tp: pointer[text] = malloc(8)
     *tp = "hola"
-    println(*tp)
-    pointer raw = malloc(4)
+    say(*tp)
+    make raw: pointer = malloc(4)
     raw[0] = 65
     raw[1] = 66
-    println(raw[0])
-    println(raw[1])
-    println(raw == null)
-    pointer none = null
-    println(none == null)
+    say(raw[0])
+    say(raw[1])
+    say(raw == null)
+    make none: pointer = null
+    say(none == null)
 
     # sizeof of every memory layout the compiler uses.
-    println(sizeof(integer))
-    println(sizeof(real))
-    println(sizeof(boolean))
-    println(sizeof(pointer))
-    println(sizeof(bytes[16]))
-    println(sizeof(integer[3]))
-    println(sizeof(pointer[real]))
+    say(sizeof(integer))
+    say(sizeof(real))
+    say(sizeof(boolean))
+    say(sizeof(pointer))
+    say(sizeof(bytes[16]))
+    say(sizeof(integer[3]))
+    say(sizeof(pointer[real]))
 
     free(p)
     free(rp)

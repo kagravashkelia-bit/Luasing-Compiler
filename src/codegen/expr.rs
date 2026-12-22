@@ -37,7 +37,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// so any pointer expression can initialize or be returned as any pointer
     /// type. All other types must match exactly.
     pub(crate) fn assignable(actual: &Type, expected: &Type) -> bool {
-        actual == expected || (actual.is_ptr() && expected.is_ptr())
+        actual == expected || (actual.is_pointer_like() && expected.is_pointer_like())
     }
 
     pub(crate) fn expect_assignable(
@@ -180,12 +180,28 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             Expr::Var(name, span) => {
                 let Some(var) = self.lookup(name) else {
+                    if let Some(g) = self.c.globals.get(name).cloned() {
+                        if matches!(g.ty, Type::Struct(_, _)) {
+                            return Err(self.c.err(*span, "a record value cannot be used as an expression; access its fields or take its address"));
+                        }
+                        return self.compile_global_read(&g);
+                    }
+                    if let Some(sig) = self.c.funcs.get(name).cloned() {
+                        let label = sig.label.clone();
+                        self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                        return Ok(Type::Fn(sig.params.clone(), Box::new(sig.ret.clone())));
+                    }
                     return self.compile_const_value(name, *span);
                 };
                 if var.ty.is_array() {
                     let ty = var.ty.clone();
                     self.array_base(&var, Reg::Rax);
                     Ok(ty)
+                } else if matches!(var.ty, Type::Struct(_, _)) {
+                    Err(self.c.err(
+                        *span,
+                        "a record value cannot be used as an expression; access its fields or take its address",
+                    ))
                 } else if let Some(k) = self.fold_int(name) {
                     self.c.asm.mov_ri(Reg::Rax, k);
                     Ok(var.ty.clone())
@@ -227,10 +243,25 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         &format!("cannot dereference a value of type {}", t.name()),
                     ));
                 };
+                if matches!(elem.as_ref(), Type::Struct(_, _)) {
+                    return Err(self.c.err(
+                        *span,
+                        "cannot read a whole record through a pointer; use pointer.field or pointer[i].field",
+                    ));
+                }
                 let _ = span;
                 Ok(self.load_ptr_elem(&elem, Mem::base(Reg::Rax, 0)))
             }
             Expr::AddrOf(target, span) => self.compile_addr_of(target, *span),
+            Expr::Cast(inner, target, span) => self.compile_cast(inner, target, *span),
+            Expr::Field { base, field, span } => self.compile_field_read(base, field, *span),
+            Expr::IndexPost { base, index, span } => {
+                self.compile_index_post(base, index, *span)
+            }
+            Expr::RecordLit { span, .. } => Err(self.c.err(
+                *span,
+                "a record constructor can only initialize a variable",
+            )),
             Expr::ArrayLit(_, span) | Expr::ArrayRepeat(_, _, span) => Err(self.c.err(
                 *span,
                 "an array literal can only initialize a local variable",
@@ -239,29 +270,36 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Expr::Binary { op, lhs, rhs, span } => self.compile_binary(*op, lhs, rhs, *span),
             Expr::Call { name, args, span } => self.compile_call(name, args, *span),
             Expr::Index { name, index, span } => {
-                let var = match self.lookup(name) {
+                let var = match self.lookup_index_var(name) {
                     Some(v) => v,
-                    None => match self.const_array_var(name) {
-                        Some(v) => v,
-                        None => {
-                            return Err(
-                                self.c.err(*span, &format!("undeclared variable: {}", name))
-                            )
-                        }
-                    },
+                    None => {
+                        return Err(
+                            self.c.err(*span, &format!("undeclared variable: {}", name))
+                        )
+                    }
                 };
                 if let Type::Ptr(elem) = var.ty.clone() {
                     // Pointer indexing: p[i] has no bounds check and scales
                     // the integer index by the element width.
+                    if matches!(elem.as_ref(), Type::Struct(_, _)) {
+                        return Err(self.c.err(
+                            *span,
+                            "cannot read a whole record from a pointer; use pointer[i].field",
+                        ));
+                    }
                     let t = self.compile_expr(index)?;
                     if t != Type::Int {
                         return Err(self.c.err(index.span(), "the index must be 'integer'"));
                     }
                     self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                     self.load_var(&var, Reg::Rdx);
-                    let scale = elem.ptr_elem_size() as u8;
-                    let mem = Mem::index(Reg::Rdx, Reg::Rcx, scale, 0);
-                    return Ok(self.load_ptr_elem(&elem, mem));
+                    let scale = elem.ptr_elem_size();
+                    if scale == 1 || scale == 8 {
+                        let mem = Mem::index(Reg::Rdx, Reg::Rcx, scale as u8, 0);
+                        return Ok(self.load_ptr_elem(&elem, mem));
+                    }
+                    self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, scale);
+                    return Ok(self.load_ptr_elem(&elem, Mem::base(Reg::Rax, 0)));
                 }
                 let (len, elem) = match var.ty {
                     Type::Array(n) => (n, 1),
@@ -378,6 +416,56 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
+    /// Explicit `value as type` conversion. Numeric, boolean and
+    /// pointer/function-pointer reinterprets are supported; unsupported
+    /// pairs are rejected at compile time.
+    pub(crate) fn compile_cast(&mut self, inner: &Expr, target: &Type, span: Span) -> Result<Type, String> {
+        let src = self.compile_expr(inner)?;
+        if src == *target || (src.is_pointer_like() && target.is_pointer_like()) {
+            return Ok(target.clone());
+        }
+        if (src.is_pointer_like() && matches!(target, Type::Int | Type::Bool))
+            || (matches!(src, Type::Int | Type::Bool) && target.is_pointer_like())
+        {
+            return Ok(target.clone());
+        }
+        match (&src, target) {
+            (Type::Int, Type::Real) => {
+                self.c.asm.cvtsi2sd(0, Reg::Rax);
+                Ok(Type::Real)
+            }
+            (Type::Bool, Type::Real) => {
+                self.c.asm.cvtsi2sd(0, Reg::Rax);
+                Ok(Type::Real)
+            }
+            (Type::Real, Type::Int) => {
+                self.c.asm.cvttsd2si(Reg::Rax, 0);
+                Ok(Type::Int)
+            }
+            (Type::Int, Type::Bool) => {
+                self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+                self.c.asm.setcc_al(Cond::Ne);
+                self.c.asm.movzx_eax_al();
+                Ok(Type::Bool)
+            }
+            (Type::Bool, Type::Int) => Ok(Type::Int),
+            (Type::Real, Type::Bool) => {
+                self.c.asm.xor_eax_eax();
+                self.c.asm.movq_xmm_r(1, Reg::Rax);
+                self.c.asm.ucomisd(0, 1);
+                self.c.asm.setcc_al(Cond::Ne);
+                self.c.asm.movzx_eax_al();
+                Ok(Type::Bool)
+            }
+            (Type::Int, Type::Ptr(_)) | (Type::Ptr(_), Type::Int) => Ok(target.clone()),
+            (Type::Bool, Type::Ptr(_)) | (Type::Ptr(_), Type::Bool) => Ok(target.clone()),
+            _ => Err(self.c.err(
+                span,
+                &format!("cannot cast {} to {}", src.name(), target.name()),
+            )),
+        }
+    }
+
     pub(crate) fn compile_unary(&mut self, op: UnOp, expr: &Expr, span: Span) -> Result<Type, String> {
         if let Some(k) = self.const_int_checked(expr) {
             let folded = match op {
@@ -472,10 +560,29 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Some(Type::Ptr(elem)) => Some(elem.ptr_value_type()),
                 _ => None,
             },
-            Expr::Var(name, _) => self
-                .lookup(self.fold_name(name))
-                .map(|v| v.ty.clone())
-                .filter(|t| !t.is_array()),
+            Expr::Cast(_, target, _) => Some(target.clone()),
+            Expr::Var(name, _) => {
+                if let Some(v) = self.lookup(self.fold_name(name)) {
+                    if v.ty.is_array() {
+                        None
+                    } else {
+                        Some(v.ty.clone())
+                    }
+                } else if let Some(g) = self.c.globals.get(name) {
+                    if g.ty.is_array() {
+                        None
+                    } else {
+                        Some(g.ty.clone())
+                    }
+                } else if let Some(sig) = self.c.funcs.get(name) {
+                    Some(Type::Fn(sig.params.clone(), Box::new(sig.ret.clone())))
+                } else {
+                    self.c.consts.get(name).and_then(|c| match c.ty {
+                        Type::IntArray(_) => None,
+                        _ => Some(c.ty.clone()),
+                    })
+                }
+            }
             Expr::Unary {
                 op: UnOp::Neg,
                 expr,
@@ -494,13 +601,63 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 expr,
                 ..
             } => (self.static_ty(expr) == Some(Type::Bool)).then_some(Type::Bool),
-            Expr::Index { name, .. } => self.lookup(name).and_then(|v| {
-                if v.ty.is_array() {
-                    Some(Type::Int)
+            Expr::Index { name, .. } => {
+                if let Some(v) = self.lookup(name) {
+                    match v.ty {
+                        Type::Array(_) | Type::IntArray(_) | Type::Str => Some(Type::Int),
+                        Type::Ptr(elem) => Some(elem.ptr_value_type()),
+                        _ => None,
+                    }
+                } else if let Some(g) = self.c.globals.get(name) {
+                    match &g.ty {
+                        Type::Array(_) | Type::IntArray(_) | Type::Str => Some(Type::Int),
+                        Type::Ptr(elem) => Some(elem.ptr_value_type()),
+                        _ => None,
+                    }
+                } else if let Some(k) = self.c.consts.get(name) {
+                    if matches!(k.ty, Type::IntArray(_)) {
+                        Some(Type::Int)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
-            }),
+            }
+            Expr::Field { base, field, .. } => {
+                let bt = self.static_ty(base)?;
+                let rec = match bt {
+                    Type::Struct(name, _) => name,
+                    Type::Ptr(inner) => match *inner {
+                        Type::Struct(name, _) => name,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let def = self.c.records.get(&rec)?;
+                def.fields
+                    .iter()
+                    .find(|f| f.name == *field)
+                    .map(|f| f.ty.ptr_value_type())
+            }
+            Expr::IndexPost { base, index: _, .. } => {
+                let bt = self.static_ty(base)?;
+                match bt {
+                    Type::Ptr(elem) => {
+                        if matches!(*elem, Type::Struct(_, _)) {
+                            Some(*elem)
+                        } else {
+                            Some(elem.ptr_value_type())
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            Expr::RecordLit { name, .. } => self
+                .c
+                .records
+                .get(name)
+                .map(|r| Type::Struct(r.name.clone(), r.size)),
             Expr::Call { name, .. } => {
                 if let Some(b) = Builtin::from_name(name) {
                     Some(b.spec().ret)
@@ -571,7 +728,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             | Expr::IndexAssign { .. }
             | Expr::Unary { .. }
             | Expr::Deref(..)
-            | Expr::AddrOf(..) => 2,
+            | Expr::AddrOf(..)
+            | Expr::Cast(..)
+            | Expr::Field { .. }
+            | Expr::IndexPost { .. }
+            | Expr::RecordLit { .. } => 2,
             Expr::Binary { op, lhs, rhs, .. } => {
                 if self.const_int_checked(e).is_some() {
                     return 0;
@@ -618,7 +779,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             | Expr::IndexAssign { .. }
             | Expr::Null(..)
             | Expr::Deref(..)
-            | Expr::AddrOf(..) => None,
+            | Expr::AddrOf(..)
+            | Expr::Cast(..)
+            | Expr::Field { .. }
+            | Expr::IndexPost { .. }
+            | Expr::RecordLit { .. } => None,
             Expr::Binary { op, lhs, rhs, .. } => {
                 let a = self.const_int(lhs, depth + 1)?;
                 let b = self.const_int(rhs, depth + 1)?;
@@ -992,9 +1157,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         // Pointer arithmetic and comparisons. Both operands are already
         // evaluated: the left one sits on the expression stack and the
         // right one is in RAX.
-        if lt.is_ptr() || rt.is_ptr() {
+        if lt.is_pointer_like() || rt.is_pointer_like() {
             match op {
                 BinOp::Add | BinOp::Sub => {
+                    if !(lt.is_ptr() || rt.is_ptr()) {
+                        return Err(self.c.err(span, "function pointers do not support arithmetic"));
+                    }
                     if op == BinOp::Add && lt.is_ptr() && rt == Type::Int {
                         self.scale_pointer_offset(Reg::Rax, &lt);
                         self.c.asm.mov_rr(Reg::R8, Reg::Rax);
@@ -1043,11 +1211,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     ));
                 }
                 BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    if !(lt.is_ptr() && rt.is_ptr()) {
+                    if !(lt.is_pointer_like() && rt.is_pointer_like()) {
                         return Err(self.c.err(
                             span,
                             "a pointer can only be compared with another pointer (use 'null' for the null pointer)",
                         ));
+                    }
+                    if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                        && (matches!(lt, Type::Fn(_, _)) || matches!(rt, Type::Fn(_, _)))
+                    {
+                        return Err(self.c.err(span, "function pointers only support '==' and '!='"));
                     }
                     let cond = match op {
                         BinOp::Eq => Cond::E,

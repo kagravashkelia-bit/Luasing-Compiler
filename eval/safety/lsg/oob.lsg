@@ -1,6 +1,6 @@
-fn main()
-bytes[4] a = zero
-integer i = 10
+task main()
+make a: bytes[4] = zero
+make i: integer = 10
     a[i] = 65
-    println("unreachable")
+    say("unreachable")
 end

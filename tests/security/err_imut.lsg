@@ -1,4 +1,4 @@
-fn main()
-const bytes[4] a = [1, 2, 3, 4]
+task main()
+const a: bytes[4] = [1, 2, 3, 4]
     a[0] = 9
 end

@@ -1,5 +1,5 @@
-fn main()
-integer x = 10
+task main()
+make x: integer = 10
     x += 5
     x -= 3
     x *= 2
@@ -10,10 +10,10 @@ integer x = 10
     x ^= 3
     x <<= 2
     x >>= 1
-    println(x)
-bytes[4] a = zero
+    say(x)
+make a: bytes[4] = zero
     a[0] += 7
     a[1] *= 3
-    println(a[0])
-    println(a[1])
+    say(a[0])
+    say(a[1])
 end

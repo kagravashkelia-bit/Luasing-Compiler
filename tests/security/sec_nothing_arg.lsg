@@ -1,4 +1,4 @@
-fn main()
-integer x = len(nothing)
-    println(x)
+task main()
+make x: integer = len(nothing)
+    say(x)
 end

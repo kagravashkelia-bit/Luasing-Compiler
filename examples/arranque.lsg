@@ -1,14 +1,14 @@
 # Program without an operating system: compiled to a UEFI executable that
 # boots directly in the machine firmware. It uses no system libraries.
 #   lsgc arranque.lsg --target uefi-x64 -o arranque.efi
-fn main()
-    println("Luasing in direct mode, no OS")
-bytes[32] data = zero
-    print("type something: ")
-integer n = read_line(data)
-    print("read: ")
-    print(to_text(data))
-    print(" (")
-    print(n)
-    println(" bytes)")
+task main()
+    say("Luasing in direct mode, no OS")
+make data: bytes[32] = zero
+    show("type something: ")
+make n: integer = read_line(data)
+    show("read: ")
+    show(to_text(data))
+    show(" (")
+    show(n)
+    say(" bytes)")
 end

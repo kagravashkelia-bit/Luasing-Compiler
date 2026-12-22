@@ -1,6 +1,6 @@
-fn f()
+task f()
 end
-fn f()
+task f()
 end
-fn main()
+task main()
 end

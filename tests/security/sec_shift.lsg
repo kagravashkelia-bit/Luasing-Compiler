@@ -1,4 +1,4 @@
-fn main()
-integer s = 64
-    println(1 << s)
+task main()
+make s: integer = 64
+    say(1 << s)
 end

@@ -101,8 +101,8 @@ pub struct Spec {
 impl Builtin {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
-            "print" => Builtin::Print,
-            "println" => Builtin::Println,
+            "print" | "show" => Builtin::Print,
+            "println" | "say" => Builtin::Println,
             "eprint" => Builtin::Eprint,
             "eprintln" => Builtin::Eprintln,
             "len" => Builtin::StrLen,

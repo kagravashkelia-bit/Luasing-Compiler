@@ -1,13 +1,13 @@
 # A1: multiline text literals with """..."""
-fn main()
-text s = """line one
+task main()
+make s: text = """line one
 line "two" with a quote
 	line three (tab)"""
-    println(s)
-    println(len(s) > 0)
+    say(s)
+    say(len(s) > 0)
     # \n still works in a normal literal
-    println("a\nb")
+    say("a\nb")
     # a template part: {expr} inside """..."""
-text name = "world"
-    println("""hello {name}!""")
+make name: text = "world"
+    say("""hello {name}!""")
 end

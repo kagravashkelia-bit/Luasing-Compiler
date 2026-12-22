@@ -1,39 +1,39 @@
-fn cap(mut x: bytes[16]) -> integer
-    return len_bytes(x)
+task cap(mut x: bytes[16]) -> integer
+    give len_bytes(x)
 end
 
-fn main()
-    println(trim("  x  "))
-    println(parse_int("123"))
-    println(parse_int("-45"))
-    println(parse_int("+7"))      # 7: an explicit plus sign is accepted
-    println(parse_int("12x"))     # 0: trailing garbage
-    println(parse_int(" 7"))      # 7: surrounding whitespace is ignored
-    println(parse_int(""))       # 0: empty text
-    println(parse_int("-"))      # 0: no digits
-    println(parse_int("007"))
-    println(parse_int("9223372036854775807"))
-    println(parse_int("-9223372036854775808"))
+task main()
+    say(trim("  x  "))
+    say(parse_int("123"))
+    say(parse_int("-45"))
+    say(parse_int("+7"))      # 7: an explicit plus sign is accepted
+    say(parse_int("12x"))     # 0: trailing garbage
+    say(parse_int(" 7"))      # 7: surrounding whitespace is ignored
+    say(parse_int(""))       # 0: empty text
+    say(parse_int("-"))      # 0: no digits
+    say(parse_int("007"))
+    say(parse_int("9223372036854775807"))
+    say(parse_int("-9223372036854775808"))
     # str_cmp is negative, zero or positive; the magnitude is not specified.
-integer lt = str_cmp("abc", "abd")
-integer eq = str_cmp("abc", "abc")
-integer gt = str_cmp("abd", "abc")
-    println(lt < 0)
-    println(eq == 0)
-    println(gt > 0)
-    println(str_cmp("", "a") < 0)
-bytes[48] b = zero
-    println(len_bytes(b))
-bytes[1] small = zero
-    println(len_bytes(small))
-bytes[16] param = zero
-    println(cap(param))
-    println(to_hex(255))
-    println(to_hex(0))
-    println(to_hex(-1))
-    println(to_hex(48879))
-    println(to_hex(-2))
-    println(to_bin(5))
-    println(to_bin(0))
-    println(to_bin(10))
+make lt: integer = str_cmp("abc", "abd")
+make eq: integer = str_cmp("abc", "abc")
+make gt: integer = str_cmp("abd", "abc")
+    say(lt < 0)
+    say(eq == 0)
+    say(gt > 0)
+    say(str_cmp("", "a") < 0)
+make b: bytes[48] = zero
+    say(len_bytes(b))
+make small: bytes[1] = zero
+    say(len_bytes(small))
+make param: bytes[16] = zero
+    say(cap(param))
+    say(to_hex(255))
+    say(to_hex(0))
+    say(to_hex(-1))
+    say(to_hex(48879))
+    say(to_hex(-2))
+    say(to_bin(5))
+    say(to_bin(0))
+    say(to_bin(10))
 end

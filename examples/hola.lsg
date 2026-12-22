@@ -1,6 +1,6 @@
 # Hello world in Luasing: native, no interpreter.
-fn main()
-    println("hello, world")
-    print("2 + 3 = ")
-    println(2 + 3)
+task main()
+    say("hello, world")
+    show("2 + 3 = ")
+    say(2 + 3)
 end

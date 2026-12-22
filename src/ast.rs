@@ -15,6 +15,12 @@ pub enum Type {
     /// Pointers are 64-bit addresses; the element type gives dereference
     /// value semantics and pointer-arithmetic scaling.
     Ptr(Box<Type>),
+    /// A user record (`record Name ... end`) or union (`union Name ... end`).
+    /// The second field is the layout size in bytes so pointer arithmetic and
+    /// `sizeof` work without a separate lookup table in every helper.
+    Struct(String, usize),
+    /// A function pointer type: `task(integer, text) -> boolean`.
+    Fn(Vec<Type>, Box<Type>),
     /// A single raw byte (0..255), used as the element type of `pointer`.
     /// User declarations spell it `pointer` / `pointer[bytes]`; reading a
     /// byte pointer yields `integer`.
@@ -31,6 +37,15 @@ impl Type {
             Type::Str => "text".into(),
             Type::Array(n) => format!("bytes of {n}"),
             Type::IntArray(n) => format!("integer array of {n}"),
+            Type::Struct(name, _) => name.clone(),
+            Type::Fn(params, ret) => {
+                let ps: Vec<String> = params.iter().map(|p| p.name()).collect();
+                if **ret == Type::Void {
+                    format!("task({})", ps.join(", "))
+                } else {
+                    format!("task({}) -> {}", ps.join(", "), ret.name())
+                }
+            }
             Type::Byte => "byte".into(),
             Type::Ptr(inner) => {
                 if **inner == Type::Byte {
@@ -53,12 +68,18 @@ impl Type {
         matches!(self, Type::Ptr(_))
     }
 
+    /// Pointers and function pointers share the 64-bit address representation.
+    pub fn is_pointer_like(&self) -> bool {
+        matches!(self, Type::Ptr(_) | Type::Fn(_, _))
+    }
+
     /// Byte width of one element when this type is a pointer's target.
     /// Raw bytes and booleans are 1 byte; integer, real, text and pointer
     /// targets are 8 bytes.
     pub fn ptr_elem_size(&self) -> usize {
         match self {
             Type::Byte | Type::Bool => 1,
+            Type::Struct(_, size) => *size,
             _ => 8,
         }
     }
@@ -75,8 +96,9 @@ impl Type {
     /// Byte size of a value of this type in memory, used by `sizeof`.
     pub fn byte_size(&self) -> Option<usize> {
         match self {
-            Type::Int | Type::Real | Type::Str | Type::Ptr(_) => Some(8),
+            Type::Int | Type::Real | Type::Str | Type::Ptr(_) | Type::Fn(_, _) => Some(8),
             Type::Bool | Type::Byte => Some(1),
+            Type::Struct(_, size) => Some(*size),
             Type::Array(n) => Some(*n),
             Type::IntArray(n) => n.checked_mul(8),
             Type::Void => None,
@@ -91,6 +113,51 @@ pub struct Program {
     /// compile-time only: every use is folded to the literal, so they add no
     /// storage and no initialisation order.
     pub consts: Vec<ConstItem>,
+    /// Top-level `record` / `union` layouts, in source order.
+    pub records: Vec<RecordDef>,
+    /// Top-level mutable `make NAME: type = literal` globals.
+    pub globals: Vec<GlobalItem>,
+}
+
+/// One field of a `record` or `union`.
+#[derive(Clone, Debug)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: Type,
+    pub offset: usize,
+    pub span: Span,
+}
+
+/// A top-level `record Name ... end` or `union Name ... end`.
+#[derive(Clone, Debug)]
+pub struct RecordDef {
+    pub name: String,
+    pub is_union: bool,
+    pub fields: Vec<FieldDef>,
+    pub size: usize,
+    pub span: Span,
+}
+
+/// Initial value of a top-level mutable global. Only literals and array
+/// literals are allowed so global initialization has no ordering surprises.
+#[derive(Clone, Debug)]
+pub enum GlobalInit {
+    Integer(i64),
+    Real(f64),
+    Boolean(bool),
+    Text(String),
+    Null,
+    IntArray(Vec<i64>),
+    ByteArray(Vec<u8>),
+}
+
+/// A top-level `make NAME: type = literal` mutable global.
+#[derive(Clone, Debug)]
+pub struct GlobalItem {
+    pub name: String,
+    pub ty: Type,
+    pub init: GlobalInit,
+    pub span: Span,
 }
 
 /// A top-level `const NAME: type = literal`.
@@ -220,6 +287,21 @@ pub enum Stmt {
         value: Box<Expr>,
         span: Span,
     },
+    /// Store into a record field: `p.x = v`, `p.x += v`.
+    FieldAssign {
+        base: Box<Expr>,
+        field: String,
+        op: AssignOp,
+        value: Box<Expr>,
+        span: Span,
+    },
+    /// Store through a generic lvalue expression (chained indexing).
+    StoreAssign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+        span: Span,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -275,6 +357,27 @@ pub enum Expr {
     Deref(Box<Expr>, Span),
     /// `&x` or `&a[i]`: address of an addressable value.
     AddrOf(Box<Expr>, Span),
+    /// `value as type`: explicit conversion.
+    Cast(Box<Expr>, Type, Span),
+    /// `base.field`: record/union field access (also auto-dereferences a
+    /// pointer to a record).
+    Field {
+        base: Box<Expr>,
+        field: String,
+        span: Span,
+    },
+    /// `base[index]` where `base` is any expression (chained indexing).
+    IndexPost {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        span: Span,
+    },
+    /// `Point(1, 2)`: positional record constructor.
+    RecordLit {
+        name: String,
+        args: Vec<Expr>,
+        span: Span,
+    },
     ArrayLit(Vec<Expr>, Span),
     ArrayRepeat(Box<Expr>, usize, Span),
     Binary {
@@ -325,6 +428,10 @@ impl Expr {
             | Expr::Null(s)
             | Expr::Deref(_, s)
             | Expr::AddrOf(_, s)
+            | Expr::Cast(_, _, s)
+            | Expr::Field { span: s, .. }
+            | Expr::IndexPost { span: s, .. }
+            | Expr::RecordLit { span: s, .. }
             | Expr::ArrayLit(_, s)
             | Expr::ArrayRepeat(_, _, s) => *s,
             Expr::Binary { span, .. }

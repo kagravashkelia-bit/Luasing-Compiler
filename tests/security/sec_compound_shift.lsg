@@ -1,4 +1,4 @@
-fn main()
-integer x = 1
+task main()
+make x: integer = 1
     x <<= 64
 end

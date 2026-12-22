@@ -1,6 +1,6 @@
-fn main()
-const text s = "a"
-    if s == 1
-        println("x")
+task main()
+const s: text = "a"
+    when s == 1
+        say("x")
     end
 end

@@ -1,56 +1,56 @@
 # Heap: malloc, calloc, realloc, free, mem_set and mem_copy.
-fn main()
-    pointer[integer] p = malloc(24)
-    println(p == null)
+task main()
+    make p: pointer[integer] = malloc(24)
+    say(p == null)
     p[0] = 10
     p[1] = 20
     p[2] = 30
-    pointer[integer] r = realloc(p, 48)
-    println(r == null)
-    println(r[0])
-    println(r[1])
-    println(r[2])
+    make r: pointer[integer] = realloc(p, 48)
+    say(r == null)
+    say(r[0])
+    say(r[1])
+    say(r[2])
     r[3] = 40
-    println(r[3])
+    say(r[3])
     free(r)
     free(null)
 
-    pointer z = calloc(8, 4)
-    println(z == null)
-    println(z[0])
-    integer i = 0
-    integer sum = 0
+    make z: pointer = calloc(8, 4)
+    say(z == null)
+    say(z[0])
+    make i: integer = 0
+    make sum: integer = 0
     while i < 32
         sum += z[i]
         i += 1
     end
-    println(sum)
+    say(sum)
     z[31] = 200
-    println(z[31])
+    say(z[31])
 
-    pointer buf = malloc(8)
+    make buf: pointer = malloc(8)
     mem_set(buf, 90, 8)
-    println(buf[0])
-    println(buf[7])
-    pointer copy = malloc(8)
+    say(buf[0])
+    say(buf[7])
+    make copy: pointer = malloc(8)
     mem_copy(copy, buf, 8)
-    println(copy[7])
+    say(copy[7])
     free(z)
     free(buf)
     free(copy)
 
     # Large allocation and reuse after free.
-    pointer[integer] big = malloc(8 * 1024)
-    println(big == null)
+    make big: pointer[integer] = malloc(8 * 1024)
+    say(big == null)
     big[0] = 7
     big[1023] = 11
-    println(big[0] + big[1023])
+    say(big[0] + big[1023])
     free(big)
-    pointer[integer] reuse = malloc(8)
+    make reuse: pointer[integer] = malloc(8)
     *reuse = 123
-    println(*reuse)
+    say(*reuse)
     free(reuse)
 
-    println(pointer_to_integer(null) == 0)
-    println(integer_to_pointer(0) == null)
+    say(pointer_to_integer(null) == 0)
+    say(integer_to_pointer(0) == null)
 end

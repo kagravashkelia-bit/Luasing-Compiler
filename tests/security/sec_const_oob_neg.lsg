@@ -1,4 +1,4 @@
-fn main()
-bytes[4] a = [1, 2, 3, 4]
-    println(a[0 - 1])
+task main()
+make a: bytes[4] = [1, 2, 3, 4]
+    say(a[0 - 1])
 end

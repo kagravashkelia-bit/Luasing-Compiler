@@ -1,5 +1,5 @@
-fn main()
-bytes[4] a = [1, 2, 3, 4]
-integer i = 5
-    println(a[i])
+task main()
+make a: bytes[4] = [1, 2, 3, 4]
+make i: integer = 5
+    say(a[i])
 end

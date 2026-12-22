@@ -1,8 +1,8 @@
-fn main()
-bytes[4] a = zero
+task main()
+make a: bytes[4] = zero
     a[0] = 7
-    println(a[0])   # 7
-integer x = 1
+    say(a[0])   # 7
+make x: integer = 1
     x = x + 41
-    println(x)      # 42
+    say(x)      # 42
 end

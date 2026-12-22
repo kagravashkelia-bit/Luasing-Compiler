@@ -1,8 +1,8 @@
-fn main()
-    integer a = 100
-    integer b = 263
-    integer c = 488
-    println(a + (b - (c + 1)))
-    println(a + (b / c))
-    println(a + (b % c))
+task main()
+    make a: integer = 100
+    make b: integer = 263
+    make c: integer = 488
+    say(a + (b - (c + 1)))
+    say(a + (b / c))
+    say(a + (b % c))
 end

@@ -1,4 +1,4 @@
-fn main()
-integer x = __fn_0()
-    println(x)
+task main()
+make x: integer = __fn_0()
+    say(x)
 end

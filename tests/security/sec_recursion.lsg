@@ -1,7 +1,7 @@
-fn f(n: integer) -> integer
-    return f(n + 1)
+task f(n: integer) -> integer
+    give f(n + 1)
 end
 
-fn main()
-    println(f(0))
+task main()
+    say(f(0))
 end

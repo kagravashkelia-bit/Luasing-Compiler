@@ -17,6 +17,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             | Stmt::Assign { span, .. }
             | Stmt::IndexAssign { span, .. }
             | Stmt::DerefAssign { span, .. }
+            | Stmt::FieldAssign { span, .. }
+            | Stmt::StoreAssign { span, .. }
             | Stmt::Expr { span, .. }
             | Stmt::If { span, .. }
             | Stmt::While { span, .. }
@@ -56,6 +58,19 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 value,
                 span,
             } => self.compile_deref_assign(pointer, *op, value, *span),
+            Stmt::FieldAssign {
+                base,
+                field,
+                op,
+                value,
+                span,
+            } => self.compile_field_assign(base, field, *op, value, *span),
+            Stmt::StoreAssign {
+                target,
+                op,
+                value,
+                span,
+            } => self.compile_store_assign(target, *op, value, *span),
             Stmt::Expr { expr, discard, .. } => {
                 let _ = self.compile_expr(expr)?;
                 if *discard {
@@ -234,6 +249,30 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Err(self.c.err(span, "a variable cannot have type 'nothing'"));
         }
         self.save_name_cache(name);
+        if let Some(Type::Struct(rname, size)) = ty {
+            let def = self
+                .c
+                .records
+                .get(rname)
+                .cloned()
+                .ok_or_else(|| self.c.err(span, "unknown record type"))?;
+            let off = self.alloc_array(*size, span)?;
+            self.compile_record_init(off, &def, value, span)?;
+            self.declare(
+                name,
+                VarInfo {
+                    ty: Type::Struct(rname.clone(), *size),
+                    offset: off,
+                    mutable,
+                    param_array: false,
+                    param_out: false,
+                    reg: None,
+                    const_label: None,
+                },
+                span,
+            )?;
+            return Ok(());
+        }
         if let Some(t) = ty {
             if t.is_array() {
                 let n = match t {
@@ -757,13 +796,40 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         value: &Expr,
         span: Span,
     ) -> Result<(), String> {
-        let var = self.lookup(name).ok_or_else(|| {
-            self.c.err(span, &format!("cannot assign to a constant: {}", name))
-        })?;
+        let Some(var) = self.lookup(name) else {
+            if let Some(g) = self.c.globals.get(name).cloned() {
+                return self.compile_global_assign(name, &g, op, value, span);
+            }
+            return Err(self
+                .c
+                .err(span, &format!("cannot assign to a constant: {}", name)));
+        };
         if var.ty.is_array() {
             return Err(self
                 .c
                 .err(span, "a whole array cannot be reassigned; assign an index"));
+        }
+        if let Type::Struct(rn, sz) = var.ty.clone() {
+            if op != AssignOp::Set {
+                return Err(self.c.err(span, "a whole record only supports '=' assignment"));
+            }
+            let ty = self.lvalue_addr(value)?;
+            let Type::Struct(vn, vs) = ty else {
+                return Err(self
+                    .c
+                    .err(value.span(), "a record can only be copied from another record"));
+            };
+            if vn != rn || vs != sz {
+                return Err(self
+                    .c
+                    .err(value.span(), &format!("expected {} but got {}", rn, vn)));
+            }
+            self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+            self.c
+                .asm
+                .lea(Reg::R11, Mem::base(Reg::Rbp, -(var.offset as i32)));
+            self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, sz);
+            return Ok(());
         }
         if !var.mutable {
             return Err(self.c.err(
@@ -899,7 +965,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         value: &Expr,
         span: Span,
     ) -> Result<(), String> {
-        let var = self.lookup(name).ok_or_else(|| {
+        let var = self.lookup_index_var(name).ok_or_else(|| {
             self.c.err(
                 span,
                 &format!("cannot assign to a constant: {} is read-only", name),

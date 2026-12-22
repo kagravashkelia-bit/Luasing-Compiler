@@ -21,8 +21,10 @@ fn count_pinnable_scalars(f: &Function) -> usize {
         for s in &b.statements {
             match s {
                 Stmt::Let { ty, value, .. } => {
-                    let is_array =
-                        ty.as_ref().is_some_and(|t| t.is_array()) || array_shape(value).is_some();
+                    let is_array = ty
+                        .as_ref()
+                        .is_some_and(|t| t.is_array() || matches!(t, Type::Struct(_, _)))
+                        || array_shape(value).is_some();
                     if !is_array {
                         *n += 1;
                     }
@@ -188,15 +190,36 @@ fn compile_inner(
             "main must return 'integer' or 'nothing'",
         ));
     }
+    let mut records: HashMap<String, RecordDef> = HashMap::new();
+    for r in program.records.iter() {
+        records.insert(r.name.clone(), r.clone());
+    }
+    let mut globals: HashMap<String, GlobalVar> = HashMap::new();
+    let mut data = DataSection::new();
+    for (i, g) in program.globals.iter().enumerate() {
+        let size = g.ty.byte_size().unwrap_or(8).max(1);
+        let label = format!("__g_{}_{}", i, g.name);
+        data.add_bss(&label, size, 8)?;
+        globals.insert(
+            g.name.clone(),
+            GlobalVar {
+                ty: g.ty.clone(),
+                label,
+                init: g.init.clone(),
+            },
+        );
+    }
     let mut c = Compiler {
         source,
         target,
         triton,
         asm: Asm::new(),
-        data: DataSection::new(),
+        data,
         funcs,
         consts,
         const_arrays: HashMap::new(),
+        records,
+        globals,
         strings: HashMap::new(),
         string_count: 0,
         label_count: 0,
@@ -267,6 +290,13 @@ struct FnSig {
     span: Span,
 }
 
+#[derive(Clone)]
+struct GlobalVar {
+    ty: Type,
+    label: String,
+    init: GlobalInit,
+}
+
 struct Compiler<'a> {
     source: &'a str,
     target: Target,
@@ -279,6 +309,8 @@ struct Compiler<'a> {
     /// additionally gets a label in `const_arrays` the first time it is used.
     consts: HashMap<String, ConstItem>,
     const_arrays: HashMap<String, String>,
+    records: HashMap<String, RecordDef>,
+    globals: HashMap<String, GlobalVar>,
     strings: HashMap<String, String>,
     string_count: usize,
     label_count: usize,
@@ -356,6 +388,63 @@ impl<'a> Compiler<'a> {
         self.strings.insert(text.to_string(), label.clone());
         Ok(label)
     }
+}
+
+/// Emit the one-time initialization of top-level mutable globals at the
+/// start of `main`. All globals live in `.bss` (zero-initialized); this code
+/// writes the literal initial values. Zero arrays and null pointers need no
+/// stores.
+fn emit_global_init(c: &mut Compiler) -> Result<(), String> {
+    let globals: Vec<GlobalVar> = c.globals.values().cloned().collect();
+    let mut label_order: Vec<(String, GlobalVar)> = c
+        .globals
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    label_order.sort_by(|a, b| a.1.label.cmp(&b.1.label));
+    let _ = globals;
+    for (_, g) in label_order {
+        let label = g.label.clone();
+        match (&g.ty, &g.init) {
+            (Type::Int, GlobalInit::Integer(v)) => {
+                c.asm.mov_ri(Reg::R11, *v);
+                c.asm.mov_mr(Mem::rip(&label), Reg::R11);
+            }
+            (Type::Bool, GlobalInit::Boolean(b)) => {
+                c.asm.mov_mem8_imm(Mem::rip(&label), if *b { 1 } else { 0 });
+            }
+            (Type::Real, GlobalInit::Real(v)) => {
+                c.asm.mov_ri(Reg::R11, v.to_bits() as i64);
+                c.asm.mov_mr(Mem::rip(&label), Reg::R11);
+            }
+            (Type::Str, GlobalInit::Text(t)) => {
+                let slabel = c.intern(t)?;
+                c.asm.lea(Reg::R11, Mem::rip(&slabel));
+                c.asm.mov_mr(Mem::rip(&label), Reg::R11);
+            }
+            (Type::Ptr(_) | Type::Fn(_, _), GlobalInit::Null) => {}
+            (Type::IntArray(_), GlobalInit::IntArray(items)) => {
+                if items.iter().any(|v| *v != 0) {
+                    c.asm.lea(Reg::R11, Mem::rip(&label));
+                    for (i, v) in items.iter().enumerate() {
+                        c.asm.mov_ri(Reg::R10, *v);
+                        c.asm.mov_mr(Mem::base(Reg::R11, (i * 8) as i32), Reg::R10);
+                    }
+                }
+            }
+            (Type::Array(_), GlobalInit::ByteArray(bytes)) => {
+                if bytes.iter().any(|v| *v != 0) {
+                    c.asm.lea(Reg::R11, Mem::rip(&label));
+                    for (i, v) in bytes.iter().enumerate() {
+                        c.asm.mov_mem8_imm(Mem::base(Reg::R11, i as i32), *v);
+                    }
+                }
+            }
+            (Type::Struct(_, _), GlobalInit::ByteArray(_)) => {}
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 struct LoopCtx {
@@ -483,6 +572,9 @@ fn compile_function_final(
 ) -> Result<(), String> {
     c.asm.label(&sig.label);
     emit_function_prologue(c, pins, frame_size, sig);
+    if is_main {
+        emit_global_init(c)?;
+    }
     let epilogue = format!("{}_ret", sig.label);
     let mut fc = make_fc(c, sig, epilogue, is_main);
     fc.bind_params(&f.params)?;
@@ -595,6 +687,7 @@ struct FnCompiler<'a, 'b> {
 }
 
 
+mod agg;
 mod call;
 mod cond;
 mod expr;
@@ -694,6 +787,26 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         Ok(())
     }
 
+    fn call_reg_direct(&mut self, reg: Reg) {
+        let pad = self.depth % 2 == 1;
+        if self.c.target == Target::LinuxX64 {
+            if pad {
+                self.c.asm.sub_rsp(8);
+            }
+            self.c.asm.call_reg(reg);
+            if pad {
+                self.c.asm.add_rsp(8);
+            }
+            return;
+        }
+        if pad {
+            self.c.asm.sub_rsp(8);
+        }
+        self.c.asm.sub_rsp(32);
+        self.c.asm.call_reg(reg);
+        self.c.asm.add_rsp(if pad { 40 } else { 32 });
+    }
+
     fn call_label(&mut self, label: &str) {
         let pad = self.depth % 2 == 1;
         if self.c.target == Target::LinuxX64 {
@@ -776,7 +889,7 @@ fn builtin_param_ok(actual: &Type, expected: ParamTy) -> bool {
         ParamTy::Bool => *actual == Type::Bool,
         ParamTy::Str => *actual == Type::Str,
         ParamTy::Bytes => matches!(actual, Type::Array(_)),
-        ParamTy::Ptr => actual.is_ptr(),
+        ParamTy::Ptr => actual.is_pointer_like(),
     }
 }
 
@@ -813,6 +926,14 @@ fn collect_calls_stmt(stmt: &Stmt, out: &mut Vec<String>) {
         }
         Stmt::DerefAssign { pointer, value, .. } => {
             collect_calls_expr(pointer, out);
+            collect_calls_expr(value, out);
+        }
+        Stmt::FieldAssign { base, value, .. } => {
+            collect_calls_expr(base, out);
+            collect_calls_expr(value, out);
+        }
+        Stmt::StoreAssign { target, value, .. } => {
+            collect_calls_expr(target, out);
             collect_calls_expr(value, out);
         }
         Stmt::Expr { expr, .. } => collect_calls_expr(expr, out),
@@ -872,7 +993,18 @@ fn collect_calls_expr(expr: &Expr, out: &mut Vec<String>) {
         Expr::ArrayRepeat(e, _, _)
         | Expr::Unary { expr: e, .. }
         | Expr::Deref(e, _)
-        | Expr::AddrOf(e, _) => collect_calls_expr(e, out),
+        | Expr::AddrOf(e, _)
+        | Expr::Cast(e, _, _) => collect_calls_expr(e, out),
+        Expr::Field { base, .. } => collect_calls_expr(base, out),
+        Expr::IndexPost { base, index, .. } => {
+            collect_calls_expr(base, out);
+            collect_calls_expr(index, out);
+        }
+        Expr::RecordLit { args, .. } => {
+            for a in args {
+                collect_calls_expr(a, out);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             collect_calls_expr(lhs, out);
             collect_calls_expr(rhs, out);
@@ -932,6 +1064,8 @@ mod codegen_unit_tests {
             funcs: HashMap::new(),
             consts: HashMap::new(),
             const_arrays: HashMap::new(),
+            records: HashMap::new(),
+            globals: HashMap::new(),
             strings: HashMap::new(),
             string_count: 0,
             label_count: 0,
@@ -982,7 +1116,11 @@ mod codegen_unit_tests {
 
     #[test]
     fn emit_arith_seq() {
-        let src = "fn main()\n    integer i = 5\n    i = i % 3\nend\n";
+        let src = "task main()
+    make i: integer = 5
+    i = i % 3
+end
+";
         let bytes = dump(src, Reg::Rbx);
         // Expected: mov rax, rbx; mov r10d, 3; cqo; idiv r10; mov rbx, rdx
         let expected: Vec<u8> = vec![
