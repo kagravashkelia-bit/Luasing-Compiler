@@ -1,14 +1,16 @@
 name: CI
 
-on:
-  push:
-  pull_request:
+on: push
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses the SHA-256 object format. actions/checkout
+      # initializes an empty SHA-1 repository and fails to fetch it, so clone
+      # the pushed branch directly by name instead.
+      - name: Check out repository
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release compiler
         run: cargo build --release
