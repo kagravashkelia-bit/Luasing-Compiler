@@ -243,8 +243,15 @@ fn compile_inner(
             },
         );
     }
+    let mut line_starts = vec![0usize];
+    for (i, b) in source.bytes().enumerate() {
+        if b == b'\n' {
+            line_starts.push(i + 1);
+        }
+    }
     let mut c = Compiler {
         source,
+        line_starts,
         target,
         triton,
         asm: Asm::new(),
@@ -266,6 +273,14 @@ fn compile_inner(
     };
     // Emit only the prelude helpers that are reachable from user code.
     // User functions are always compiled (and type-checked) as before.
+    // Index functions by name once: scanning `program.functions` inside the
+    // reachability walk made many-function inputs quadratic.
+    let fn_index: HashMap<&str, usize> = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
     let mut reachable: HashSet<String> = program
         .functions
         .iter()
@@ -274,13 +289,11 @@ fn compile_inner(
         .collect();
     let mut pending: Vec<String> = reachable.iter().cloned().collect();
     while let Some(name) = pending.pop() {
-        if let Some(f) = program.functions.iter().find(|f| f.name == name) {
+        if let Some(&idx) = fn_index.get(name.as_str()) {
             let mut calls = Vec::new();
-            collect_calls_block(&f.body, &mut calls);
+            collect_calls_block(&program.functions[idx].body, &mut calls);
             for called in calls {
-                if program.functions.iter().any(|f| f.name == called)
-                    && reachable.insert(called.clone())
-                {
+                if fn_index.contains_key(called.as_str()) && reachable.insert(called.clone()) {
                     pending.push(called);
                 }
             }
@@ -343,6 +356,8 @@ struct GlobalVar {
 
 struct Compiler<'a> {
     source: &'a str,
+    /// Byte offset of the start of each source line, for O(log n) `line_of`.
+    line_starts: Vec<usize>,
     target: Target,
     triton: bool,
     asm: Asm,
@@ -374,12 +389,10 @@ impl<'a> Compiler<'a> {
         format_error(self.source, span, message)
     }
 
-    /// 1-based line of a span in the source, for warnings.
+    /// 1-based line of a span in the source, for warnings and trap text.
     fn line_of(&self, span: Span) -> usize {
-        self.source[..span.start.min(self.source.len())]
-            .matches('\n')
-            .count()
-            + 1
+        let pos = span.start.min(self.source.len());
+        self.line_starts.partition_point(|&start| start <= pos)
     }
 
     /// Record a deprecation warning once per (line, message).
@@ -1252,6 +1265,7 @@ mod codegen_unit_tests {
         let program = crate::parser::parse(tokens, src).unwrap();
         let mut c = Compiler {
             source: src,
+            line_starts: vec![0],
             target: Target::WinX64,
             asm: Asm::new(),
             data: crate::pe::DataSection::new(),
