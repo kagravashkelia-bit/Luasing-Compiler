@@ -61,10 +61,44 @@ check() { # name expected actual
     fi
 }
 
+# Compare a captured stdout file against an expected value written with '|'
+# as the line separator: newline differences (including the final newline)
+# and a literal '|' in program output are compared byte for byte with cmp.
+check_file() { # name out_file expected_pipe_string
+    local exp="$out/.expected.txt"
+    if [ -n "$3" ]; then
+        printf '%s' "$3" | tr '|' '\n' >"$exp"
+        printf '\n' >>"$exp"
+    else
+        : >"$exp"
+    fi
+    if cmp -s "$2" "$exp"; then
+        pass=$((pass + 1))
+        printf '  OK   %s\n' "$1"
+    else
+        fail=$((fail + 1))
+        failed+=("$1")
+        printf '  FAIL %s -> expected [%s] got [%s]\n' "$1" "$3" "$(tr '\n' '|' <"$2")"
+    fi
+}
+
+check_cmp() { # name file_a file_b
+    if cmp -s "$2" "$3"; then
+        pass=$((pass + 1))
+        printf '  OK   %s\n' "$1"
+    else
+        fail=$((fail + 1))
+        failed+=("$1")
+        printf '  FAIL %s -> files differ\n' "$1"
+    fi
+}
+
+lsgc_cli() { timeout 30s "$LSGC" "$@"; }
+
 compile() { # src dst [extra compiler flags...] -> 0 on success
     local src="$1" dst="$2"
     shift 2
-    "$LSGC" "$(hostpath "$src")" --target linux-x64 -o "$(hostpath "$dst")" "$@" >"$dst.log" 2>&1
+    timeout 60s "$LSGC" "$(hostpath "$src")" --target linux-x64 -o "$(hostpath "$dst")" "$@" >"$dst.log" 2>&1
     local code=$?
     chmod +x "$dst" 2>/dev/null
     return $code
@@ -144,9 +178,11 @@ for name in "${!expected[@]}"; do
         check "$name compiles" ok "error: $(head -1 "$out/$name.log")"
         continue
     fi
-    run_capture "$out/$name"
-    check "$name exit code" 0 "$run_code"
-    check "$name output" "${expected[$name]}" "$run_out"
+    timeout 10s "$out/$name" >"$out/$name.stdout" 2>"$out/$name.stderr"
+    code=$?
+    check "$name exit code" 0 "$code"
+    check "$name stderr empty" "" "$(cat "$out/$name.stderr")"
+    check_file "$name output" "$out/$name.stdout" "${expected[$name]}"
 done
 
 # ---- --triton optimization parity ----
@@ -156,9 +192,9 @@ if ! compile "$tests/lang/triton_div.lsg" "$out/triton_off"; then
 elif ! compile "$tests/lang/triton_div.lsg" "$out/triton_on" --triton; then
     check "triton sweep compiles with --triton" ok "error: $(head -1 "$out/triton_on.log")"
 else
-    "$out/triton_off" >"$out/triton_off.out" 2>&1
+    timeout 10s "$out/triton_off" >"$out/triton_off.out" 2>&1
     code_off=$?
-    "$out/triton_on" >"$out/triton_on.out" 2>&1
+    timeout 10s "$out/triton_on" >"$out/triton_on.out" 2>&1
     code_on=$?
     check "triton sweep exits with 0" "0 0" "$code_off $code_on"
     if cmp -s "$out/triton_off.out" "$out/triton_on.out"; then
@@ -167,10 +203,12 @@ else
         check "triton division matches default" ok "different output"
     fi
     check "triton sweep result count" 232 "$(wc -l <"$out/triton_off.out")"
+    check_cmp "triton division matches golden (default)" "$out/triton_off.out" "$tests/lang/triton_div.expected"
+    check_cmp "triton division matches golden (--triton)" "$out/triton_on.out" "$tests/lang/triton_div.expected"
 fi
 if compile "$tests/lang/constfold.lsg" "$out/cfold_off" && compile "$tests/lang/constfold.lsg" "$out/cfold_on" --triton; then
-    "$out/cfold_off" >"$out/cfold_off.out" 2>&1
-    "$out/cfold_on" >"$out/cfold_on.out" 2>&1
+    timeout 10s "$out/cfold_off" >"$out/cfold_off.out" 2>&1
+    timeout 10s "$out/cfold_on" >"$out/cfold_on.out" 2>&1
     if cmp -s "$out/cfold_off.out" "$out/cfold_on.out"; then
         check "triton constfold matches default" ok ok
     else
@@ -181,6 +219,18 @@ else
 fi
 
 # ---- runtime traps (exit codes) ----
+trap_phrase() {
+    case "$1" in
+        70) printf 'index out of range' ;;
+        71) printf 'invalid division' ;;
+        72) printf 'invalid shift' ;;
+        73) printf 'text memory exhausted' ;;
+        74) printf 'integer overflow' ;;
+        75) printf 'call stack exhausted' ;;
+        76) printf 'null pointer dereference' ;;
+        77) printf 'invalid heap pointer' ;;
+    esac
+}
 echo '== runtime traps (linux-x64) =='
 declare -A traps=(
     [sec_oob]=70 [sec_oob_neg]=70 [sec_div0]=71 [sec_shift]=72
@@ -205,6 +255,7 @@ for name in "${!traps[@]}"; do
     code=$?
     check "$name aborts with ${traps[$name]}" "${traps[$name]}" "$code"
     check "$name prints one message" 1 "$(wc -l <"$out/$name.stderr")"
+    check "$name trap message" ok "$(grep -q '^error: ' "$out/$name.stderr" && grep -qF "$(trap_phrase "${traps[$name]}")" "$out/$name.stderr" && echo ok || echo bad)"
 done
 
 if compile "$tests/syntax/a4_text_index_trap.lsg" "$out/a4_text_index_trap"; then
@@ -301,12 +352,22 @@ declare -A rejects=(
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"
-    if compile "$tests/security/$name.lsg" "$out/$name"; then
-        check "rejects $name" "rejected" "compiled"
-    elif grep -qF "${rejects[$name]}" "$out/$name.log"; then
+    compile "$tests/security/$name.lsg" "$out/$name"
+    code=$?
+    detail=""
+    if [ "$code" -eq 0 ]; then
+        detail="compiled"
+    elif [ "$code" -ne 1 ]; then
+        detail="exit $code"
+    elif [ -e "$out/$name" ]; then
+        detail="output file created"
+    elif ! grep -qF "${rejects[$name]}" "$out/$name.log"; then
+        detail="$(head -1 "$out/$name.log")"
+    fi
+    if [ -z "$detail" ]; then
         check "rejects $name" ok ok
     else
-        check "rejects $name" "${rejects[$name]}" "$(head -1 "$out/$name.log")"
+        check "rejects $name" "${rejects[$name]}" "$detail"
     fi
 done
 
@@ -325,9 +386,8 @@ for name in a1_multiline a2_read_text a4_text_fns a5_bool; do
     fi
     (cd "$root" && timeout 10s "$out/syn_$name" >"$out/.run.out" 2>"$out/.run.err")
     code=$?
-    actual="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
     check "syntax $name exits with 0" 0 "$code"
-    check "syntax $name output" "${syn[$name]}" "$actual"
+    check_file "syntax $name output" "$out/.run.out" "${syn[$name]}"
 done
 
 # ---- file and text API ----
@@ -353,9 +413,8 @@ LSG
 if compile "$out/api.lsg" "$out/api"; then
     (cd "$root" && timeout 10s "$out/api" >"$out/.run.out" 2>"$out/.run.err")
     code=$?
-    actual="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
     check "file/text API exit code" 0 "$code"
-    check "file/text API" 'true|true|hola mundo|10|true|hola mundo!|0|11|hola mundo!|false' "$actual"
+    check_file "file/text API" "$out/.run.out" 'true|true|hola mundo|10|true|hola mundo!|0|11|hola mundo!|false' 
 else
     check "file/text API compiles" ok "error: $(head -1 "$out/api.log")"
 fi
@@ -365,9 +424,8 @@ echo '== filesystem, environment and time (linux-x64) =='
 if compile "$tests/lang/fsenv.lsg" "$out/fsenv"; then
     (cd "$root" && LSGTEST=hello timeout 10s "$out/fsenv" tests/out/linux/fsdir >"$out/.run.out" 2>"$out/.run.err")
     code=$?
-    actual="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
     check "filesystem/env/time exit code" 0 "$code"
-    check "filesystem/env/time" '0|true|true|true|5|true|true|true|true|0|-1|-1|0|false|true|hello|0|true|5|true|true' "$actual"
+    check_file "filesystem/env/time" "$out/.run.out" '0|true|true|true|5|true|true|true|true|0|-1|-1|0|false|true|hello|0|true|5|true|true' 
 else
     check "fsenv compiles" ok "error: $(head -1 "$out/fsenv.log")"
 fi
@@ -389,9 +447,8 @@ LSG
 if compile "$out/misc.lsg" "$out/misc"; then
     printf 'hola linea\n' | timeout 10s "$out/misc" uno >"$out/.run.out" 2>"$out/.run.err"
     code=$?
-    actual="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
     check "argc/arg/system/read_line exit code" 0 "$code"
-    check "argc/arg/system/read_line" '2|uno||3|10|hola linea' "$actual"
+    check_file "argc/arg/system/read_line" "$out/.run.out" '2|uno||3|10|hola linea' 
 else
     check "misc compiles" ok "error: $(head -1 "$out/misc.log")"
 fi
@@ -418,9 +475,8 @@ rm -f "$out/wf.bin" "$out/wf2.bin"
 if compile "$out/linux_io.lsg" "$out/linux_io"; then
     (cd "$root" && printf 'uno\ndos\n' | timeout 10s "$out/linux_io" >"$out/.run.out" 2>"$out/.run.err")
     code=$?
-    actual="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
     check "linux io exit code" 0 "$code"
-    check "linux write_file capacity and read_line" '-4|-4|false|3|uno|3|dos|-2' "$actual"
+    check_file "linux write_file capacity and read_line" "$out/.run.out" '-4|-4|false|3|uno|3|dos|-2' 
 else
     check "linux io compiles" ok "error: $(head -1 "$out/linux_io.log")"
 fi
@@ -428,33 +484,24 @@ fi
 # ---- read_line: CRLF, LF and a full buffer ----
 echo '== read_line CRLF, LF and buffer full (linux-x64) =='
 if compile "$tests/lang/read_line.lsg" "$out/read_line"; then
-    for feed in 'crlf' 'lf'; do
-        if [ "$feed" = 'crlf' ]; then
-            (cd "$root" && printf 'uno
-dos
-' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
+    for feed in crlf lf; do
+        if [ "$feed" = crlf ]; then
+            (cd "$root" && printf 'uno\r\ndos\r\n' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
         else
-            (cd "$root" && printf 'uno
-dos
-' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
+            (cd "$root" && printf 'uno\ndos\n' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
         fi
         code=$?
-        actual="$(tr '
-' '|' <"$out/.run.out" | sed 's/|$//')"
         check "read_line $feed exit code" 0 "$code"
-        check "read_line $feed pipe" '3|uno|3|dos|-1' "$actual"
+        check_file "read_line $feed pipe" "$out/.run.out" '3|uno|3|dos|-1'
     done
 else
     check "read_line compiles" ok "error: $(head -1 "$out/read_line.log")"
 fi
 if compile "$tests/lang/read_line_full.lsg" "$out/read_line_full"; then
-    (cd "$root" && printf 'abcdef
-' | timeout 10s "$out/read_line_full" >"$out/.run.out" 2>"$out/.run.err")
+    (cd "$root" && printf 'abcdef\n' | timeout 10s "$out/read_line_full" >"$out/.run.out" 2>"$out/.run.err")
     code=$?
-    actual="$(tr '
-' '|' <"$out/.run.out" | sed 's/|$//')"
     check "read_line buffer full exit code" 0 "$code"
-    check "read_line buffer full continues" '3|abc|3|def|0' "$actual"
+    check_file "read_line buffer full continues" "$out/.run.out" '3|abc|3|def|0'
 else
     check "read_line_full compiles" ok "error: $(head -1 "$out/read_line_full.log")"
 fi
@@ -476,9 +523,10 @@ task main()
 end
 LSG
 if compile "$out/text.lsg" "$out/text"; then
-    run_capture "$out/text"
-    check "text helpers exit code" 0 "$run_code"
-    check "text helpers" 'x|hola mundo|10|12345|a:b:c|ABC|abc|ola |mundo' "$run_out"
+    timeout 10s "$out/text" >"$out/.run.out" 2>"$out/.run.err"
+    code=$?
+    check "text helpers exit code" 0 "$code"
+    check_file "text helpers" "$out/.run.out" 'x|hola mundo|10|12345|a:b:c|ABC|abc|ola |mundo'
 else
     check "text helpers compile" ok "error: $(head -1 "$out/text.log")"
 fi
@@ -498,11 +546,9 @@ LSG
 if compile "$out/builtins.lsg" "$out/builtins"; then
     timeout 10s "$out/builtins" >"$out/.run.out" 2>"$out/.run.err"
     code=$?
-    out_b="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
-    err_b="$(tr '\n' '|' <"$out/.run.err" | sed 's/|$//')"
     check "eprint/exit code" 7 "$code"
-    check "eprint stdout" 'out' "$out_b"
-    check "eprint stderr" 'EP' "$err_b"
+    check_file "eprint stdout" "$out/.run.out" 'out'
+    check_file "eprint stderr" "$out/.run.err" 'EP' 
 else
     check "builtins compiles" ok "error: $(head -1 "$out/builtins.log")"
 fi
@@ -516,60 +562,108 @@ end
 LSG
 if compile "$out/pw.lsg" "$out/pw"; then
     printf 'secret\n' | timeout 10s "$out/pw" >"$out/.run.out" 2>"$out/.run.err"
-    actual="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
-    check "read_password (pipe)" '|6|secret' "$actual"
+    check_file "read_password (pipe)" "$out/.run.out" '|6|secret' 
 else
     check "read_password compiles" ok "error: $(head -1 "$out/pw.log")"
 fi
 
 # ---- CLI behaviour ----
 echo '== CLI behaviour (linux-x64) =='
-$LSGC --help >"$out/.run.out" 2>&1; check "cli --help exit 0" 0 "$?"
+lsgc_cli --help >"$out/.run.out" 2>&1; check "cli --help exit 0" 0 "$?"
 check "cli --help text" ok "$(grep -q 'USAGE:' "$out/.run.out" && echo ok || echo missing)"
-$LSGC --version >"$out/.run.out" 2>&1; check "cli --version exit 0" 0 "$?"
+lsgc_cli --version >"$out/.run.out" 2>&1; check "cli --version exit 0" 0 "$?"
 check "cli --version text" ok "$(grep -q 'lsgc 0.2.0' "$out/.run.out" && echo ok || echo missing)"
-$LSGC --target bogus "$(hostpath "$tests/out/tmp/hello.lsg")" >"$out/.run.out" 2>"$out/.run.err"; check "cli invalid target exit 2" 2 "$?"
-$LSGC --target bogus --help >"$out/.run.out" 2>"$out/.run.err"; check "cli invalid target before --help exit 2" 2 "$?"
+lsgc_cli --target bogus "$(hostpath "$tests/out/tmp/hello.lsg")" >"$out/.run.out" 2>"$out/.run.err"; check "cli invalid target exit 2" 2 "$?"
+lsgc_cli --target bogus --help >"$out/.run.out" 2>"$out/.run.err"; check "cli invalid target before --help exit 2" 2 "$?"
 cp examples/hola.lsg "$out/cli_hello.lsg"
-$LSGC "$(hostpath "$out/cli_hello.lsg")" --target linux-x64 --target win-x64 >"$out/.run.out" 2>"$out/.run.err"; check "cli duplicate target exit 2" 2 "$?"
-$LSGC "$(hostpath "$out/cli_hello.lsg")" --target=win-x64 "--output=$(hostpath "$out/cli_hello.exe")" >"$out/.run.out" 2>"$out/.run.err"
+lsgc_cli "$(hostpath "$out/cli_hello.lsg")" --target linux-x64 --target win-x64 >"$out/.run.out" 2>"$out/.run.err"; check "cli duplicate target exit 2" 2 "$?"
+lsgc_cli "$(hostpath "$out/cli_hello.lsg")" --target=win-x64 "--output=$(hostpath "$out/cli_hello.exe")" >"$out/.run.out" 2>"$out/.run.err"
 check "cli --output= compiles" 0 "$?"
 cp examples/hola.lsg "$out/ext_win.lsg"
-$LSGC "$(hostpath "$out/ext_win.lsg")" --target win-x64 >/dev/null 2>&1; check "cli default win extension" ok "$([ -f "$out/ext_win.exe" ] && echo ok || echo missing)"
+lsgc_cli "$(hostpath "$out/ext_win.lsg")" --target win-x64 >/dev/null 2>&1; check "cli default win extension" ok "$([ -f "$out/ext_win.exe" ] && echo ok || echo missing)"
 cp examples/hola.lsg "$out/ext_uefi.lsg"
-$LSGC "$(hostpath "$out/ext_uefi.lsg")" --target uefi-x64 >/dev/null 2>&1; check "cli default uefi extension" ok "$([ -f "$out/ext_uefi.efi" ] && echo ok || echo missing)"
+lsgc_cli "$(hostpath "$out/ext_uefi.lsg")" --target uefi-x64 >/dev/null 2>&1; check "cli default uefi extension" ok "$([ -f "$out/ext_uefi.efi" ] && echo ok || echo missing)"
 cp examples/hola.lsg "$out/ext_lin.lsg"
-$LSGC "$(hostpath "$out/ext_lin.lsg")" --target linux-x64 >/dev/null 2>&1; check "cli default linux extension" ok "$([ -f "$out/ext_lin" ] && echo ok || echo missing)"
+lsgc_cli "$(hostpath "$out/ext_lin.lsg")" --target linux-x64 >/dev/null 2>&1; check "cli default linux extension" ok "$([ -f "$out/ext_lin" ] && echo ok || echo missing)"
 head -c 9000000 /dev/zero | tr '\0' ' ' >"$out/huge.lsg"
-$LSGC "$(hostpath "$out/huge.lsg")" --target linux-x64 -o "$(hostpath "$out/huge")" >"$out/.run.out" 2>"$out/.run.err"; check "cli >8 MiB exit 1" 1 "$?"
+lsgc_cli "$(hostpath "$out/huge.lsg")" --target linux-x64 -o "$(hostpath "$out/huge")" >"$out/.run.out" 2>"$out/.run.err"; check "cli >8 MiB exit 1" 1 "$?"
 check "cli >8 MiB message" ok "$(grep -q '8 MiB' "$out/.run.err" && echo ok || echo missing)"
 cp examples/hola.lsg "$out/cli_src.lsg"
 ln "$out/cli_src.lsg" "$out/cli_hardlink" 2>/dev/null
 if [ -f "$out/cli_hardlink" ]; then
-    $LSGC "$(hostpath "$out/cli_src.lsg")" --target linux-x64 -o "$(hostpath "$out/cli_hardlink")" >"$out/.run.out" 2>"$out/.run.err"
+    lsgc_cli "$(hostpath "$out/cli_src.lsg")" --target linux-x64 -o "$(hostpath "$out/cli_hardlink")" >"$out/.run.out" 2>"$out/.run.err"
     check "cli hardlink rejected" 2 "$?"
     check "cli hardlink source intact" ok "$(grep -q 'task main' "$out/cli_src.lsg" && echo ok || echo changed)"
+else
+    check "cli hardlink rejected" "ok" "ln failed"
+    check "cli hardlink source intact" "ok" "ln failed"
 fi
-cp "$out/cli_hello.exe" "$out/atomic_out" 2>/dev/null || true
 printf 'task main()\n    say(nope)\nend\n' >"$out/bad_cli.lsg"
 if [ -f "$out/cli_hello.exe" ]; then
     before="$(sha256sum "$out/cli_hello.exe" | cut -d' ' -f1)"
-    $LSGC "$(hostpath "$out/bad_cli.lsg")" --target win-x64 -o "$(hostpath "$out/cli_hello.exe")" >/dev/null 2>&1
+    lsgc_cli "$(hostpath "$out/bad_cli.lsg")" --target win-x64 -o "$(hostpath "$out/cli_hello.exe")" >/dev/null 2>&1
     after="$(sha256sum "$out/cli_hello.exe" | cut -d' ' -f1)"
     check "failed compile keeps existing output" "$before" "$after"
+else
+    check "failed compile keeps existing output" "same" "prerequisite output missing"
+fi
+
+# ---- large inputs and recursion limits (same programs as Windows) ----
+echo '== large inputs and recursion limits (linux-x64) =='
+if compile "$tests/security/fuzz_many_funcs.lsg" "$out/many"; then
+    timeout 10s "$out/many" >"$out/.run.out" 2>"$out/.run.err"
+    check "500 functions exit code" 0 "$?"
+    check_file "500 functions" "$out/.run.out" '500'
+else
+    check "500 functions compiles" ok "error: $(head -1 "$out/many.log")"
+fi
+if compile "$tests/security/fuzz_big_string.lsg" "$out/bigstr"; then
+    timeout 10s "$out/bigstr" >"$out/.run.out" 2>"$out/.run.err"
+    check "80 KB string exit code" 0 "$?"
+    check "80 KB string length" 80000 "$(tr -d '
+' <"$out/.run.out" | wc -c | tr -d ' ')"
+    check "80 KB string prefix" "abab" "$(head -c 4 "$out/.run.out")"
+else
+    check "80 KB string compiles" ok "error: $(head -1 "$out/bigstr.log")"
+fi
+if compile "$tests/security/fuzz_deep_call.lsg" "$out/deepcall"; then
+    timeout 10s "$out/deepcall" >"$out/.run.out" 2>"$out/.run.err"
+    check "deep recursion traps with 75" 75 "$?"
+else
+    check "deep recursion compiles" ok "error: $(head -1 "$out/deepcall.log")"
+fi
+printf '\146\156\040\377\376\000\173\175' >"$out/bad_utf8.lsg"
+compile "$out/bad_utf8.lsg" "$out/bad_utf8.exe"
+code=$?
+check "rejects non-UTF-8 source exit code" 1 "$code"
+check "rejects non-UTF-8 source message" ok "$(grep -q 'UTF-8' "$out/bad_utf8.exe.log" && echo ok || echo missing)"
+check "rejects non-UTF-8 source no output" "absent" "$([ -e "$out/bad_utf8.exe" ] && echo present || echo absent)"
+
+# pointer printing format: lowercase hex without a 0x prefix
+echo '== pointer print format (linux-x64) =='
+if compile "$tests/lang/ptr_format.lsg" "$out/ptr_format"; then
+    timeout 10s "$out/ptr_format" >"$out/.run.out" 2>"$out/.run.err"
+    check "pointer format exit code" 0 "$?"
+    check "pointer prints lowercase hex without 0x" ok "$(grep -Eq '^[0-9a-f]{1,16}$' "$out/.run.out" && echo ok || echo bad)"
+else
+    check "pointer format compiles" ok "error: $(head -1 "$out/ptr_format.log")"
 fi
 
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
 if compile "$root/examples/hola.lsg" "$out/hola"; then
-    run_capture "$out/hola"
-    check "hello example exit code" 0 "$run_code"
-    check "hello example output" 'hello, world|2 + 3 = 5' "$run_out"
+    timeout 10s "$out/hola" >"$out/.run.out" 2>"$out/.run.err"
+    check "hello example exit code" 0 "$?"
+    check_file "hello example output" "$out/.run.out" 'hello, world|2 + 3 = 5'
 else
     check "hello example compiles" ok "error: $(head -1 "$out/hola.log")"
 fi
-"$LSGC" "$(hostpath "$root/examples/arranque.lsg")" --target uefi-x64 -o "$(hostpath "$out/arranque.efi")" >"$out/arranque.log" 2>&1
+lsgc_cli "$(hostpath "$root/examples/arranque.lsg")" --target uefi-x64 -o "$(hostpath "$out/arranque.efi")" >"$out/arranque.log" 2>&1
 check "arranque compiles for uefi-x64" 0 "$?"
+lsgc_cli "$(hostpath "$tests/uefi/uefi_input.lsg")" --target uefi-x64 -o "$(hostpath "$out/uefi_input.efi")" >"$out/uefi_input.log" 2>&1
+check "uefi_input compiles for uefi-x64" 0 "$?"
+lsgc_cli "$(hostpath "$tests/uefi/uefi_pointers.lsg")" --target uefi-x64 -o "$(hostpath "$out/uefi_pointers.efi")" >"$out/uefi_pointers.log" 2>&1
+check "uefi_pointers compiles for uefi-x64" 0 "$?"
 
 echo
 # ---- orphan test guard ----
@@ -580,9 +674,6 @@ declare -A excluded_linux=(
     [lang/ffi_args]='foreign tasks are win-x64 only'
     [lang/readpwd]='reads stdin; covered by the read_password pipe check'
     [lang/sleep_clamp]='Windows Sleep DWORD clamp test (Linux sleeps in real time)'
-    [security/fuzz_big_string]='compile-limit fuzzer run by the Windows suite'
-    [security/fuzz_deep_call]='compile-limit fuzzer run by the Windows suite'
-    [security/fuzz_many_funcs]='compile-limit fuzzer run by the Windows suite'
 )
 orphans=0
 for f in "$tests"/lang/*.lsg "$tests"/security/*.lsg "$tests"/syntax/*.lsg; do

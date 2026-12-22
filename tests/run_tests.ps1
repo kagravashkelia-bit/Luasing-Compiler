@@ -66,9 +66,10 @@ function RunExe([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
     $se = ''
     try { $so = $outTask.Result } catch {}
     try { $se = $errTask.Result } catch {}
+    $outText = $so.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
     $text = ($so + $se).Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
     $err = $se.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
-    return [pscustomobject]@{ Text = $text; Err = $err; Code = $code }
+    return [pscustomobject]@{ Text = $text; Out = $outText; Err = $err; Code = $code }
 }
 function RunExeStdin([string]$exe, [byte[]]$inputBytes, [int]$timeoutMs = 15000) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -400,16 +401,18 @@ $c = Compile $bp (Join-Path $out 'builtins.exe')
 if ($c.Ok) {
     $r = RunExe (Join-Path $out 'builtins.exe')
     Check 'eprint/exit code' ($r.Code -eq 7) "code=$($r.Code)"
-    Check 'eprint stdout' ($r.Text.StartsWith('out')) $r.Text
-    Check 'eprint stderr' ($r.Err -match '^EP') $r.Err
+    Check 'eprint stdout' ($r.Out -eq 'out') $r.Out
+    Check 'eprint stderr' ($r.Err -eq 'EP') $r.Err
 } else { Check 'builtins compiles' $false $c.Text }
 
 Write-Host '== read_password (win-x64) =='
 $pwExe = Join-Path $out 'readpwd.exe'
 $c = Compile (Join-Path $tests 'lang/readpwd.lsg') $pwExe
 if ($c.Ok) {
-    $pwOut = ((& cmd /c ('echo secret| "' + $pwExe + '"')) | Out-String).Replace([string][char]13, '').TrimEnd([char[]](10, 13))
-    $pwFlat = (($pwOut -split "`n") -join '|')
+    $pwBytes = [System.Text.Encoding]::ASCII.GetBytes("secret`n")
+    $r = RunExeStdin $pwExe $pwBytes
+    $pwFlat = ($r.Text -split "`n") -join '|'
+    Check 'read_password (pipe) exit code' ($r.Code -eq 0) "code=$($r.Code)"
     Check 'read_password (pipe)' ($pwFlat -eq '|6|secret') $pwFlat
 } else { Check 'read_password compiles' $false $c.Text }
 
@@ -463,6 +466,33 @@ if (Test-Path $keep) {
     Check 'failed compile keeps existing output' ($before -eq $after) 'output changed'
 }
 
+Write-Host '== text helpers and file API (win-x64) =='
+$textSrc = Join-Path $out 'text.lsg'
+[System.IO.File]::WriteAllText($textSrc, "task main()`n    make u: text = `"hola`" + `" mundo`"`n    say(trim(`"  x  `"))`n    say(u)`n    say(len(u))`n    say(to_string(12345))`n    say(replace(`"a-b-c`", `"-`", `":`"))`n    say(upper(`"abc`"))`n    say(lower(`"ABC`"))`n    say(substr(u, 1, 4))`n    say(slice(u, 5, 10))`nend`n")
+$c = Compile $textSrc (Join-Path $out 'text.exe')
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'text.exe')
+    Check 'text helpers exit code' ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines 'text helpers' $r.Text @('x', 'hola mundo', '10', '12345', 'a:b:c', 'ABC', 'abc', 'ola ', 'mundo')
+} else { Check 'text helpers compiles' $false $c.Text }
+
+$apiSrc = Join-Path $out 'api.lsg'
+[System.IO.File]::WriteAllText($apiSrc, "task main()`n    make path: text = `"tests/out/api.txt`"`n    say(write_text_file(path, `"hola mundo`"))`n    say(file_exists(path))`n    make t: text = read_text(path)`n    say(t)`n    say(len(t))`n    say(append_text(path, `"!`"))`n    say(read_text(path))`n    say(len(read_text(`"tests/out/api_missing.txt`")))`n    make buf: bytes[32] = zero`n    make n: integer = read_file(path, buf)`n    say(n)`n    say(to_text(buf))`n    say(file_exists(`"tests/out/api_missing.txt`"))`nend`n")
+$c = Compile $apiSrc (Join-Path $out 'api.exe')
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'api.exe')
+    Check 'file/text API exit code' ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines 'file/text API' $r.Text @('true', 'true', 'hola mundo', '10', 'true', 'hola mundo!', '0', '11', 'hola mundo!', 'false')
+} else { Check 'file/text API compiles' $false $c.Text }
+
+Write-Host '== pointer print format (win-x64) =='
+$c = Compile (Join-Path $tests 'lang/ptr_format.lsg') (Join-Path $out 'ptr_format.exe')
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'ptr_format.exe')
+    Check 'pointer format exit code' ($r.Code -eq 0) "code=$($r.Code)"
+    Check 'pointer prints lowercase hex without 0x' ($r.Text -match '^[0-9a-f]{1,16}$') $r.Text
+} else { Check 'pointer format compiles' $false $c.Text }
+
 Write-Host '== vault: correctness and tampering =='
 $vaultOk = @('0', '0', '1', '1', '1', '-5', '-5', '-5', '-1', '-5')
 $c = Compile (Join-Path $tests 'vault/vault_ok.lsg') (Join-Path $out 'vault_ok.exe')
@@ -481,6 +511,9 @@ if ($c.Ok) {
             if ($bytes[$i] -eq 97 -and $bytes[$i + 1] -eq 98 -and $bytes[$i + 2] -eq 99) { $leak = $true }
         }
         Check 'vault: no plaintext password' (-not $leak) 'plaintext password found'
+    } else {
+        Check 'vault: LSGVAULT header' $false 'vault_ok.bin missing'
+        Check 'vault: no plaintext password' $false 'vault_ok.bin missing'
     }
 } else { Check 'vault_ok compiles' $false $c.Text }
 
@@ -547,7 +580,11 @@ $efi3 = Compile (Join-Path $root 'examples/arranque.lsg') (Join-Path $out 'arran
 Check 'uefi-x64 arranque example compiles' $efi3.Ok $efi3.Text
 $efi4 = Compile (Join-Path $tests 'security/sec_ffi_linux.lsg') (Join-Path $out 'ffi_uefi.efi') 'uefi-x64'
 Check 'uefi-x64 rejects foreign tasks' ((-not $efi4.Ok) -and ($efi4.Text -match 'win-x64')) $efi4.Text
-if ($efi.Ok -and (Test-Path $qemu) -and (Test-Path $fw)) {
+if (-not ($efi.Ok -and $efi2.Ok)) {
+    Check 'uefi boot prerequisite compiles' $false ($efi.Text + ' ' + $efi2.Text)
+} elseif (-not (Test-Path $qemu) -or -not (Test-Path $fw)) {
+    Write-Host '  SKIP: QEMU or edk2 firmware not installed; real UEFI boot checks not run'
+} else {
     $boot = Join-Path $out 'uefi_boot'
     New-Item -ItemType Directory -Force -Path (Join-Path $boot 'EFI/BOOT') | Out-Null
     Copy-Item (Join-Path $out 'uefi_input.efi') (Join-Path $boot 'EFI/BOOT/BOOTX64.EFI') -Force
@@ -587,7 +624,7 @@ if ($efi.Ok -and (Test-Path $qemu) -and (Test-Path $fw)) {
     if (Test-Path $log) { $text = (Get-Content $log -Raw).Replace([string][char]13, '') }
     Check 'uefi: writes to console' ($text -match 'Name\? ') ($text -replace $lf, ' | ')
     Check 'uefi: read_line reads the keyboard' ($text -match 'Hi hi len=2') ($text -replace $lf, ' | ')
-} else { Write-Host '  SKIP: no QEMU or edk2 firmware; real UEFI boot checks not run' }
+}
 
 # ---- orphan test guard ----
 # Every test file must be referenced by a table or a direct path in this

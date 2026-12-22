@@ -33,17 +33,21 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 
 Verified in this environment (Luasing 0.2.0):
 
-- `cargo build --release`: successful.
-- `cargo test --release`: 20 passed, 0 failed (19 library unit tests + 1
+- `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
+- `cargo test --release`: 20 checks passed, 0 failed (19 library unit tests + 1
   binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **331 passed, 0 failed** with
-  QEMU/EDK2 installed (329 passed without QEMU: the two real UEFI boot checks
-  are reported as SKIP).
-- Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): **310 passed, 0 failed**.
+- Windows/UEFI suite (`tests/run_tests.ps1`): **338 checks passed, 0 failed**
+  with QEMU/EDK2 installed (336 checks without QEMU: the two real UEFI boot
+  checks are reported as an explicit SKIP).
+- Linux suite (`tests/run_tests_linux.sh`): **413 checks passed, 0 failed**,
+  run natively on ubuntu-latest in CI and under WSL locally.
+- CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
+  windows-latest for pushes and pull requests, verifying the exact commit SHA
+  and building with `-D warnings`.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
-  `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
-  QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
+  `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg` on both suites;
+  a real QEMU/EDK2 boot of `uefi_input` (Windows suite with QEMU installed)
+  checks its console and `read_line` output.
 
 ## Quick start
 
@@ -707,12 +711,19 @@ Notes:
   Bypass -File tests/run_tests.ps1`). It compiles/runs language tests, security
   traps and messages, syntax tests, CLI checks, vault tests, FFI, examples,
   and UEFI compile/boot checks. Without QEMU/EDK2 it reports SKIP for the two
-  real-boot checks.
-- `tests/run_tests_linux.sh`: Linux/WSL flow (`bash tests/run_tests_linux.sh`).
-  It generates `linux-x64` ELF binaries and runs them natively, checking exit
-  codes and stdout/stderr separately with per-test timeouts. Both suites cover
-  the shared language programs, trap codes, compiler rejections, syntax tests,
-  `--triton` parity, CLI behavior, and examples.
+  real-boot checks; every other conditional check fails explicitly instead of
+  disappearing from the count.
+- `tests/run_tests_linux.sh`: Linux flow (`bash tests/run_tests_linux.sh`, from
+  any working directory; WSL locally, ubuntu-latest in CI). It generates
+  `linux-x64` ELF binaries and runs them natively with per-test timeouts (also
+  on compiler and CLI invocations). Outputs are compared byte for byte with
+  `cmp` against expected files; language tests also assert empty stderr, traps
+  assert the expected message text, and rejections assert exit code 1 with no
+  output file left behind. Both suites cover the shared language programs,
+  trap codes, compiler rejections, syntax tests, `--triton` parity against the
+  golden `tests/lang/triton_div.expected`, CLI behavior, and examples. The
+  Linux suite also runs the compile-limit programs, non-UTF-8 rejection and
+  UEFI compiles.
 - Both suites end with an orphan guard: every `tests/lang|security|syntax/*.lsg`
   must be referenced by a table or listed with an explicit exclusion reason,
   so a test that no runner executes fails the suite.

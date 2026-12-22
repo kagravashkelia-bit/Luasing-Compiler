@@ -1,6 +1,8 @@
 $ErrorActionPreference='Continue'
-$LSGC='C:\Users\tonyq\OneDrive\Escritorio\Luasing\target\x86_64-pc-windows-gnu\release\lsgc.exe'
-$base='C:\Users\tonyq\OneDrive\Escritorio\Luasing\eval'
+$root = Split-Path -Parent $PSScriptRoot
+$LSGC = Join-Path $root 'target\release\lsgc.exe'
+if (-not (Test-Path $LSGC)) { $LSGC = Join-Path $root 'target\x86_64-pc-windows-gnu\release\lsgc.exe' }
+$base = $PSScriptRoot
 function TimeCmd($cmd) {
     $sw=[Diagnostics.Stopwatch]::StartNew()
     Invoke-Expression $cmd | Out-Null

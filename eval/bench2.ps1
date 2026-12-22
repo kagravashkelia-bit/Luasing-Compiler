@@ -1,4 +1,4 @@
-$base='C:\Users\tonyq\OneDrive\Escritorio\Luasing\eval'
+$base = $PSScriptRoot
 foreach ($lang in @('lsg','c','go')) {
   Push-Location "$base\collatz\$lang"
   $exe = if ($lang -eq 'lsg') { '.\collatz_lsg.exe' } elseif ($lang -eq 'c') { '.\collatz_c.exe' } else { '.\collatz_go.exe' }

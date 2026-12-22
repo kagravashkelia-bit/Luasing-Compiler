@@ -1,0 +1,7 @@
+# Pointer printing: lowercase hex digits, no 0x prefix (checked by the
+# runners with a regex because the address itself varies per run).
+task main()
+    make p: pointer = malloc(16)
+    say(p)
+    free(p)
+end
