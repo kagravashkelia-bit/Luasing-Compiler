@@ -1,0 +1,7 @@
+task twice(n: integer) -> integer
+    give n * 2
+end
+make g: task(integer) -> integer = twice
+task main()
+    say(g(1))
+end

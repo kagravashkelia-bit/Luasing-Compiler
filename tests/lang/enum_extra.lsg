@@ -1,0 +1,19 @@
+enum Color
+    red = 10
+    blue = 20
+end
+
+task main()
+    make c: Color = Color.blue
+    say(c)
+    make d: Color = 123
+    say(d)
+    match c
+    case 10
+        say("red")
+    case 20, 30
+        say("blue")
+    otherwise
+        say("other")
+    end
+end

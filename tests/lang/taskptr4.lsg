@@ -1,0 +1,16 @@
+# A valid four-parameter task-pointer type still compiles and calls.
+task combine(a: integer, b: integer, c: integer, d: integer) -> integer
+    give a + b + c + d
+end
+
+task call4(f: task(integer, integer, integer, integer) -> integer) -> integer
+    give f(1, 2, 3, 4)
+end
+
+task main()
+    make f: task(integer, integer, integer, integer) -> integer = combine
+    say(f(10, 20, 30, 40))
+    say(call4(combine))
+    make g: task() -> nothing = null
+    say(g == null)
+end

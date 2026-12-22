@@ -248,16 +248,6 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             let rhs_const = self.const_int_checked(rhs);
             let lhs_const = self.const_int_checked(lhs);
-            let emit_cmp_imm = |asm: &mut Asm, reg: Reg, k: i64| {
-                if (-128..=127).contains(&k) {
-                    asm.cmp_ri8(reg, k);
-                } else if k >= i32::MIN as i64 && k <= i32::MAX as i64 {
-                    asm.cmp_ri(reg, k);
-                } else {
-                    asm.mov_ri(Reg::R8, k);
-                    asm.cmp_rr(reg, Reg::R8);
-                }
-            };
             if let Some(k) = rhs_const {
                 // Folded constant variable (e.g. `const limit = 100`): the
                 // compile-time value is what the program reads, not any
@@ -265,18 +255,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 let folded_var = matches!(lhs, Expr::Var(n, _) if self.fold_int(n).is_some());
                 if folded_var {
                     self.c.asm.mov_ri(Reg::Rax, k);
-                    emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
+                    super::emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
                     self.c.asm.jcc(cond_false, target);
                     return Ok(true);
                 }
                 let _ = self.compile_expr(lhs)?;
-                emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
+                super::emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
                 self.c.asm.jcc(cond_false, target);
                 return Ok(true);
             }
             if let Some(k) = lhs_const {
                 let _ = self.compile_expr(rhs)?;
-                emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
+                super::emit_cmp_imm(&mut self.c.asm, Reg::Rax, k);
                 let jf = match op {
                     BinOp::Lt => Cond::Le,
                     BinOp::Le => Cond::L,
@@ -384,11 +374,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         );
                     }
                 }
-                if (-128..=127).contains(&k) {
-                    self.c.asm.cmp_ri8(a, k);
-                } else {
-                    self.c.asm.cmp_ri(a, k);
-                }
+                super::emit_cmp_imm(&mut self.c.asm, a, k);
                 self.c.asm.jcc(cond_false, target);
             }
             (None, Some(b), Some(k), _) => {
@@ -431,11 +417,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         );
                     }
                 }
-                if (-128..=127).contains(&k) {
-                    self.c.asm.cmp_ri8(b, k);
-                } else {
-                    self.c.asm.cmp_ri(b, k);
-                }
+                super::emit_cmp_imm(&mut self.c.asm, b, k);
                 self.c.asm.jcc(jf, target);
             }
             (Some(a), None, _, None) => {

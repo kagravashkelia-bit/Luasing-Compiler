@@ -51,13 +51,41 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
     let line = &source[line_start..line_end];
     let col = source[line_start..start].chars().count() + 1;
     let mark_len = source[start..end].chars().count().max(1);
-    let visible_line: String = line.chars().take(240).collect();
-    let display_col = col.min(visible_line.chars().count().saturating_add(1));
-    // Never draw carets past the end of the displayed line, and keep very
-    // long spans readable.
-    let room = visible_line
-        .chars()
-        .count()
+    // Window of about 120 characters around the error, with ellipses when the
+    // line is longer. Never dump a multi-megabyte line into a diagnostic.
+    const WINDOW: usize = 120;
+    let line_chars = line.chars().count();
+    let col0 = (col - 1).min(line_chars);
+    let mut vis_start = 0usize;
+    let mut prefix_dots = false;
+    let mut suffix_dots = false;
+    if line_chars > WINDOW {
+        if col0 <= 50 {
+            vis_start = 0;
+            suffix_dots = true;
+        } else if col0 + 50 >= line_chars {
+            vis_start = line_chars - WINDOW;
+            prefix_dots = true;
+        } else {
+            vis_start = col0 - 50;
+            prefix_dots = true;
+            suffix_dots = true;
+        }
+    }
+    let take_n = (line_chars - vis_start).min(WINDOW);
+    let mut visible_line = String::new();
+    if prefix_dots {
+        visible_line.push_str("...");
+    }
+    visible_line.extend(line.chars().skip(vis_start).take(take_n));
+    if suffix_dots {
+        visible_line.push_str("...");
+    }
+    let prefix_cols = if prefix_dots { 3 } else { 0 };
+    let display_col = prefix_cols + col0.saturating_sub(vis_start) + 1;
+    let visible_len = visible_line.chars().count();
+    let display_col = display_col.min(visible_len.saturating_add(1));
+    let room = visible_len
         .saturating_sub(display_col.saturating_sub(1))
         .max(1);
     let carets = mark_len.min(40).min(room);
@@ -97,7 +125,14 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     let quoted = first_quoted(message);
 
     // The lexer's keyword hints already name the replacement:
-    // "use 'var' to declare a variable" on the token `let`.
+    // "use 'make' to declare a variable" on the token `let`.
+    if let Some(token) = token {
+        if let Some(hint) = crate::lexer::old_keyword_hint(token) {
+            if let Some(replacement) = first_quoted(hint) {
+                return Some(format!("replace `{token}` with `{replacement}`"));
+            }
+        }
+    }
     if lower.starts_with("use '") {
         if let (Some(replacement), Some(token)) = (quoted, token) {
             if token != replacement {
@@ -120,7 +155,7 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
             .filter(|n| !n.is_empty())
             .unwrap_or("the function");
         return Some(format!(
-            "define `fn {name}(...)` before calling it, or check the spelling"
+            "define `task {name}(...)` before calling it, or check the spelling"
         ));
     }
 
@@ -176,7 +211,7 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         );
     }
     if lower.contains("not mutable") {
-        return Some("add `mut` to the parameter declaration: `fn f(mut name: type)`".to_string());
+        return Some("add `mut` to the parameter declaration (`task f(mut name: type)`), or declare a local with `make` instead of `const`".to_string());
     }
     if lower.contains("is 'constant'") || lower.contains("it is declared 'const'") {
         return Some("declare it with its type (without `const`) if it must change".to_string());
@@ -187,8 +222,8 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     if lower.contains("duplicate parameter") {
         return Some("rename one of the parameters".to_string());
     }
-    if lower.contains("missing 'function main'") {
-        return Some("add `fn main()` with a body that ends in `end`".to_string());
+    if lower.contains("missing 'task main'") {
+        return Some("add `task main()` with a body that ends in `end`".to_string());
     }
     if lower.contains("main cannot take parameters") {
         return Some(
@@ -252,7 +287,7 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         return Some("reduce the nesting; the compiler limit is 96 levels".to_string());
     }
     if lower.contains("has no functions") {
-        return Some("add at least `fn main()`".to_string());
+        return Some("add at least `task main()`".to_string());
     }
     if lower.contains("reserved") {
         return Some("rename it; built-in names cannot be redefined".to_string());
@@ -301,6 +336,9 @@ fn closest_name(source: &str, needle: Option<&str>) -> Option<String> {
     let mut seen = std::collections::HashSet::new();
     for word in source.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
         if word.len() < 3 || word == needle || !seen.insert(word) {
+            continue;
+        }
+        if word.len().abs_diff(needle.len()) > 2 {
             continue;
         }
         let distance = levenshtein(needle, word);
@@ -359,7 +397,7 @@ mod tests {
     #[test]
     fn suggests_a_replacement_for_keyword_hints() {
         let source = "let x: integer = 1\n";
-        let out = format_error(source, Span::new(0, 3), "use 'var' to declare a variable");
-        assert!(out.contains("help: replace `let` with `var`"));
+        let out = format_error(source, Span::new(0, 3), "use 'make' to declare a variable");
+        assert!(out.contains("help: replace `let` with `make`"));
     }
 }

@@ -16,6 +16,9 @@ pub struct DataSection {
     pub data: Vec<u8>,
     pub bss_size: usize,
     labels: HashMap<String, (Section, usize)>,
+    max_align_rdata: usize,
+    max_align_data: usize,
+    max_align_bss: usize,
 }
 
 impl DataSection {
@@ -39,8 +42,19 @@ impl DataSection {
         Ok(())
     }
 
+    pub fn max_align(&self, sec: Section) -> usize {
+        match sec {
+            Section::Rdata => self.max_align_rdata,
+            Section::Data => self.max_align_data,
+            Section::Bss => self.max_align_bss,
+        }
+    }
+
     pub fn add_rdata(&mut self, label: &str, bytes: &[u8], align: usize) -> Result<(), String> {
         let align = align.max(1);
+        if align > self.max_align_rdata {
+            self.max_align_rdata = align;
+        }
         while self.rdata.len() % align != 0 {
             self.rdata.push(0);
         }
@@ -51,6 +65,9 @@ impl DataSection {
 
     pub fn add_data(&mut self, label: &str, bytes: &[u8], align: usize) -> Result<(), String> {
         let align = align.max(1);
+        if align > self.max_align_data {
+            self.max_align_data = align;
+        }
         while self.data.len() % align != 0 {
             self.data.push(0);
         }
@@ -64,6 +81,9 @@ impl DataSection {
             return Err("zero-size bss reservation".to_string());
         }
         let align = align.max(1);
+        if align > self.max_align_bss {
+            self.max_align_bss = align;
+        }
         while (self.bss_size) % align != 0 {
             self.bss_size += 1;
         }
@@ -74,6 +94,14 @@ impl DataSection {
             .ok_or_else(|| "bss demasiado grande".to_string())?;
         self.register(label, Section::Bss, off)?;
         Ok(off)
+    }
+
+    /// Reserve `label` in `.bss` unless an earlier helper already did.
+    pub fn ensure_bss(&mut self, label: &str, size: usize, align: usize) -> Result<usize, String> {
+        if let Some((Section::Bss, off)) = self.labels.get(label) {
+            return Ok(*off);
+        }
+        self.add_bss(label, size, align)
     }
 
     pub fn ensure_reloc_token(&mut self) -> Result<(), String> {
@@ -149,6 +177,8 @@ pub fn build(
     const RELOC_GAP: usize = 16;
     let reloc_off_in_data = align_up(data.data.len(), 8);
     let initialized_len = reloc_off_in_data + RELOC_GAP;
+    let bss_align = data.max_align(Section::Bss).max(1);
+    let bss_start_off = align_up(initialized_len, bss_align);
 
     let headers_size = 0x200usize;
     let text_rva = 0x1000u64;
@@ -158,12 +188,12 @@ pub fn build(
     let rdata_raw_off = align_up(text_raw_off + text_raw_size, 0x200);
     let rdata_raw_size = align_up(rdata_total_len, 0x200);
     let data_rva = align_up_u64(rdata_rva + rdata_total_len as u64, 0x1000);
-    let data_virtual_size = initialized_len + data.bss_size;
+    let data_virtual_size = bss_start_off + data.bss_size;
     let data_raw_off = align_up(rdata_raw_off + rdata_raw_size, 0x200);
     let data_raw_size = align_up(initialized_len, 0x200);
     let reloc_rva = data_rva + reloc_off_in_data as u64;
 
-    let extra_gap = initialized_len - data.data.len();
+    let extra_gap = bss_start_off - data.data.len();
     let external = data.external_symbols(data_rva, rdata_rva, extra_gap);
     let mut iat_rvas: HashMap<(String, String), u64> = HashMap::new();
     for (dll, funcs) in &imports {
@@ -264,7 +294,8 @@ pub fn build(
     };
     let dll_chars: u16 = match target {
         Target::WinX64 => 0x0160,
-        Target::UefiX64 => 0x0000,
+        // DYNAMIC_BASE: the code is position independent (RIP-relative).
+        Target::UefiX64 => 0x0040,
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let (os_major, os_minor, sub_major, sub_minor) = match target {
@@ -520,4 +551,46 @@ fn write_section(
     put_u16(image, off + 32, 0);
     put_u16(image, off + 34, 0);
     put_u32(image, off + 36, characteristics);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Target;
+
+    /// Scan the generated `.text` for `mov r64, imm64` instructions whose
+    /// immediate looks like an absolute image virtual address. The image is
+    /// relocatable, so every internal address must be RIP-relative.
+    #[test]
+    fn generated_code_has_no_absolute_image_va_immediates() {
+        let source = "task main()\n    make s: text = \"hello\"\n    say(s)\nend\n";
+        for target in [Target::WinX64, Target::UefiX64] {
+            let image = crate::compile_source(source, target, false).unwrap();
+            let pe_off = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
+            let opt = pe_off + 4 + 20;
+            let image_base = u64::from_le_bytes(image[opt + 24..opt + 32].try_into().unwrap());
+            let size_of_image =
+                u32::from_le_bytes(image[opt + 56..opt + 60].try_into().unwrap()) as u64;
+            let text_raw = 0x200usize;
+            let text_len = u32::from_le_bytes(image[opt + 4..opt + 8].try_into().unwrap()) as usize;
+            let code = &image[text_raw..text_raw + text_len.min(image.len() - text_raw)];
+            let mut i = 0usize;
+            while i + 10 <= code.len() {
+                let rex = code[i];
+                let op = code[i + 1];
+                if (rex & 0xf8) == 0x48 && (0xb8..=0xbf).contains(&op) {
+                    let imm = u64::from_le_bytes(code[i + 2..i + 10].try_into().unwrap());
+                    if imm >= image_base && imm < image_base + size_of_image {
+                        panic!(
+                            "absolute image VA {imm:#x} in a mov immediate for {:?}",
+                            target
+                        );
+                    }
+                    i += 10;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
 }

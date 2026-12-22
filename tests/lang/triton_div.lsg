@@ -1,0 +1,66 @@
+# Division/remainder sweep with a runtime dividend and constant divisors.
+# Compiled both with and without --triton; the two outputs must match.
+task sweep(x: integer)
+    say(x / 3)
+    say(x % 3)
+    say(x / -3)
+    say(x % -3)
+    say(x / 7)
+    say(x % 7)
+    say(x / -7)
+    say(x % -7)
+    say(x / 10)
+    say(x % 10)
+    say(x / 1000000)
+    say(x % 1000000)
+    say(x / 5000000000)
+    say(x % 5000000000)
+    say(x / -5000000000)
+    say(x % -5000000000)
+    say(x / 4611686018427387904)
+    say(x % 4611686018427387904)
+    say(x / 15)
+    say(x % 15)
+end
+
+task compound(x: integer)
+    make a: integer = x
+    a /= -3
+    say(a)
+    make b: integer = x
+    b %= -3
+    say(b)
+    make c: integer = x
+    c /= 5000000000
+    say(c)
+    make d: integer = x
+    d %= 5000000000
+    say(d)
+    make e: integer = x
+    e /= -5000000000
+    say(e)
+    make f: integer = x
+    f %= -5000000000
+    say(f)
+    make g: integer = x
+    g /= 15
+    say(g)
+    make h: integer = x
+    h %= 15
+    say(h)
+end
+
+task main()
+    sweep(-9223372036854775808)
+    sweep(9223372036854775807)
+    sweep(-100)
+    sweep(100)
+    sweep(0)
+    sweep(-1)
+    compound(-9223372036854775808)
+    compound(9223372036854775807)
+    compound(-100)
+    compound(100)
+    compound(0)
+    compound(-1)
+end

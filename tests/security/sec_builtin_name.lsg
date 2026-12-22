@@ -1,4 +1,4 @@
-task write(s: text)
+task say(s: text)
 end
 
 task main()

@@ -1,0 +1,9 @@
+task raise(mut x: integer)
+    x = x + 100
+end
+
+task main()
+    make a: integer[4] = zero
+    raise(a[100])
+    say(a[100])
+end

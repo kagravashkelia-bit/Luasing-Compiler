@@ -1,0 +1,8 @@
+make c: integer = 0
+task main()
+    c += 1
+    say(c)
+    when c < 3
+        main()
+    end
+end

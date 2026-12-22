@@ -1,0 +1,124 @@
+# 60 nested 'when' blocks must compile: block nesting counts once per block.
+task main()
+    when true
+        when true
+            when true
+                when true
+                    when true
+                        when true
+                            when true
+                                when true
+                                    when true
+                                        when true
+                                            when true
+                                                when true
+                                                    when true
+                                                        when true
+                                                            when true
+                                                                when true
+                                                                    when true
+                                                                        when true
+                                                                            when true
+                                                                                when true
+                                                                                    when true
+                                                                                        when true
+                                                                                            when true
+                                                                                                when true
+                                                                                                    when true
+                                                                                                        when true
+                                                                                                            when true
+                                                                                                                when true
+                                                                                                                    when true
+                                                                                                                        when true
+                                                                                                                            when true
+                                                                                                                                when true
+                                                                                                                                    when true
+                                                                                                                                        when true
+                                                                                                                                            when true
+                                                                                                                                                when true
+                                                                                                                                                    when true
+                                                                                                                                                        when true
+                                                                                                                                                            when true
+                                                                                                                                                                when true
+                                                                                                                                                                    when true
+                                                                                                                                                                        when true
+                                                                                                                                                                            when true
+                                                                                                                                                                                when true
+                                                                                                                                                                                    when true
+                                                                                                                                                                                        when true
+                                                                                                                                                                                            when true
+                                                                                                                                                                                                when true
+                                                                                                                                                                                                    when true
+                                                                                                                                                                                                        when true
+                                                                                                                                                                                                            when true
+                                                                                                                                                                                                                when true
+                                                                                                                                                                                                                    when true
+                                                                                                                                                                                                                        when true
+                                                                                                                                                                                                                            when true
+                                                                                                                                                                                                                                when true
+                                                                                                                                                                                                                                    when true
+                                                                                                                                                                                                                                        when true
+                                                                                                                                                                                                                                            when true
+                                                                                                                                                                                                                                                when true
+                                                                                                                                                                                                                                                    say(42)
+                                                                                                                                                                                                                                                end
+                                                                                                                                                                                                                                            end
+                                                                                                                                                                                                                                        end
+                                                                                                                                                                                                                                    end
+                                                                                                                                                                                                                                end
+                                                                                                                                                                                                                            end
+                                                                                                                                                                                                                        end
+                                                                                                                                                                                                                    end
+                                                                                                                                                                                                                end
+                                                                                                                                                                                                            end
+                                                                                                                                                                                                        end
+                                                                                                                                                                                                    end
+                                                                                                                                                                                                end
+                                                                                                                                                                                            end
+                                                                                                                                                                                        end
+                                                                                                                                                                                    end
+                                                                                                                                                                                end
+                                                                                                                                                                            end
+                                                                                                                                                                        end
+                                                                                                                                                                    end
+                                                                                                                                                                end
+                                                                                                                                                            end
+                                                                                                                                                        end
+                                                                                                                                                    end
+                                                                                                                                                end
+                                                                                                                                            end
+                                                                                                                                        end
+                                                                                                                                    end
+                                                                                                                                end
+                                                                                                                            end
+                                                                                                                        end
+                                                                                                                    end
+                                                                                                                end
+                                                                                                            end
+                                                                                                        end
+                                                                                                    end
+                                                                                                end
+                                                                                            end
+                                                                                        end
+                                                                                    end
+                                                                                end
+                                                                            end
+                                                                        end
+                                                                    end
+                                                                end
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end

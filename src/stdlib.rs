@@ -108,12 +108,18 @@ make c: integer = s[i]
 end
 
 task to_char(c: integer) -> text
+    when c <= 0
+        give ""
+    end
+    when c >= 55296 && c <= 57343
+        give ""
+    end
+    when c > 1114111
+        give ""
+    end
 make b: bytes[8] = zero
 make n: integer = 0
 make v: integer = c
-    when v < 0
-        v = 0
-    end
     when v < 128
         b[0] = v
         n = 1

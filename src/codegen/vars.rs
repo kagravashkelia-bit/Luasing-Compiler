@@ -192,10 +192,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             .mov_rm(reg, Mem::base(Reg::Rbp, -(offset as i32)));
     }
 
-    /// Scratch registers for expression temporaries. In real functions they
-    /// are callee-saved and saved once in the prologue (so they survive
-    /// calls made while an expression is in flight); in the unit test they
-    /// are used directly without a prologue.
+    /// Scratch registers for expression temporaries. Real functions use the
+    /// volatile R10/R11: the fast paths only lower call-free pure integer
+    /// trees, so no call happens while a temporary is live. The unit-test
+    /// helper sets `pin_temps` to use other registers because its expected
+    /// instruction sequences rely on R10/R11 being free as scratch.
     pub(crate) fn expr_reg(&mut self, slot: usize) -> Reg {
         if self.pin_temps {
             [Reg::Rdi, Reg::Rsi, Reg::R12, Reg::R13][slot]
@@ -207,20 +208,51 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// Read a variable into `reg`. Pinned variables come from their register
     /// (one mov, no memory traffic); everything else from its stack slot.
     /// `folded` literal reads are handled by the caller before this.
+    /// Normalize a boolean value in `reg` so any non-zero byte becomes 1.
+    pub(crate) fn normalize_bool_reg(&mut self, reg: Reg) {
+        let zero = self.c.next_label("bool_zero");
+        let done = self.c.next_label("bool_done");
+        self.c.asm.test_rr(reg, reg);
+        self.c.asm.jcc(Cond::E, &zero);
+        self.c.asm.mov_ri(reg, 1);
+        self.c.asm.jmp_label(&done);
+        self.c.asm.label(&zero);
+        self.c.asm.xor_rr(reg, reg);
+        self.c.asm.label(&done);
+    }
+
     pub(crate) fn load_var(&mut self, var: &VarInfo, reg: Reg) {
+        if let Some(label) = &var.const_label {
+            if matches!(var.ty, Type::Ptr(_) | Type::Str) {
+                self.c.asm.mov_rm(reg, Mem::rip(label));
+                return;
+            }
+        }
         if var.param_out {
             // The slot holds the pointer the caller passed: read through it.
             // R11 is scratch here; R8 must be preserved because compound
             // assignments keep the right-hand side there.
             let scratch = if reg == Reg::R11 { Reg::R8 } else { Reg::R11 };
             self.load_slot(var.offset, scratch);
-            self.c.asm.mov_rm(reg, Mem::base(scratch, 0));
+            if var.ty == Type::Bool {
+                self.c.asm.movzx_rm8(reg, Mem::base(scratch, 0));
+                self.normalize_bool_reg(reg);
+            } else {
+                self.c.asm.mov_rm(reg, Mem::base(scratch, 0));
+            }
             return;
         }
         match var.reg {
             Some(r) if r != reg => self.c.asm.mov_rr(reg, r),
             Some(_) => {}
-            None => self.load_slot(var.offset, reg),
+            None => {
+                if var.ty == Type::Bool {
+                    self.c.asm.movzx_rm8(reg, Mem::base(Reg::Rbp, -(var.offset as i32)));
+                    self.normalize_bool_reg(reg);
+                } else {
+                    self.load_slot(var.offset, reg);
+                }
+            }
         }
     }
 

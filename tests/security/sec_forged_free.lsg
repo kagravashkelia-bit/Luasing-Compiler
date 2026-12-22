@@ -1,0 +1,10 @@
+task main()
+    make p: pointer = malloc(64)
+    free(p)
+    make q: pointer[integer] = p as pointer[integer]
+    q[-1] = 1280526152
+    free(p)
+    make a: pointer = malloc(64)
+    make b: pointer = malloc(64)
+    say(a == b)
+end

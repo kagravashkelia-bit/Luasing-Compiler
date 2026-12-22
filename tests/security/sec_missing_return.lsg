@@ -1,0 +1,8 @@
+task f(x: integer) -> integer
+    when x > 0
+        give 1
+    end
+end
+task main()
+    say(f(1))
+end

@@ -1,0 +1,24 @@
+# A 15 MiB record definition is accepted; a global zero of it uses .bss only.
+record Big15
+    f0: bytes[1048576]
+    f1: bytes[1048576]
+    f2: bytes[1048576]
+    f3: bytes[1048576]
+    f4: bytes[1048576]
+    f5: bytes[1048576]
+    f6: bytes[1048576]
+    f7: bytes[1048576]
+    f8: bytes[1048576]
+    f9: bytes[1048576]
+    f10: bytes[1048576]
+    f11: bytes[1048576]
+    f12: bytes[1048576]
+    f13: bytes[1048576]
+    f14: bytes[1048576]
+end
+
+make g: Big15 = zero
+
+task main()
+    say(sizeof(Big15))
+end

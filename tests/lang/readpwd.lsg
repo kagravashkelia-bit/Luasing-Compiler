@@ -1,0 +1,6 @@
+task main()
+    make b: bytes[64] = zero
+    make n: integer = read_password(b)
+    say(n)
+    say(to_text(b))
+end

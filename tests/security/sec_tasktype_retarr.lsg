@@ -1,0 +1,4 @@
+task main()
+    make f: task(integer) -> bytes[16] = null
+    say(f == null)
+end

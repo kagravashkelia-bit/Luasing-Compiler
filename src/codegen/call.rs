@@ -126,6 +126,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     }
 
     pub(crate) fn compile_call(&mut self, name: &str, args: &[Expr], span: Span) -> Result<Type, String> {
+        if name == "main" {
+            return Err(self.c.err(span, "main cannot be called from the program"));
+        }
         if matches!(name, "print" | "println" | "show" | "say" | "eprint" | "eprintln") {
             return self.compile_print(name, args, span);
         }
@@ -206,6 +209,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             self.c.used.insert(b);
             if matches!(b, Builtin::Free | Builtin::Realloc) {
                 self.c.traps.insert(TrapKind::BadFree);
+            }
+            if matches!(b, Builtin::Abs) {
+                self.c.traps.insert(TrapKind::Overflow);
             }
             if matches!(
                 b,
@@ -354,16 +360,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             None
         };
         self.call_label(&sig.label);
-        if let Some(off) = ret_off {
-            self.c
-                .asm
-                .lea(Reg::Rax, Mem::base(Reg::Rbp, -(off as i32)));
-            return Ok(sig.ret.clone());
-        }
         // A `mut` scalar parameter is written through the address we passed,
         // but a pinned variable keeps its value only in its register, so the
         // register would still hold the pre-call value. Reload it from its
-        // slot, which is where the callee wrote.
+        // slot, which is where the callee wrote. This must run for every
+        // return type, including record-returning calls.
         for i in 0..args.len() {
             if !(sig.mut_params[i] && !sig.params[i].is_array()) {
                 continue;
@@ -376,6 +377,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     }
                 }
             }
+        }
+        if let Some(off) = ret_off {
+            self.c
+                .asm
+                .lea(Reg::Rax, Mem::base(Reg::Rbp, -(off as i32)));
         }
         Ok(sig.ret.clone())
     }
@@ -398,6 +404,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ),
             ));
         }
+        // The callee is resolved before any argument is evaluated: an
+        // argument that reassigns the pointer must not change who gets called.
+        self.load_var(var, Reg::Rax);
+        self.emit_null_check(Reg::Rax);
+        self.push_reg(Reg::Rax, span)?;
         for (i, a) in args.iter().enumerate() {
             if let Type::Struct(_, _) = params[i] {
                 let ty = self.record_source_addr(a)?;
@@ -433,11 +444,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             self.push_rax(a.span())?;
         }
-        self.load_var(var, Reg::Rax);
         let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
         for i in (0..args.len()).rev() {
             self.pop_reg(regs[i], span)?;
         }
+        self.pop_reg(Reg::Rax, span)?;
         let ret_off = if let Type::Struct(_, size) = ret {
             let off = self.alloc_array(*size, span)?;
             self.c
@@ -481,9 +492,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// literal or an arbitrary expression would leave nothing to write back
     /// into, so those are rejected with a message that says why.
     pub(crate) fn compile_out_arg(&mut self, a: &Expr, want: &Type, i: usize) -> Result<(), String> {
+        let source = self.c.source;
         let check = |t: Type, span: Span| -> Result<(), String> {
             if !Self::assignable(&t, want) {
-                return Err(self.c.err(
+                return Err(crate::diag::format_error(
+                    source,
                     span,
                     &format!(
                         "argument {}: expected {} but got {}",
@@ -543,6 +556,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     // slot, so any constant folding or register-only copy has
                     // to be undone first: the slot must hold the live value.
                     self.materialize_for_out(name, &var);
+                    self.demote_pinned(name);
                     self.c
                         .asm
                         .lea(Reg::Rax, Mem::base(Reg::Rbp, -(var.offset as i32)));
@@ -556,7 +570,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ..
             } => {
                 let var = self
-                    .lookup(name)
+                    .lookup_index_var(name)
                     .ok_or_else(|| self.c.err(*span, &format!("undeclared variable: {name}")))?;
                 if !var.ty.is_array() {
                     return Err(self.c.err(*span, &format!("{name} is not an array")));
@@ -573,11 +587,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     ));
                 }
                 self.compile_expr(index)?;
+                self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                 self.bounds_check(match var.ty {
                     Type::IntArray(n) | Type::Array(n) => n,
                     Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str | Type::Ptr(_) | Type::Byte | Type::Struct(_, _) | Type::Fn(_, _) => unreachable!(),
                 });
-                self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                 self.array_base(&var, Reg::Rax);
                 self.c.asm.lea(Reg::Rax, Mem::index(Reg::Rax, Reg::Rcx, 8, 0));
                 Ok(())

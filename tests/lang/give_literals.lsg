@@ -1,0 +1,38 @@
+# Every literal start accepted by primary() must also be accepted after 'give'.
+task gi() -> integer
+    give 42
+end
+
+task gr() -> real
+    give 1.5
+end
+
+task gr_neg() -> real
+    give -1.5
+end
+
+task gb() -> boolean
+    give true
+end
+
+task gt() -> text
+    give "hi"
+end
+
+task gtpl() -> text
+    give """v={1 + 2}"""
+end
+
+task gn() -> pointer
+    give null
+end
+
+task main()
+    say(gi())
+    say(gr())
+    say(gr_neg())
+    say(gb())
+    say(gt())
+    say(gtpl())
+    say(gn() == null)
+end

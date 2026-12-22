@@ -118,25 +118,63 @@ pub fn compile_file_with_warnings(
             input.display()
         ));
     }
-    let source = std::fs::read_to_string(input)
+    const MAX_SOURCE: u64 = 8 * 1024 * 1024;
+    if metadata.len() > MAX_SOURCE {
+        return Err(format!(
+            "{}: source file exceeds the 8 MiB limit",
+            input.display()
+        ));
+    }
+    let file = std::fs::File::open(input)
         .map_err(|e| format!("could not read {}: {e}", input.display()))?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(MAX_SOURCE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
+    if bytes.len() as u64 > MAX_SOURCE {
+        return Err(format!(
+            "{}: source file exceeds the 8 MiB limit",
+            input.display()
+        ));
+    }
+    let source = String::from_utf8(bytes)
+        .map_err(|_| format!("{} is not valid UTF-8", input.display()))?;
     let (image, warnings) = compile_source_with_warnings(&source, target, triton)?;
-    std::fs::write(output, &image)
-        .map_err(|e| format!("could not write {}: {e}", output.display()))?;
-
+    // Write to a temporary file in the destination directory, then rename it
+    // over the target so an existing output is never truncated on failure.
+    let file_name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "lsgc-out".to_string());
+    let tmp = output.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, &image) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", output.display()));
+    }
     #[cfg(unix)]
     if target == Target::LinuxX64 {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(output)
-            .map_err(|e| format!("could not inspect {}: {e}", output.display()))?
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(output, permissions).map_err(|e| {
-            format!(
-                "could not set executable permissions on {}: {e}",
-                output.display()
-            )
-        })?;
+        let result = std::fs::metadata(&tmp)
+            .map_err(|e| format!("could not inspect {}: {e}", output.display()))
+            .and_then(|m| {
+                let mut permissions = m.permissions();
+                permissions.set_mode(0o755);
+                std::fs::set_permissions(&tmp, permissions).map_err(|e| {
+                    format!(
+                        "could not set executable permissions on {}: {e}",
+                        output.display()
+                    )
+                })
+            });
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, output) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", output.display()));
     }
 
     Ok(warnings)

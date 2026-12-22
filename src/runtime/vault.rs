@@ -82,7 +82,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -24));
         self.asm.mov_rm(Reg::R9, Mem::base(Reg::Rbp, -32));
         self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 16);
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 40), 100000);
+        // iterations come from the caller (header version field for login).
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, 48));
+        self.asm.mov_mr(Mem::base(Reg::Rsp, 40), Reg::Rax);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
         self.asm.mov_mr(Mem::base(Reg::Rsp, 48), Reg::Rax);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 56), 32);
@@ -233,6 +235,8 @@ impl<'a> RuntimeGen<'a> {
         self.ensure("__rt_derive_key")?;
         self.ensure("__rt_gcm")?;
         self.ensure("__rt_write_entire_file")?;
+        self.ensure("__rt_strlen_bytes")?;
+        self.ensure("__rt_alloc")?;
         self.asm.label("__rt_vault_create");
         self.prologue(512);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
@@ -271,8 +275,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::L, "__rt_vault_create_rng_fail");
         self.asm.mov_ri(Reg::R11, 0x544C55415647534C);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -160), Reg::R11);
-        self.asm.mov_mem32_imm(Mem::base(Reg::Rbp, -152), 1);
-        self.asm.mov_mem32_imm(Mem::base(Reg::Rbp, -148), 0);
+        self.asm.mov_mem32_imm(Mem::base(Reg::Rbp, -152), 2);
+        self.asm.mov_mem32_imm(Mem::base(Reg::Rbp, -148), 600_000);
         self.asm.lea(Reg::Rcx, Mem::base(Reg::Rbp, -144));
         self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -280));
         self.asm.mov_ri(Reg::R8, 16);
@@ -286,6 +290,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.add_ri(Reg::Rdx, 1);
         self.asm.lea(Reg::R8, Mem::base(Reg::Rbp, -280));
         self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -264));
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 600_000);
         self.asm.call_label("__rt_derive_key");
         self.asm.test_eax();
         self.asm.jcc(Cond::L, "__rt_vault_create_derive_fail");
@@ -304,23 +309,69 @@ impl<'a> RuntimeGen<'a> {
         self.asm.call_label("__rt_gcm");
         self.asm.test_eax();
         self.asm.jcc(Cond::L, "__rt_vault_create_gcm_fail");
+        // Write to path + ".tmp", then atomically replace the target.
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
+        self.asm.call_label("__rt_strlen_bytes");
+        self.asm.add_ri(Reg::Rax, 5);
+        self.asm.call_label("__rt_alloc");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -400), Reg::Rax);
+        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -400));
+        self.asm.mov_rm(Reg::R9, Mem::base(Reg::Rbp, -8));
+        self.asm.xor_rr(Reg::R10, Reg::R10);
+        self.asm.label("__rt_vault_tmp_copy");
+        self.asm
+            .movzx_rm8(Reg::R11, Mem::index(Reg::R9, Reg::R10, 1, 0));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, "__rt_vault_tmp_done");
+        self.asm
+            .mov_mr_byte(Mem::index(Reg::R8, Reg::R10, 1, 0), Reg::R11);
+        self.asm.inc_r(Reg::R10);
+        self.asm.jmp_label("__rt_vault_tmp_copy");
+        self.asm.label("__rt_vault_tmp_done");
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 46);
+        self.asm.inc_r(Reg::R10);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 116);
+        self.asm.inc_r(Reg::R10);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 109);
+        self.asm.inc_r(Reg::R10);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 112);
+        self.asm.inc_r(Reg::R10);
+        self.asm
+            .mov_mem8_imm(Mem::index(Reg::R8, Reg::R10, 1, 0), 0);
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -400));
         self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -160));
         self.asm.mov_ri(Reg::R8, 124);
         self.asm.call_label("__rt_write_entire_file");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -168), Reg::Rax);
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, "__rt_vault_create_wipe");
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -400));
+        self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -8));
+        self.asm.mov_ri(Reg::R8, 1); // MOVEFILE_REPLACE_EXISTING
+        self.call_import("kernel32.dll", "MoveFileExA");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_vault_create_rename_fail");
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), 0);
+        self.asm.jmp_label("__rt_vault_create_wipe");
+        self.asm.label("__rt_vault_create_rename_fail");
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -3);
         self.asm.jmp_label("__rt_vault_create_wipe");
         self.asm.label("__rt_vault_create_bad_len");
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -5);
         self.asm.jmp_label("__rt_vault_create_done");
         self.asm.label("__rt_vault_create_rng_fail");
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -6);
-        self.asm.jmp_label("__rt_vault_create_done");
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -7);
+        self.asm.jmp_label("__rt_vault_create_wipe");
         self.asm.label("__rt_vault_create_derive_fail");
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -7);
         self.asm.jmp_label("__rt_vault_create_wipe");
         self.asm.label("__rt_vault_create_gcm_fail");
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -8);
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -7);
         self.asm.label("__rt_vault_create_wipe");
         self.asm.lea(Reg::Rcx, Mem::base(Reg::Rbp, -232));
         self.asm.mov_ri(Reg::Rdx, 64);
@@ -371,9 +422,22 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_ri(Reg::R10, 0x544C55415647534C);
         self.asm.cmp_rr(Reg::R11, Reg::R10);
         self.asm.jcc(Cond::Ne, "__rt_vault_login_bad_format");
-        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -152));
+        self.asm.mov_rm32(Reg::R11, Mem::base(Reg::Rbp, -152));
         self.asm.cmp_ri(Reg::R11, 1);
+        self.asm.jcc(Cond::E, "__rt_vault_login_v1");
+        self.asm.cmp_ri(Reg::R11, 2);
         self.asm.jcc(Cond::Ne, "__rt_vault_login_bad_format");
+        self.asm.mov_rm32(Reg::R10, Mem::base(Reg::Rbp, -148));
+        self.asm.test_rr(Reg::R10, Reg::R10);
+        self.asm.jcc(Cond::Le, "__rt_vault_login_bad_format");
+        self.asm.mov_ri(Reg::R11, 10_000_000);
+        self.asm.cmp_rr(Reg::R10, Reg::R11);
+        self.asm.jcc(Cond::A, "__rt_vault_login_bad_format");
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -400), Reg::R10);
+        self.asm.jmp_label("__rt_vault_login_version_ok");
+        self.asm.label("__rt_vault_login_v1");
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -400), 100_000);
+        self.asm.label("__rt_vault_login_version_ok");
         self.asm.lea(Reg::Rcx, Mem::base(Reg::Rbp, -232));
         self.asm.mov_ri(Reg::Rdx, 64);
         self.asm.call_label("__rt_memzero");
@@ -395,6 +459,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.add_ri(Reg::Rdx, 1);
         self.asm.lea(Reg::R8, Mem::base(Reg::Rbp, -144));
         self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -264));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -400));
+        self.asm.mov_mr(Mem::base(Reg::Rsp, 32), Reg::Rax);
         self.asm.call_label("__rt_derive_key");
         self.asm.test_eax();
         self.asm.jcc(Cond::L, "__rt_vault_login_derive_fail");
@@ -428,10 +494,10 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -6);
         self.asm.jmp_label("__rt_vault_login_done_no_secret");
         self.asm.label("__rt_vault_login_bad_format");
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -7);
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -6);
         self.asm.jmp_label("__rt_vault_login_done_no_secret");
         self.asm.label("__rt_vault_login_derive_fail");
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -8);
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), -7);
         self.asm.jmp_label("__rt_vault_login_wipe");
         self.asm.label("__rt_vault_login_auth_fail");
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -168), 1);

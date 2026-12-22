@@ -1,0 +1,4 @@
+task main()
+    make s: text = "\x€"
+    say(s)
+end

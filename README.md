@@ -31,17 +31,19 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 
 ## Status
 
-Verified in this environment:
+Verified in this environment (Luasing 0.2.0):
 
 - `cargo build --release`: successful.
-- `cargo test`: 4 passed, 0 failed (library unit tests).
-- Windows/UEFI suite (`tests/run_tests.ps1`): 114 passed, 0 failed.
+- `cargo test --release`: 11 passed, 0 failed (10 library unit tests + 1
+  binary version test).
+- Windows/UEFI suite (`tests/run_tests.ps1`): **271 passed, 0 failed** with
+  QEMU/EDK2 installed (269 passed without QEMU: the two real UEFI boot checks
+  are reported as SKIP).
 - Linux suite (`tests/run_tests_linux.sh`, WSL, release `lsgc.exe` emitting
-  `linux-x64`): 94 passed, 0 failed.
-- UEFI target compiles `tests/uefi/uefi_input.lsg` and
-  `tests/uefi/uefi_pointers.lsg`; a real QEMU/EDK2 boot of the input test
-  printed the expected output, and a pointer/record/heap program was also
-  booted manually with the expected output.
+  `linux-x64`): **251 passed, 0 failed**.
+- UEFI target compiles `tests/uefi/uefi_input.lsg`,
+  `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg`; a real
+  QEMU/EDK2 boot of `uefi_input` checks its console and `read_line` output.
 
 ## Quick start
 
@@ -91,7 +93,7 @@ compilation.
 |---|---|---|
 | `win-x64` | PE32+ console executable | Windows runtime APIs emitted by the compiler; filesystem/env/time builtins; Windows vault; foreign DLL tasks. |
 | `linux-x64` | Static ELF64 executable | Raw Linux syscalls, no libc; filesystem/env/time builtins; no foreign tasks. |
-| `uefi-x64` | PE32+ UEFI application | Entry point and console services emitted by the compiler; no filesystem/env/random/clock/vault builtins; no foreign tasks. |
+| `uefi-x64` | PE32+ UEFI application | Entry point and console services emitted by the compiler; no filesystem/process/argument/env/random/clock/vault builtins; no foreign tasks. |
 
 All targets support the core language: pointers, heap, records, unions, enums,
 aliases, casts, task pointers, and mutable globals.
@@ -111,6 +113,15 @@ aliases, casts, task pointers, and mutable globals.
 
 Old keywords (`fn`, `return`, `if`, `else`, `loop`, `var`, `variable`,
 `function`) are rejected with a hint pointing to the new keyword.
+
+- `and`, `or` and `not` are aliases of `&&`, `||` and `!` (same precedence and
+  short-circuit behavior).
+- `"""...{expr}..."""` template literals interpolate expressions; escapes are
+  the same as normal strings (`\n`, `\t`, `\xNN`, `\u{...}`), with `\{` and
+  `\}` for literal braces.
+- `case 1, 2` matches several values in one `match` arm.
+- Assigning to a `for` loop variable changes the value used by the next
+  iteration; `continue` still advances it by one.
 
 ```lsg
 task main()
@@ -140,7 +151,8 @@ end
 ```
 
 `for` evaluates both bounds once, keeps the loop variable scoped to the loop,
-and makes `continue` advance the variable.
+and makes `continue` advance the variable. Assigning to the loop variable inside
+the body changes the value used by the following iteration.
 
 `match` compares an `integer` (or enum value) against literal/enum cases,
 rejects duplicate case values, runs only the first matching arm, and accepts
@@ -441,8 +453,9 @@ The heap is a demand-zero `.bss` arena: 64 MiB on `win-x64`/`linux-x64`, 8 MiB
 on `uefi-x64` (adds no bytes to the executable file, works without OS
 allocator calls). Each block has a 16-byte header (`capacity`, free-list link /
 magic), allocations are 16-byte aligned with 16-byte minimum payload, and the
-allocator is a bump pointer plus an unsorted first-fit free list without
-coalescing. These builtins are available on all three targets.
+allocator is a bump pointer plus an address-sorted first-fit free list with
+splitting and coalescing. These builtins are available on all three targets.
+`realloc` keeps the same pointer when the new size fits in the existing block.
 
 Limits: null dereference/store traps 76; invalid/double `free` traps 77.
 Out-of-bounds pointer access and use-after-free are raw-pointer undefined
@@ -496,13 +509,14 @@ UEFI has no process exit; traps write the message and halt.
 
 | Group | Names |
 |---|---|
-| Output | `say` (newline), `show` (no newline), `eprint`, `eprintln`, `exit`; `print`/`println` accepted as aliases of `show`/`say` |
+| Output (all targets) | `say` (newline), `show` (no newline), `eprint`, `eprintln`; `print`/`println` accepted as aliases of `show`/`say` |
 | Text | `len`, `str_eq`, `concat`, `to_string`, `starts_with`, `ends_with`, `contains`, `index_of`, `substr`, `slice`, `str_cmp`, `split_into`, `parse_int`, `trim`, `trim_start`, `trim_end`, `chomp`, `replace`, `upper`, `lower`, `to_char` |
 | Conversion/bytes | `to_text`, `len_bytes`, `to_hex`, `to_bin` |
-| Arguments/process | `argc`, `arg`, `sleep`, `system` |
-| Input/files | `read_line`, `read_password`, `read_file`, `write_file`, `file_exists`, `read_text`, `write_text_file`, `append_text`, `write_text` |
+| Arguments/process (Win/Linux only) | `argc`, `arg`, `exit`, `sleep`, `system` |
+| Input (all targets) | `read_line`, `read_password` |
+| Files (Win/Linux only) | `read_file`, `write_file`, `file_exists`, `read_text`, `write_text_file`, `append_text`, `write_text` |
 | Filesystem/env/time (Win/Linux only) | `list_dir`, `mkdir`, `remove`, `getenv`, `random_integer`, `time_ms` |
-| Numbers | `abs`, `min`, `max` |
+| Numbers (all targets) | `abs`, `min`, `max` |
 | Heap and memory (all targets) | `malloc`, `calloc`, `realloc`, `free`, `mem_copy`, `mem_set`, `pointer_to_integer`, `integer_to_pointer` |
 | Windows vault (Win only) | `create_vault`, `enter_vault` |
 
@@ -512,8 +526,10 @@ Notes:
   `integer`, `real`, `boolean`, pointers and task pointers. Pointers print as
   lowercase hexadecimal addresses without a `0x` prefix (same convention as
   `to_hex`).
-- `list_dir`, `mkdir`, `remove`, `getenv`, `random_integer`, `time_ms` are
-  compile errors on `uefi-x64`. They are available on Windows and Linux.
+- `list_dir`, `mkdir`, `remove`, `getenv`, `random_integer`, `time_ms`,
+  `argc`, `arg`, `exit`, `sleep`, `system` and the file builtins are compile
+  errors on `uefi-x64`. They are available on Windows and Linux; `abs`, `min`
+  and `max` work on all three targets.
 - `random_integer(lo, hi)` is inclusive and swaps inverted bounds;
   `random_integer` uses `BCryptGenRandom` on Windows and `getrandom` on Linux.
 - `time_ms()` is monotonic milliseconds (`GetTickCount64` or `CLOCK_MONOTONIC`),
@@ -523,16 +539,32 @@ Notes:
   trailing newline, or empty text when the path is not a directory/cannot open.
 - `split_into(text, separator, out_bytes)` packs `(start:u32, len:u32)`
   little-endian pairs into `out_bytes` and returns the number of pieces stored.
-- `parse_int` parses a decimal integer; invalid input returns `0`.
+- `parse_int` parses a decimal integer, allowing leading/trailing whitespace and
+  an optional `+`/`-`; overflow saturates to `INT64_MIN`/`INT64_MAX`, and any
+  other trailing garbage (including after overflow) returns `0`.
+- `index_of` returns a character (code point) index, not a byte offset;
+  `slice(text, start, end)` clamps both bounds to `[0, len]` before slicing.
+- `upper` and `lower` change ASCII letters only; non-ASCII UTF-8 bytes pass
+  through unchanged. `to_char(v)` returns `""` for invalid code points
+  (`<= 0`, UTF-16 surrogates, or `> 0x10FFFF`).
+- `read_text` returns `""` for files larger than 1 MiB or unreadable files.
+  `write_file` rejects lengths outside the destination array capacity with `-4`.
+- Bit shifts reject counts outside `0..63` with trap 72; left shift wraps,
+  discarding bits shifted past bit 63 (C-like unsigned behavior).
 - Vault builtins use Windows CNG and are Windows-only.
 
 ## Tests
 
 - `tests/run_tests.ps1`: Windows and UEFI flow (`powershell -ExecutionPolicy
   Bypass -File tests/run_tests.ps1`). It compiles/runs language tests, security
-  traps, vault tests, FFI, examples, and UEFI compile/boot checks.
+  traps and messages, syntax tests, CLI checks, vault tests, FFI, examples,
+  and UEFI compile/boot checks. Without QEMU/EDK2 it reports SKIP for the two
+  real-boot checks.
 - `tests/run_tests_linux.sh`: Linux/WSL flow (`bash tests/run_tests_linux.sh`).
-  It generates `linux-x64` ELF binaries and runs them natively.
+  It generates `linux-x64` ELF binaries and runs them natively, checking exit
+  codes and stdout/stderr separately with per-test timeouts. Both suites cover
+  the shared language programs, trap codes, compiler rejections, syntax tests,
+  `--triton` parity, CLI behavior, and examples.
 - Test sources live under `tests/lang`, `tests/security`, `tests/syntax`,
   `tests/bench`, `tests/uefi`, `tests/vault`, and `tests/attack`. New language coverage includes `tests/lang/pointers.lsg`,
   `heap.lsg`, `advanced.lsg`, `records.lsg`, `ffi.lsg`, `mutscalar.lsg`,
@@ -545,10 +577,12 @@ Notes:
 ## Limitations
 
 - Heap storage is a fixed `.bss` arena (64 MiB / 8 MiB UEFI); no OS-backed
-  growth; free list does not coalesce adjacent blocks.
+  growth.
 - Raw pointer out-of-bounds access and use-after-free are undefined behaviour
   (process fault), as raw pointers carry no bounds/lifetime metadata. Null
   dereference and invalid/double free are deterministic traps 76/77.
+- The heap free list splits and coalesces adjacent blocks; total heap capacity
+  is still the fixed `.bss` arena.
 - Records are copied into callee frames by value; very large records are limited
   by the 1 MiB function frame budget.
 - Arrays are not first-class values; pass arrays by pointer or use
@@ -560,7 +594,8 @@ Notes:
   initializers other than `null`, no threads, no debug info/DWARF/PDB, no
   LSP/REPL, no source formatter.
 - Sources larger than 8 MiB are rejected; max 4 parameters per task and 4
-  arguments per call/print; max nesting depth 96.
+  arguments per call/print; max nesting depth 96, expression depth 512, type
+  depth 64, and record/union size 16 MiB.
 - `print`/`println` remain as compatibility aliases for older Luasing sources.
 - Default stack budget traps with code 75; there is no user-configurable stack
   size flag.

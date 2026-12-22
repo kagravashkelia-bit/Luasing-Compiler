@@ -1,0 +1,11 @@
+# Top-level mutable booleans are initialized at the start of main.
+make yes_flag: boolean = true
+make no_flag: boolean = false
+
+task main()
+    say(yes_flag)
+    say(no_flag)
+    when yes_flag
+        say("yes")
+    end
+end

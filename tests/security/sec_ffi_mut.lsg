@@ -1,0 +1,4 @@
+foreign "kernel32.dll" task f(mut x: integer) -> integer
+
+task main()
+end

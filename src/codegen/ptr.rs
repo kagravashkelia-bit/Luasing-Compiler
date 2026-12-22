@@ -62,9 +62,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(Type::Ptr(Box::new(var.ty)))
             }
             Expr::Index { name, index, span: ispan } => {
-                let var = self
-                    .lookup(name)
-                    .ok_or_else(|| self.c.err(*ispan, &format!("undeclared variable: {name}")))?;
+                let var = self.lookup_index_var(name).ok_or_else(|| {
+                    self.c.err(*ispan, &format!("undeclared variable: {name}"))
+                })?;
                 match var.ty.clone() {
                     Type::Array(n) => {
                         let t = self.compile_expr(index)?;
@@ -89,13 +89,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         Ok(Type::Ptr(Box::new(Type::Int)))
                     }
                     Type::Ptr(elem) => {
+                        self.load_var(&var, Reg::Rdx);
+                        self.emit_null_check(Reg::Rdx);
+                        self.push_reg(Reg::Rdx, *ispan)?;
                         let t = self.compile_expr(index)?;
                         if t != Type::Int {
                             return Err(self.c.err(index.span(), "the index must be 'integer'"));
                         }
                         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-                        self.load_var(&var, Reg::Rdx);
-                        self.emit_null_check(Reg::Rdx);
+                        self.pop_reg(Reg::Rdx, *ispan)?;
                         let scale = elem.ptr_elem_size();
                         if scale == 1 || scale == 8 {
                             self.c
@@ -105,6 +107,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                             self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, scale);
                         }
                         Ok(Type::Ptr(elem))
+                    }
+                    Type::Str => {
+                        let t = self.compile_expr(index)?;
+                        if t != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.load_var(&var, Reg::Rdx);
+                        self.text_bounds_check()?;
+                        self.c.asm.lea(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, 1, 0));
+                        Ok(Type::Ptr(Box::new(Type::Byte)))
                     }
                     _ => Err(self
                         .c
@@ -169,14 +182,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         };
         let elem = *elem;
         let scale = elem.ptr_elem_size();
-        // Compute the element address into RAX and push it.
+        // Left-to-right: load the pointer first, then evaluate the index.
+        self.load_var(var, Reg::Rdx);
+        self.emit_null_check(Reg::Rdx);
+        self.push_reg(Reg::Rdx, span)?;
         let it = self.compile_expr(index)?;
         if it != Type::Int {
             return Err(self.c.err(index.span(), "the index must be 'integer'"));
         }
         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-        self.load_var(var, Reg::Rdx);
-        self.emit_null_check(Reg::Rdx);
+        self.pop_reg(Reg::Rdx, span)?;
         if scale == 1 || scale == 8 {
             self.c
                 .asm
@@ -189,7 +204,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 return Err(self.c.err(span, "a whole record only supports '=' assignment"));
             }
             self.push_rax(span)?;
-            let ty = self.lvalue_addr(value)?;
+            let ty = self.record_source_addr(value)?;
             let Type::Struct(vn, vs) = ty else {
                 return Err(self.c.err(value.span(), "a record can only be copied from another record"));
             };

@@ -23,31 +23,32 @@ pub fn build(
     entry_offset: usize,
 ) -> Result<Vec<u8>, String> {
     let _ = target_label;
-    let headers_len = ELF_HEADER_SIZE + 3 * PROGRAM_HEADER_SIZE;
+    const PHDRS: usize = 4;
+    let headers_len = ELF_HEADER_SIZE + PHDRS * PROGRAM_HEADER_SIZE;
     let text_off = headers_len as u64;
     let text_va = BASE_ADDR + text_off;
     let text_len = code.code.len() as u64;
 
-    // Read/write segment: rodata, then data, then bss.
-    let rw_file_off = align_up_u64(text_off + text_len, PAGE);
-    let rw_va = BASE_ADDR + rw_file_off;
-    let mut rw_payload = Vec::new();
-    rw_payload.extend_from_slice(&data.rdata);
-    let data_off = rw_payload.len();
-    rw_payload.extend_from_slice(&data.data);
-    let rw_filesz = rw_payload.len() as u64;
-    let rw_memsz = rw_filesz + data.bss_size as u64;
+    // Segment 2 (R): read-only data.
+    let ro_file_off = align_up_u64(text_off + text_len, PAGE);
+    let ro_va = BASE_ADDR + ro_file_off;
+    let ro_len = data.rdata.len() as u64;
 
-    let rdata_rva = rw_va;
-    let data_rva = rw_va + data_off as u64;
-    let bss_rva = rw_va + rw_filesz;
+    // Segment 3 (RW): initialized data followed by zero-filled bss.
+    let rw_file_off = align_up_u64(ro_file_off + ro_len, PAGE);
+    let rw_va = BASE_ADDR + rw_file_off;
+    let rw_filesz = data.data.len() as u64;
+    let bss_align = data.max_align(crate::pe::Section::Bss).max(1) as u64;
+    let bss_off_in_seg = align_up_u64(rw_filesz, bss_align);
+    let rw_memsz = bss_off_in_seg + data.bss_size as u64;
+    let bss_va = rw_va + bss_off_in_seg;
 
     let mut external: HashMap<String, u64> = HashMap::new();
     for (label, (sec, off)) in data.labels() {
         let rva = match sec {
-            crate::pe::Section::Rdata => rdata_rva + off as u64,
-            crate::pe::Section::Data => data_rva + off as u64,
-            crate::pe::Section::Bss => bss_rva + off as u64,
+            crate::pe::Section::Rdata => ro_va + off as u64,
+            crate::pe::Section::Data => rw_va + off as u64,
+            crate::pe::Section::Bss => bss_va + off as u64,
         };
         external.insert(label.clone(), rva);
     }
@@ -59,7 +60,6 @@ pub fn build(
     let entry = text_va + entry_offset as u64;
 
     let mut image = vec![0u8; headers_len];
-    // e_ident
     image[0..4].copy_from_slice(b"\x7fELF");
     image[4] = 2; // ELFCLASS64
     image[5] = 1; // ELFDATA2LSB
@@ -74,47 +74,43 @@ pub fn build(
     put_u32(&mut image, 48, 0); // e_flags
     put_u16(&mut image, 52, ELF_HEADER_SIZE as u16);
     put_u16(&mut image, 54, PROGRAM_HEADER_SIZE as u16);
-    put_u16(&mut image, 56, 3); // e_phnum
+    put_u16(&mut image, 56, PHDRS as u16); // e_phnum
     put_u16(&mut image, 58, 0);
     put_u16(&mut image, 60, 0);
     put_u16(&mut image, 62, 0);
 
-    // PT_LOAD: headers + code, read + execute.
-    let ph1 = ELF_HEADER_SIZE;
-    put_u32(&mut image, ph1, 1); // PT_LOAD
-    put_u32(&mut image, ph1 + 4, 5); // PF_R | PF_X
-    put_u64(&mut image, ph1 + 8, 0); // p_offset
-    put_u64(&mut image, ph1 + 16, BASE_ADDR); // p_vaddr
-    put_u64(&mut image, ph1 + 24, BASE_ADDR); // p_paddr
-    put_u64(&mut image, ph1 + 32, text_off + text_len); // p_filesz
-    put_u64(&mut image, ph1 + 40, text_off + text_len); // p_memsz
-    put_u64(&mut image, ph1 + 48, PAGE); // p_align
-
-    // PT_LOAD: data + bss, read + write.
-    let ph2 = ELF_HEADER_SIZE + PROGRAM_HEADER_SIZE;
-    put_u32(&mut image, ph2, 1); // PT_LOAD
-    put_u32(&mut image, ph2 + 4, 6); // PF_R | PF_W
-    put_u64(&mut image, ph2 + 8, rw_file_off); // p_offset
-    put_u64(&mut image, ph2 + 16, rw_va); // p_vaddr
-    put_u64(&mut image, ph2 + 24, rw_va); // p_paddr
-    put_u64(&mut image, ph2 + 32, rw_filesz); // p_filesz
-    put_u64(&mut image, ph2 + 40, rw_memsz); // p_memsz
-    put_u64(&mut image, ph2 + 48, PAGE); // p_align
-
-    // GNU_STACK: RW, explicitly non-executable stack.
-    let ph3 = ELF_HEADER_SIZE + 2 * PROGRAM_HEADER_SIZE;
-    put_u32(&mut image, ph3, 0x6474_e551); // PT_GNU_STACK
-    put_u32(&mut image, ph3 + 4, 6); // PF_R | PF_W
-    put_u64(&mut image, ph3 + 8, 0);
-    put_u64(&mut image, ph3 + 16, 0);
-    put_u64(&mut image, ph3 + 24, 0);
-    put_u64(&mut image, ph3 + 32, 0);
-    put_u64(&mut image, ph3 + 40, 0);
-    put_u64(&mut image, ph3 + 48, 16);
+    let mut phdr = |index: usize,
+                    ptype: u32,
+                    flags: u32,
+                    offset: u64,
+                    vaddr: u64,
+                    filesz: u64,
+                    memsz: u64,
+                    align: u64| {
+        let ph = ELF_HEADER_SIZE + index * PROGRAM_HEADER_SIZE;
+        put_u32(&mut image, ph, ptype);
+        put_u32(&mut image, ph + 4, flags);
+        put_u64(&mut image, ph + 8, offset);
+        put_u64(&mut image, ph + 16, vaddr);
+        put_u64(&mut image, ph + 24, vaddr);
+        put_u64(&mut image, ph + 32, filesz);
+        put_u64(&mut image, ph + 40, memsz);
+        put_u64(&mut image, ph + 48, align);
+    };
+    // PT_LOAD R+X: headers and code.
+    phdr(0, 1, 5, 0, BASE_ADDR, text_off + text_len, text_off + text_len, PAGE);
+    // PT_LOAD R: read-only data (text constants cannot be written).
+    phdr(1, 1, 4, ro_file_off, ro_va, ro_len, ro_len, PAGE);
+    // PT_LOAD RW: initialized data and bss.
+    phdr(2, 1, 6, rw_file_off, rw_va, rw_filesz, rw_memsz, PAGE);
+    // PT_GNU_STACK: RW, explicitly non-executable stack.
+    phdr(3, 0x6474_e551, 6, 0, 0, 0, 0, 16);
 
     image.extend_from_slice(&code.code);
+    image.resize(ro_file_off as usize, 0);
+    image.extend_from_slice(&data.rdata);
     image.resize(rw_file_off as usize, 0);
-    image.extend_from_slice(&rw_payload);
+    image.extend_from_slice(&data.data);
     Ok(image)
 }
 

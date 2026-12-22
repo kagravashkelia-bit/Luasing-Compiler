@@ -18,6 +18,10 @@ impl<'a> RuntimeGen<'a> {
         }
         self.asm.label(label);
         self.prologue(32);
+        self.asm.test_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.jcc(Cond::Ge, &format!("{label}_nonneg"));
+        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.label(&format!("{label}_nonneg"));
         self.call_import("kernel32.dll", "Sleep");
         self.epilogue();
         Ok(())

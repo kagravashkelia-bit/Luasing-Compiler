@@ -1,0 +1,23 @@
+# Returning a record must still reload pinned 'mut' arguments, and passing a
+# variable as 'mut' demotes it so later writes through saved pointers show.
+record R
+    a: integer
+end
+
+make saved: pointer[integer] = null
+
+task make_r(mut x: integer) -> R
+    x = x + 41
+    saved = &x
+    give R(7)
+end
+
+task main()
+    make x: integer = 1
+    make r: R = make_r(x)
+    say(x)
+    say(r.a)
+    make p: pointer[integer] = saved
+    *p = 99
+    say(x)
+end

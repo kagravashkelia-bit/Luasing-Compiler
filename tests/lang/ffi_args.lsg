@@ -1,0 +1,13 @@
+foreign "kernel32.dll" task lstrlenA(s: text) -> integer
+foreign "kernel32.dll" task CopyFileA(a: text, b: text, fail_if_exists: boolean) -> boolean
+foreign "kernel32.dll" task SetLastError(v: integer) -> nothing
+foreign "kernel32.dll" task CloseHandle(h: pointer) -> boolean
+foreign "kernel32.dll" task GetFileTime(h: pointer, c: pointer, a: pointer, w: pointer) -> boolean
+
+task main()
+    say(lstrlenA("abc"))
+    say(CopyFileA("no-such-a-file-1", "no-such-b-file-2", false))
+    SetLastError(0)
+    say(CloseHandle(null))
+    say(GetFileTime(null, null, null, null))
+end

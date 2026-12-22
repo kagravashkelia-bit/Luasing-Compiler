@@ -63,6 +63,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             Type::Bool => {
                 self.c.asm.movzx_rm8(Reg::Rax, mem);
+                self.normalize_bool_reg(Reg::Rax);
                 Type::Bool
             }
             Type::Real => {
@@ -187,6 +188,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         return self.compile_global_read(&g);
                     }
                     if let Some(sig) = self.c.funcs.get(name).cloned() {
+                        if name == "main" {
+                            return Err(self.c.err(*span, "main cannot be used as a value"));
+                        }
                         let label = sig.label.clone();
                         self.c.asm.lea(Reg::Rax, Mem::rip(&label));
                         return Ok(Type::Fn(sig.params.clone(), Box::new(sig.ret.clone())));
@@ -281,20 +285,23 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 };
                 if let Type::Ptr(elem) = var.ty.clone() {
                     // Pointer indexing: p[i] has no bounds check and scales
-                    // the integer index by the element width.
+                    // the integer index by the element width. Load the
+                    // pointer before evaluating the index (left to right).
                     if matches!(elem.as_ref(), Type::Struct(_, _)) {
                         return Err(self.c.err(
                             *span,
                             "cannot read a whole record from a pointer; use pointer[i].field",
                         ));
                     }
+                    self.load_var(&var, Reg::Rdx);
+                    self.emit_null_check(Reg::Rdx);
+                    self.push_reg(Reg::Rdx, *span)?;
                     let t = self.compile_expr(index)?;
                     if t != Type::Int {
                         return Err(self.c.err(index.span(), "the index must be 'integer'"));
                     }
                     self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-                    self.load_var(&var, Reg::Rdx);
-                    self.emit_null_check(Reg::Rdx);
+                    self.pop_reg(Reg::Rdx, *span)?;
                     let scale = elem.ptr_elem_size();
                     if scale == 1 || scale == 8 {
                         let mem = Mem::index(Reg::Rdx, Reg::Rcx, scale as u8, 0);
@@ -308,14 +315,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     Type::IntArray(n) => (n, 8),
                     Type::Str => {
                         // s[i] is the i-th byte of the text as an integer
-                        // (bounds-checked at run time).
+                        // (bounds-checked at run time). Base first (left to
+                        // right), then the index.
+                        self.load_var(&var, Reg::Rdx);
+                        self.push_reg(Reg::Rdx, *span)?;
                         let t = self.compile_expr(index)?;
                         if t != Type::Int {
                             return Err(self.c.err(index.span(), "the index must be 'integer'"));
                         }
                         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-                        self.load_var(&var, Reg::Rdx);
-                        self.text_bounds_check();
+                        self.pop_reg(Reg::Rdx, *span)?;
+                        self.text_bounds_check()?;
                         // text_bounds_check leaves index in RCX and text in
                         // RDX; the UTF-8 helper takes text in RCX, index in RDX.
                         self.c.asm.mov_rr(Reg::R11, Reg::Rcx);
@@ -405,7 +415,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     .extra_helpers
                     .insert("__rt_f64_to_str".to_string());
                 self.c.traps.insert(TrapKind::Arena);
-                self.c.asm.call_label("__rt_f64_to_str");
+                self.call_label("__rt_f64_to_str");
                 Ok(())
             }
             other => Err(self.c.err(
@@ -426,7 +436,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if src == *target || (src.is_pointer_like() && target.is_pointer_like()) {
             return Ok(target.clone());
         }
-        if (src.is_pointer_like() && matches!(target, Type::Int | Type::Bool))
+        if src.is_pointer_like() && *target == Type::Bool {
+            self.normalize_bool_reg(Reg::Rax);
+            return Ok(Type::Bool);
+        }
+        if (src.is_pointer_like() && *target == Type::Int)
             || (matches!(src, Type::Int | Type::Bool) && target.is_pointer_like())
         {
             return Ok(target.clone());
@@ -441,7 +455,24 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(Type::Real)
             }
             (Type::Real, Type::Int) => {
+                // cvttsd2si returns INT64_MIN on NaN, infinities and
+                // out-of-range values. Only an exact -2^63 input may produce
+                // that result legitimately.
                 self.c.asm.cvttsd2si(Reg::Rax, 0);
+                let ok = self.c.next_label("real_to_int_ok");
+                let bad = format!("{ok}_bad");
+                self.c.asm.mov_ri(Reg::R10, i64::MIN);
+                self.c.asm.cmp_rr(Reg::Rax, Reg::R10);
+                self.c.asm.jcc(Cond::Ne, &ok);
+                self.c.asm.mov_ri(Reg::R11, 0xC3E0_0000_0000_0000u64 as i64);
+                self.c.asm.movq_xmm_r(1, Reg::R11);
+                self.c.asm.ucomisd(0, 1);
+                self.c.asm.jcc(Cond::P, &bad);
+                self.c.asm.jcc(Cond::Ne, &bad);
+                self.c.asm.jmp_label(&ok);
+                self.c.asm.label(&bad);
+                self.emit_trap(TrapKind::Overflow);
+                self.c.asm.label(&ok);
                 Ok(Type::Int)
             }
             (Type::Int, Type::Bool) => {
@@ -500,6 +531,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         .err(span, "the '-' operator only accepts 'integer' or 'real'"));
                 }
                 self.c.asm.neg_r(Reg::Rax);
+                self.emit_overflow_check();
                 Ok(Type::Int)
             }
             UnOp::Not => {
@@ -708,6 +740,25 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
+    /// True when evaluating `e` has no side effects and cannot trap; only
+    /// such operands may be swapped while keeping left-to-right semantics.
+    pub(crate) fn expr_is_side_effect_free(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Int(..) | Expr::Real(..) | Expr::Bool(..) | Expr::Null(..) | Expr::Str(..) => true,
+            Expr::Var(n, _) => self.lookup(n).is_none() || self.fold_int(n).is_some() || {
+                matches!(self.lookup(n).map(|v| v.ty), Some(Type::Int | Type::Bool | Type::Real))
+            },
+            Expr::Unary { expr, .. } => self.expr_is_side_effect_free(expr),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                !matches!(op, BinOp::And | BinOp::Or)
+                    && self.expr_is_side_effect_free(lhs)
+                    && self.expr_is_side_effect_free(rhs)
+            }
+            Expr::Cast(inner, _, _) => self.expr_is_side_effect_free(inner),
+            _ => false,
+        }
+    }
+
     /// Coste de evaluar una expresion sin efectos: 0 = constante, 1 = una
     /// instruccion (literal, variable o comparacion de un literal), 2 = resto.
     pub(crate) fn expr_cost(&self, e: &Expr) -> u8 {
@@ -866,13 +917,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         span: Span,
     ) -> Result<Type, String> {
         self.compile_real_operand(lhs)?;
-        // Save the lhs across the rhs evaluation.
-        self.c.asm.sub_rsp(8);
-        self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rsp, 0), 0);
+        // Save the lhs across the rhs evaluation through the tracked
+        // expression stack so call alignment stays correct.
+        self.c.asm.movq_r_xmm(Reg::Rax, 0);
+        self.push_rax(span)?;
         self.compile_real_operand(rhs)?;
         self.c.asm.movsd_xmm_xmm(1, 0); // xmm1 = rhs
-        self.c.asm.movsd_xmm_mem(0, Mem::base(Reg::Rsp, 0)); // xmm0 = lhs
-        self.c.asm.add_rsp(8);
+        self.pop_reg(Reg::Rax, span)?;
+        self.c.asm.movq_xmm_r(0, Reg::Rax); // xmm0 = lhs
         match op {
             BinOp::Add => {
                 self.c.asm.addsd(0, 1);
@@ -1053,7 +1105,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                         None => {
                             // comparison with immediate rhs
-                            self.c.asm.cmp_ri(Reg::Rcx, k);
+                            super::emit_cmp_imm(&mut self.c.asm, Reg::Rcx, k);
                             let cond = match op {
                                 BinOp::Lt => Cond::L,
                                 BinOp::Le => Cond::Le,
@@ -1105,7 +1157,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let text_add = op == BinOp::Add
             && (self.static_ty(lhs) == Some(Type::Str) || self.static_ty(rhs) == Some(Type::Str));
         let (op, lhs, rhs) = match swap_operands(op) {
-            Some(inv) if !text_add && self.expr_cost(rhs) < self.expr_cost(lhs) => (inv, rhs, lhs),
+            Some(inv)
+                if !text_add
+                    && self.expr_is_side_effect_free(lhs)
+                    && self.expr_is_side_effect_free(rhs)
+                    && self.expr_cost(rhs) < self.expr_cost(lhs) =>
+            {
+                (inv, rhs, lhs)
+            }
             _ => (op, lhs, rhs),
         };
         if op == BinOp::And || op == BinOp::Or {
@@ -1269,7 +1328,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 if let Some(k) = self.imm_operand(rhs) {
                     self.pop_reg(Reg::Rcx, span)?;
-                    self.c.asm.cmp_ri(Reg::Rcx, k);
+                    super::emit_cmp_imm(&mut self.c.asm, Reg::Rcx, k);
                 } else {
                     self.c.asm.mov_rr(Reg::R8, Reg::Rax);
                     self.pop_reg(Reg::Rcx, span)?;
@@ -1289,7 +1348,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 if let Some(k) = self.imm_operand(rhs) {
                     self.pop_reg(Reg::Rcx, span)?;
-                    self.c.asm.cmp_ri(Reg::Rcx, k);
+                    super::emit_cmp_imm(&mut self.c.asm, Reg::Rcx, k);
                 } else {
                     self.c.asm.mov_rr(Reg::R8, Reg::Rax);
                     self.pop_reg(Reg::Rcx, span)?;
@@ -1501,25 +1560,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             BinOp::Eq => Cond::E,
             _ => Cond::Ne,
         };
-        let emit_cmp_ri = |asm: &mut Asm, reg: Reg, k: i64| {
-            if (-128..=127).contains(&k) {
-                asm.cmp_ri8(reg, k);
-            } else if k >= i32::MIN as i64 && k <= i32::MAX as i64 {
-                asm.cmp_ri(reg, k);
-            } else {
-                asm.mov_ri(Reg::R9, k);
-                asm.cmp_rr(reg, Reg::R9);
-            }
-        };
         if is_cmp || is_eq {
             match (&lhs_o, &rhs_o) {
                 (Opnd::Imm(k), Opnd::Var(r)) => {
                     // k op r  <=>  r inv-op k
-                    emit_cmp_ri(&mut self.c.asm, *r, *k);
+                    super::emit_cmp_imm(&mut self.c.asm, *r, *k);
                     self.c.asm.setcc_al(inv);
                 }
                 (Opnd::Var(r), Opnd::Imm(k)) => {
-                    emit_cmp_ri(&mut self.c.asm, *r, *k);
+                    super::emit_cmp_imm(&mut self.c.asm, *r, *k);
                     self.c.asm.setcc_al(cond);
                 }
                 (Opnd::Var(a), Opnd::Var(b)) => {
@@ -1528,17 +1577,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 (Opnd::Imm(k1), Opnd::Imm(k2)) => {
                     self.c.asm.mov_ri(Reg::Rax, *k1);
-                    emit_cmp_ri(&mut self.c.asm, Reg::Rax, *k2);
+                    super::emit_cmp_imm(&mut self.c.asm, Reg::Rax, *k2);
                     self.c.asm.setcc_al(cond);
                 }
                 (Opnd::Expr(e), Opnd::Imm(k)) => {
                     let screen = self.eval_tree_reg(e, 0)?;
-                    emit_cmp_ri(&mut self.c.asm, screen, *k);
+                    super::emit_cmp_imm(&mut self.c.asm, screen, *k);
                     self.c.asm.setcc_al(cond);
                 }
                 (Opnd::Imm(k), Opnd::Expr(e)) => {
                     let screen = self.eval_tree_reg(e, 0)?;
-                    emit_cmp_ri(&mut self.c.asm, screen, *k);
+                    super::emit_cmp_imm(&mut self.c.asm, screen, *k);
                     self.c.asm.setcc_al(inv);
                 }
                 (Opnd::Var(r), Opnd::Expr(e)) => {
@@ -1552,10 +1601,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.setcc_al(cond);
                 }
                 (Opnd::Expr(a), Opnd::Expr(b)) => {
-                    // Evaluate the second side into a fresh scratch register
-                    // so the first result is not clobbered by its arithmetic.
+                    // Save the first side on the stack: evaluating the second
+                    // side may use R10/R11 as scratch (division, large
+                    // immediates) and must not clobber the first result.
                     let ra = self.eval_tree_reg(a, 0)?;
+                    self.push_reg(ra, span)?;
                     let rb = self.eval_tree_reg(b, 1)?;
+                    self.pop_reg(ra, span)?;
                     self.c.asm.cmp_rr(ra, rb);
                     self.c.asm.setcc_al(cond);
                 }
@@ -1605,8 +1657,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(Some(Type::Int))
             }
             (Opnd::Expr(a), Opnd::Expr(b)) => {
+                // Keep the first side on the stack while the second is
+                // evaluated: its scratch use of R10/R11 would otherwise
+                // overwrite the left operand.
                 let ra = self.eval_tree_reg(a, 0)?;
+                self.push_reg(ra, span)?;
                 let rb = self.eval_tree_reg(b, 1)?;
+                self.pop_reg(ra, span)?;
                 self.apply_int_reg_into(ra, op, rb);
                 self.c.asm.mov_rr(Reg::Rax, ra);
                 Ok(Some(Type::Int))
@@ -1668,7 +1725,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Expr::Unary { op, expr, .. } => {
                 let r = self.eval_tree_reg(expr, slot)?;
                 match op {
-                    UnOp::Neg => self.c.asm.neg_r(r),
+                    UnOp::Neg => {
+                        self.c.asm.neg_r(r);
+                        self.emit_overflow_check();
+                    }
                     UnOp::Not => self.c.asm.xor_ri(r, 1),
                 }
                 Ok(r)
@@ -1862,13 +1922,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     }
                     self.c.asm.mov_rr(Reg::R11, Reg::Rcx);
                     self.c.asm.sar_ri(Reg::R11, 63); // x >> 63
-                    self.c.asm.sub_rr(Reg::Rdx, Reg::R11); // q = high - sign
+                    self.c.asm.sub_rr(Reg::Rdx, Reg::R11); // q = x / |k|
+                    if k < 0 {
+                        self.c.asm.neg_r(Reg::Rdx);
+                    }
                     if op == AssignOp::Div {
                         self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
                     } else {
-                        // r = x - q * k
+                        // r = x - q * k, with the full 64-bit divisor
                         self.c.asm.mov_rr(Reg::R10, Reg::Rdx);
-                        self.c.asm.imul_ri(Reg::R10, k as i32);
+                        self.c.asm.mov_ri(Reg::R11, k);
+                        self.c.asm.imul_rr(Reg::R10, Reg::R11);
                         self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
                         self.c.asm.sub_rr(Reg::Rax, Reg::R10);
                     }

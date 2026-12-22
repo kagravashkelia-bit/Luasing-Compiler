@@ -1,0 +1,3 @@
+task f() -> integer
+    return 1
+end

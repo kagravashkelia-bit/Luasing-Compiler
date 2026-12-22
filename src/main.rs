@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -11,7 +12,7 @@ const HELP: &str = concat!(
     "USAGE:\n",
     "  lsgc <file.lsg> [options]\n\n",
     "OPTIONS:\n",
-    "  -o <path>              Output executable path.\n",
+    "  -o, --output <path>    Output executable path (also --output=<path>).\n",
     "  --target <target>      win-x64, linux-x64, uefi-x64 or native.\n",
     "                         Default: the OS lsgc runs on (native).\n",
     "  --triton               Extra optimizations. Off by default: magic-number\n",
@@ -34,23 +35,33 @@ struct Options {
     triton: bool,
 }
 
+enum Action {
+    Help,
+    Version,
+    Usage,
+    Run(Options),
+}
+
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        print!("{HELP}");
-        return;
-    }
-    if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("lsgc {VERSION}");
-        return;
-    }
-    let opts = match parse_args(&args) {
-        Ok(Some(o)) => o,
-        Ok(None) => {
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let action = match parse_args(&args) {
+        Ok(a) => a,
+        Err(e) => fail(&e, 2),
+    };
+    let opts = match action {
+        Action::Help => {
+            print!("{HELP}");
+            return;
+        }
+        Action::Version => {
+            println!("lsgc {VERSION}");
+            return;
+        }
+        Action::Usage => {
             print!("{HELP}");
             process::exit(2);
         }
-        Err(e) => fail(&e, 2),
+        Action::Run(o) => o,
     };
     let output = opts
         .output
@@ -90,43 +101,62 @@ fn main() {
     );
 }
 
-fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
+fn parse_args(args: &[OsString]) -> Result<Action, String> {
     if args.is_empty() {
-        return Ok(None);
+        return Ok(Action::Usage);
     }
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut target: Option<Target> = None;
     let mut triton = false;
+    let mut end_of_options = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        match arg.as_str() {
+        if end_of_options {
+            set_input(PathBuf::from(arg), &mut input)?;
+            i += 1;
+            continue;
+        }
+        let Some(text) = arg.to_str() else {
+            // Non-UTF-8 arguments can only be paths.
+            set_input(PathBuf::from(arg), &mut input)?;
+            i += 1;
+            continue;
+        };
+        match text {
+            "-h" | "--help" => return Ok(Action::Help),
+            "-V" | "--version" => return Ok(Action::Version),
+            "--" => {
+                end_of_options = true;
+            }
             "-o" | "--output" => {
                 i += 1;
                 let value = args.get(i).ok_or("missing path after -o")?;
-                if output.replace(PathBuf::from(value)).is_some() {
-                    return Err("option -o was specified twice".to_string());
-                }
+                set_output(PathBuf::from(value), &mut output)?;
             }
             "--target" => {
                 i += 1;
                 let value = args.get(i).ok_or("missing target after --target")?;
-                target = Some(parse_target(value)?);
+                let value = value
+                    .to_str()
+                    .ok_or("the target name is not valid UTF-8")?;
+                set_target(value, &mut target)?;
             }
             "--triton" => {
                 triton = true;
             }
-            _ if arg.starts_with("--target=") => {
-                target = Some(parse_target(&arg["--target=".len()..])?);
+            _ if text.starts_with("--target=") => {
+                set_target(&text["--target=".len()..], &mut target)?;
             }
-            _ if arg.starts_with('-') => {
-                return Err(format!("unknown option: {arg}"));
+            _ if text.starts_with("--output=") => {
+                set_output(PathBuf::from(&text["--output=".len()..]), &mut output)?;
+            }
+            _ if text.starts_with('-') => {
+                return Err(format!("unknown option: {text}"));
             }
             _ => {
-                if input.replace(PathBuf::from(arg)).is_some() {
-                    return Err("only one input file can be compiled at a time".to_string());
-                }
+                set_input(PathBuf::from(arg), &mut input)?;
             }
         }
         i += 1;
@@ -139,12 +169,34 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
                 .to_string()
         })?,
     };
-    Ok(Some(Options {
+    Ok(Action::Run(Options {
         input,
         output,
         target,
         triton,
     }))
+}
+
+fn set_input(value: PathBuf, input: &mut Option<PathBuf>) -> Result<(), String> {
+    if input.replace(value).is_some() {
+        return Err("only one input file can be compiled at a time".to_string());
+    }
+    Ok(())
+}
+
+fn set_output(value: PathBuf, output: &mut Option<PathBuf>) -> Result<(), String> {
+    if output.replace(value).is_some() {
+        return Err("option -o was specified twice".to_string());
+    }
+    Ok(())
+}
+
+fn set_target(value: &str, target: &mut Option<Target>) -> Result<(), String> {
+    if target.is_some() {
+        return Err("option --target was specified twice".to_string());
+    }
+    *target = Some(parse_target(value)?);
+    Ok(())
 }
 
 fn parse_target(value: &str) -> Result<Target, String> {
@@ -164,25 +216,109 @@ fn same_file(input: &Path, output: &Path) -> bool {
     if input == output {
         return true;
     }
-    let Ok(input) = std::fs::canonicalize(input) else {
+    let (Ok(im), Ok(om)) = (std::fs::metadata(input), std::fs::metadata(output)) else {
         return false;
     };
-    let output_norm = if output.exists() {
-        std::fs::canonicalize(output).ok()
-    } else {
-        let parent = output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::canonicalize(parent)
-            .ok()
-            .and_then(|p| output.file_name().map(|name| p.join(name)))
-    };
-    output_norm.map(|o| o == input).unwrap_or(false)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return im.dev() == om.dev() && im.ino() == om.ino();
+    }
+    #[cfg(windows)]
+    {
+        let _ = (im, om);
+        return match (win_file_id(input), win_file_id(output)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (im, om);
+        false
+    }
 }
 
 fn fail(message: &str, code: i32) -> ! {
     eprintln!("error: {message}");
     eprintln!("use lsgc --help for usage");
     process::exit(code)
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ByHandleFileInformation {
+    dw_file_attributes: u32,
+    ft_creation: [u32; 2],
+    ft_access: [u32; 2],
+    ft_write: [u32; 2],
+    dw_volume_serial_number: u32,
+    n_file_size_high: u32,
+    n_file_size_low: u32,
+    n_number_of_links: u32,
+    n_file_index_high: u32,
+    n_file_index_low: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateFileW(
+        lp_file_name: *const u16,
+        dw_desired_access: u32,
+        dw_share_mode: u32,
+        lp_security_attributes: *mut core::ffi::c_void,
+        dw_creation_disposition: u32,
+        dw_flags_and_attributes: u32,
+        h_template_file: *mut core::ffi::c_void,
+    ) -> *mut core::ffi::c_void;
+    fn GetFileInformationByHandle(
+        h_file: *mut core::ffi::c_void,
+        lp_file_information: *mut ByHandleFileInformation,
+    ) -> i32;
+    fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+fn win_file_id(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            0,
+            7,
+            core::ptr::null_mut(),
+            3,
+            0x0200_0000,
+            core::ptr::null_mut(),
+        );
+        if handle as isize == -1 {
+            return None;
+        }
+        let mut info: ByHandleFileInformation = core::mem::zeroed();
+        let ok = GetFileInformationByHandle(handle, &mut info);
+        CloseHandle(handle);
+        if ok == 0 {
+            None
+        } else {
+            let index = ((info.n_file_index_high as u64) << 32) | info.n_file_index_low as u64;
+            Some((info.dw_volume_serial_number, index))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_matches_manifest() {
+        assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+        assert_eq!(VERSION, "0.2.0");
+    }
 }

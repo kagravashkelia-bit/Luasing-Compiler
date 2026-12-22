@@ -1,0 +1,12 @@
+task twice(n: integer) -> integer
+    give n * 2
+end
+
+task get() -> task(integer) -> integer
+    give twice
+end
+
+task main()
+    make f: task(integer) -> integer = get()
+    say(f(21))
+end

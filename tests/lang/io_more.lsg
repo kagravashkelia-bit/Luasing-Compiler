@@ -1,0 +1,12 @@
+task main()
+    make b: bytes[8] = zero
+    b[0] = 65
+    b[1] = 66
+    b[2] = 67
+    say(write_text("tests/out/io_more.txt", "hello"))
+    say(read_text("tests/out/io_more.txt"))
+    say(write_file("tests/out/io_more.bin", b, 3))
+    make c: bytes[8] = zero
+    say(read_file("tests/out/io_more.bin", c))
+    say(to_text(c))
+end

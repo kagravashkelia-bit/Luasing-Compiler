@@ -1,0 +1,10 @@
+record R
+    a: integer
+end
+task f(mut r: R)
+    r.a = 1
+end
+task main()
+    make r: R = R(0)
+    f(r)
+end

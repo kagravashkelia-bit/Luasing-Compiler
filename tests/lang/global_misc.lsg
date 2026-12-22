@@ -1,0 +1,31 @@
+record R
+    a: integer
+end
+
+const GC: integer = 5
+make gr: real = 1.5
+make gt: text = "hi"
+make gp: pointer = null
+make ga: integer[3] = zero
+make gs: R = R(5)
+
+task shadow()
+    make gr: integer = 99
+    const GC: integer = 7
+    say(gr)
+    say(GC)
+end
+
+task main()
+    gr = gr + 0.5
+    say(gr)
+    gt = gt + "!"
+    say(gt)
+    gp = malloc(8)
+    say(gp != null)
+    ga[2] = 9
+    say(ga[2])
+    gs = R(7)
+    say(gs.a)
+    shadow()
+end

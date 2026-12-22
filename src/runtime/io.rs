@@ -191,6 +191,7 @@ impl<'a> RuntimeGen<'a> {
             return self.emit_linux_write_text(label);
         }
         self.ensure("__rt_strlen_bytes")?;
+        self.ensure("__rt_write_all")?;
         let fail = format!("{label}_fail");
         let close_ok = format!("{label}_close_ok");
         let close_fail = format!("{label}_close_fail");
@@ -216,16 +217,12 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax);
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::E, &close_ok);
-        // WriteFile
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -16));
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -32));
-        self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -40));
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -40), 0);
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
-        self.call_import("kernel32.dll", "WriteFile");
-        self.asm.test_eax();
-        self.asm.jcc(Cond::E, &close_fail);
+        self.asm.call_label("__rt_write_all");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &close_fail);
         self.asm.label(&close_ok);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
         self.call_import("kernel32.dll", "CloseHandle");
@@ -298,20 +295,35 @@ impl<'a> RuntimeGen<'a> {
         self.asm.add_ri(Reg::Rax, 1);
         self.asm.call_label("__rt_alloc");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::Rax); // dst
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -56), 0); // total read
+        let read_loop = format!("{label}_read_loop");
+        let read_done = format!("{label}_read_done");
+        self.asm.label(&read_loop);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -56));
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::E, &empty);
+        self.asm.cmp_rr(Reg::R10, Reg::Rax);
+        self.asm.jcc(Cond::Ae, &read_done);
+        self.asm.sub_rr(Reg::Rax, Reg::R10);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -40));
-        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -32));
+        self.asm.add_rr(Reg::Rdx, Reg::R10);
+        self.asm.mov_rr(Reg::R8, Reg::Rax);
         self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -48));
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -48), 0);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
         self.call_import("kernel32.dll", "ReadFile");
         self.asm.test_eax();
         self.asm.jcc(Cond::E, &io_fail);
-        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -48));
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax);
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -48));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &read_done);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -56));
+        self.asm.add_rr(Reg::R10, Reg::R11);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -56), Reg::R10);
+        self.asm.jmp_label(&read_loop);
+        self.asm.label(&read_done);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -56));
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::R10);
         self.asm.label(&empty);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -40));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -32));
@@ -337,6 +349,7 @@ impl<'a> RuntimeGen<'a> {
             return self.emit_linux_write_text_file(label);
         }
         self.ensure("__rt_strlen_bytes")?;
+        self.ensure("__rt_write_all")?;
         let fail = format!("{label}_fail");
         let io_fail = format!("{label}_io_fail");
         let done = format!("{label}_done");
@@ -363,12 +376,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -16));
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -32));
-        self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -40));
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -40), 0);
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
-        self.call_import("kernel32.dll", "WriteFile");
-        self.asm.test_eax();
-        self.asm.jcc(Cond::E, &io_fail);
+        self.asm.call_label("__rt_write_all");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &io_fail);
         self.asm.label(&done);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -48), 1);
         self.asm.jmp_label(&format!("{label}_close"));
@@ -392,6 +402,7 @@ impl<'a> RuntimeGen<'a> {
             return self.emit_linux_append_text(label);
         }
         self.ensure("__rt_strlen_bytes")?;
+        self.ensure("__rt_write_all")?;
         let fail = format!("{label}_fail");
         let io_fail = format!("{label}_io_fail");
         let done = format!("{label}_done");
@@ -424,12 +435,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -16));
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -32));
-        self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -40));
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -40), 0);
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
-        self.call_import("kernel32.dll", "WriteFile");
-        self.asm.test_eax();
-        self.asm.jcc(Cond::E, &io_fail);
+        self.asm.call_label("__rt_write_all");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &io_fail);
         self.asm.label(&done);
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -48), 1);
         self.asm.jmp_label(&format!("{label}_close"));
@@ -459,7 +467,10 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -8));
         self.asm.call_label("__rt_write_stderr");
         if self.target == Target::UefiX64 {
+            // UEFI has no process exit; print the message, then halt instead
+            // of burning CPU. The exit status of main is not propagated.
             self.asm.label("__rt_trap_hang");
+            self.asm.hlt();
             self.asm.jmp_label("__rt_trap_hang");
             return Ok(());
         }
@@ -541,6 +552,7 @@ impl<'a> RuntimeGen<'a> {
     }
 
     pub(crate) fn emit_write_entire_file(&mut self) -> Result<(), String> {
+        self.ensure("__rt_write_all")?;
         self.asm.label("__rt_write_entire_file");
         self.prologue(128);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx);
@@ -560,15 +572,8 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
         self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::Rbp, -16));
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -24));
-        self.asm.lea(Reg::R9, Mem::base(Reg::Rbp, -40));
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -40), 0);
-        self.asm.mov_mem64_imm(Mem::base(Reg::Rsp, 32), 0);
-        self.call_import("kernel32.dll", "WriteFile");
-        self.asm.test_eax();
-        self.asm.jcc(Cond::E, "__rt_write_file_io_close");
-        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
-        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -24));
-        self.asm.cmp_rr(Reg::Rax, Reg::R11);
+        self.asm.call_label("__rt_write_all");
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::Ne, "__rt_write_file_io_close");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -32));
         self.call_import("kernel32.dll", "CloseHandle");

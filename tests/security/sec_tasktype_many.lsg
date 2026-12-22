@@ -1,0 +1,4 @@
+task main()
+    make f: task(integer, integer, integer, integer, integer) -> integer = null
+    say(f == null)
+end

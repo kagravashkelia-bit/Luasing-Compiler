@@ -1,0 +1,18 @@
+task main()
+    make p: pointer = integer_to_pointer(255)
+    say(pointer_to_integer(p))
+    say(p as integer)
+    say(p as boolean)
+    make q: pointer = null
+    say(q as boolean)
+    make r: real = 0.0
+    say(r as boolean)
+    make s: real = 2.5
+    say(s as boolean)
+    make i: integer = 65
+    make p2: pointer = i as pointer
+    say(pointer_to_integer(p2))
+    say(p)
+    say(concat("a", "b"))
+    say(to_char(65))
+end

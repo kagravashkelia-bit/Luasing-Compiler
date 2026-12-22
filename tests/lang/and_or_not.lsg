@@ -1,0 +1,16 @@
+task side() -> boolean
+    say("called")
+    give true
+end
+
+task main()
+    make b1: boolean = true and false
+    say(b1)
+    say(false and side())
+    say(true or side())
+    say(not true)
+    say(true and false or true)
+    when true and not false
+        say(42)
+    end
+end

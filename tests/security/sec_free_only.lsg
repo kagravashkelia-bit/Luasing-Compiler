@@ -1,0 +1,4 @@
+task main()
+    make p: pointer = integer_to_pointer(12345)
+    free(p)
+end

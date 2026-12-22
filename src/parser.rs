@@ -3,11 +3,15 @@ use crate::diag::{format_error, Span};
 use crate::lexer::{Token, TokenKind};
 use crate::stdlib::prelude;
 const MAX_DEPTH: usize = 96;
+const MAX_EXPR_DEPTH: usize = 512;
 const MAX_ARRAY: usize = 1024 * 1024;
 /// `integer[N]` elements are 8 bytes each, so the 1 MiB frame limit allows
 /// at most 131072 of them.
 const MAX_INT_ARRAY: usize = (1024 * 1024) / 8;
 const MAX_PARAMS: usize = 4;
+const MAX_TYPE_DEPTH: usize = 64;
+/// Maximum size of a record or union definition (16 MiB).
+const MAX_RECORD_SIZE: usize = 16 * 1024 * 1024;
 /// Built-in names and standard-library helpers written in Luasing. A user
 /// function cannot reuse these names.
 const RESERVED_BUILTINS: &[&str] = &[
@@ -26,7 +30,6 @@ const RESERVED_BUILTINS: &[&str] = &[
     "read_line",
     "read_password",
     "read_file",
-    "write",
     "write_file",
     "file_exists",
     "create_vault",
@@ -84,6 +87,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         source,
         pos: 0,
         depth: 0,
+        type_depth: 0,
+        last_expr_depth: 0,
         prelude: false,
         aliases: std::collections::HashMap::new(),
         records: std::collections::HashMap::new(),
@@ -92,8 +97,14 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
     let mut program = p.program()?;
     // Function names may not be repeated, but a prelude helper is only added
     // when the user did not define it, so checking the names is enough.
-    let user_names: std::collections::HashSet<String> =
+    let mut user_names: std::collections::HashSet<String> =
         program.functions.iter().map(|f| f.name.clone()).collect();
+    user_names.extend(program.consts.iter().map(|k| k.name.clone()));
+    user_names.extend(program.globals.iter().map(|g| g.name.clone()));
+    user_names.extend(program.records.iter().map(|r| r.name.clone()));
+    user_names.extend(program.foreigns.iter().map(|f| f.name.clone()));
+    user_names.extend(p.aliases.keys().cloned());
+    user_names.extend(p.enums.keys().cloned());
     if let Some(prelude) = prelude() {
         let mut ptoks = crate::lexer::lex(prelude)?;
         // Keep the spans of the prelude inside the caller's source so that a
@@ -106,6 +117,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             source,
             pos: 0,
             depth: 0,
+            type_depth: 0,
+            last_expr_depth: 0,
             prelude: true,
             aliases: std::collections::HashMap::new(),
             records: std::collections::HashMap::new(),
@@ -121,11 +134,42 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
     Ok(program)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeclKind {
+    Function,
+    Foreign,
+    Const,
+    Global,
+    Record,
+    Union,
+    Alias,
+    Enum,
+}
+
+impl DeclKind {
+    fn describe(self) -> &'static str {
+        match self {
+            DeclKind::Function => "task",
+            DeclKind::Foreign => "foreign task",
+            DeclKind::Const => "constant",
+            DeclKind::Global => "global",
+            DeclKind::Record => "record",
+            DeclKind::Union => "union",
+            DeclKind::Alias => "alias",
+            DeclKind::Enum => "enum",
+        }
+    }
+}
+
 struct Parser<'a> {
     tokens: Vec<Token>,
     source: &'a str,
     pos: usize,
     depth: usize,
+    /// Current recursive type nesting depth (`pointer`, `task` types).
+    type_depth: usize,
+    /// Effective depth of the most recently parsed expression tree.
+    last_expr_depth: usize,
     /// Parsing the compiler's own standard-library prelude: its names are
     /// not reserved.
     prelude: bool,
@@ -209,6 +253,43 @@ impl<'a> Parser<'a> {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    /// Record the effective depth of a just-built expression node and reject
+    /// trees deeper than the compiler limit before they can get any bigger.
+    fn expr_node_depth(&mut self, depth: usize, span: Span) -> Result<usize, String> {
+        if depth > MAX_EXPR_DEPTH {
+            return Err(self.err(span, "expression too long (compiler limit: 512)"));
+        }
+        self.last_expr_depth = depth;
+        Ok(depth)
+    }
+
+    /// Register a top-level declaration name, rejecting duplicates across
+    /// every kind and reserved builtins regardless of declaration order.
+    fn register_top_name(
+        &mut self,
+        names: &mut std::collections::HashMap<String, DeclKind>,
+        name: &str,
+        kind: DeclKind,
+        span: Span,
+    ) -> Result<(), String> {
+        if !self.prelude && RESERVED_BUILTINS.contains(&name) {
+            return Err(self.err(span, &format!("'{name}' is a reserved builtin name")));
+        }
+        if let Some(prev) = names.get(name) {
+            return Err(self.err(
+                span,
+                &format!(
+                    "duplicate {} '{}': already declared as a {}",
+                    kind.describe(),
+                    name,
+                    prev.describe()
+                ),
+            ));
+        }
+        names.insert(name.to_string(), kind);
+        Ok(())
+    }
+
     fn skip_newlines(&mut self) {
         while self.eat(TokenKind::Newline) {}
     }
@@ -237,10 +318,8 @@ impl<'a> Parser<'a> {
         let mut records = Vec::new();
         let mut globals = Vec::new();
         let mut foreigns = Vec::new();
-        let mut names = std::collections::HashSet::new();
-        let mut const_names = std::collections::HashSet::new();
-        let mut global_names = std::collections::HashSet::new();
-        let mut type_names = std::collections::HashSet::new();
+        let mut top_names: std::collections::HashMap<String, DeclKind> =
+            std::collections::HashMap::new();
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::Eof) {
@@ -254,18 +333,7 @@ impl<'a> Parser<'a> {
             }
             if self.is(&TokenKind::Const) {
                 let k = self.const_item()?;
-                if !const_names.insert(k.name.clone()) {
-                    return Err(self.err(
-                        k.span,
-                        &format!("duplicate constant '{}'", k.name),
-                    ));
-                }
-                if names.contains(&k.name) {
-                    return Err(self.err(
-                        k.span,
-                        &format!("'{}' is already the name of a function", k.name),
-                    ));
-                }
+                self.register_top_name(&mut top_names, &k.name, DeclKind::Const, k.span)?;
                 consts.push(k);
                 continue;
             }
@@ -273,9 +341,8 @@ impl<'a> Parser<'a> {
                 let is_union = self.is(&TokenKind::Union);
                 let start = self.advance().span;
                 let def = self.record_item(start, is_union)?;
-                if self.records.contains_key(&def.name) || !type_names.insert(def.name.clone()) {
-                    return Err(self.err(def.span, &format!("duplicate type '{}'", def.name)));
-                }
+                let kind = if is_union { DeclKind::Union } else { DeclKind::Record };
+                self.register_top_name(&mut top_names, &def.name, kind, def.span)?;
                 self.records.insert(def.name.clone(), def.clone());
                 records.push(def);
                 continue;
@@ -285,9 +352,7 @@ impl<'a> Parser<'a> {
                 let (name, nspan) = self.take_ident("an alias name")?;
                 self.expect(TokenKind::Assign, "'=' after the alias name")?;
                 let ty = self.ty()?;
-                if !type_names.insert(name.clone()) {
-                    return Err(self.err(nspan, &format!("duplicate type '{name}'")));
-                }
+                self.register_top_name(&mut top_names, &name, DeclKind::Alias, nspan)?;
                 self.aliases.insert(name, ty);
                 self.line_end("after the alias")?;
                 let _ = start;
@@ -296,29 +361,19 @@ impl<'a> Parser<'a> {
             if self.is(&TokenKind::Enum) {
                 let start = self.advance().span;
                 let def = self.enum_item(start)?;
-                if !type_names.insert(def.0.clone()) {
-                    return Err(self.err(start, &format!("duplicate type '{}'", def.0)));
-                }
+                self.register_top_name(&mut top_names, &def.0, DeclKind::Enum, start)?;
                 self.enums.insert(def.0, def.1);
                 continue;
             }
             if self.is(&TokenKind::Foreign) {
                 let f = self.foreign_item()?;
-                if names.contains(&f.name) || const_names.contains(&f.name) || global_names.contains(&f.name) {
-                    return Err(self.err(f.span, &format!("'{}' is already declared", f.name)));
-                }
-                names.insert(f.name.clone());
+                self.register_top_name(&mut top_names, &f.name, DeclKind::Foreign, f.span)?;
                 foreigns.push(f);
                 continue;
             }
             if self.is(&TokenKind::Make) {
                 let g = self.global_item()?;
-                if !global_names.insert(g.name.clone()) {
-                    return Err(self.err(g.span, &format!("duplicate global '{}'", g.name)));
-                }
-                if names.contains(&g.name) || const_names.contains(&g.name) {
-                    return Err(self.err(g.span, &format!("'{}' is already declared", g.name)));
-                }
+                self.register_top_name(&mut top_names, &g.name, DeclKind::Global, g.span)?;
                 globals.push(g);
                 continue;
             }
@@ -330,15 +385,7 @@ impl<'a> Parser<'a> {
                 ));
             }
             let f = self.function()?;
-            if !names.insert(f.name.clone()) {
-                return Err(self.err(f.span, &format!("duplicate function '{}'", f.name)));
-            }
-            if const_names.contains(&f.name) {
-                return Err(self.err(
-                    f.span,
-                    &format!("'{}' is already the name of a constant", f.name),
-                ));
-            }
+            self.register_top_name(&mut top_names, &f.name, DeclKind::Function, f.span)?;
             functions.push(f);
         }
         if functions.is_empty() {
@@ -421,6 +468,7 @@ impl<'a> Parser<'a> {
         if self.aliases.contains_key(&name) || self.enums.contains_key(&name) || self.records.contains_key(&name) {
             return Err(self.err(nspan, &format!("duplicate type '{name}'")));
         }
+        let kind = if is_union { "union" } else { "record" };
         self.line_end("after the type name")?;
         let mut fields: Vec<FieldDef> = Vec::new();
         let mut offset = 0usize;
@@ -447,12 +495,17 @@ impl<'a> Parser<'a> {
             } else {
                 1
             };
+            let too_large = format!(
+                "{kind} '{name}' is too large (compiler limit: 16 MiB)"
+            );
             let foff = if is_union {
                 0
             } else {
                 let rem = offset % falign;
                 if rem != 0 {
-                    offset += falign - rem;
+                    offset = offset
+                        .checked_add(falign - rem)
+                        .ok_or_else(|| self.err(fspan, &too_large))?;
                 }
                 offset
             };
@@ -462,12 +515,23 @@ impl<'a> Parser<'a> {
                 offset: foff,
                 span: fspan,
             });
+            if fsize > MAX_RECORD_SIZE {
+                return Err(self.err(fspan, &too_large));
+            }
             if is_union {
                 if fsize > max_size {
                     max_size = fsize;
                 }
+                if max_size > MAX_RECORD_SIZE {
+                    return Err(self.err(fspan, &too_large));
+                }
             } else {
-                offset += fsize;
+                offset = offset
+                    .checked_add(fsize)
+                    .ok_or_else(|| self.err(fspan, &too_large))?;
+                if offset > MAX_RECORD_SIZE {
+                    return Err(self.err(fspan, &too_large));
+                }
                 if fsize > max_size {
                     max_size = fsize;
                 }
@@ -481,12 +545,18 @@ impl<'a> Parser<'a> {
         if fields.is_empty() {
             return Err(self.err(start, "a record or union needs at least one field"));
         }
+        let too_large = format!("{kind} '{name}' is too large (compiler limit: 16 MiB)");
         let mut size = if is_union { max_size } else { offset };
         if max_align > 1 {
             let rem = size % max_align;
             if rem != 0 {
-                size += max_align - rem;
+                size = size
+                    .checked_add(max_align - rem)
+                    .ok_or_else(|| self.err(start, &too_large))?;
             }
+        }
+        if size > MAX_RECORD_SIZE {
+            return Err(self.err(start, &too_large));
         }
         if size == 0 {
             size = 1;
@@ -506,6 +576,7 @@ impl<'a> Parser<'a> {
         self.line_end("after the enum name")?;
         let mut vals = std::collections::HashMap::new();
         let mut next = 0i64;
+        let mut next_overflow = false;
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::End) {
@@ -518,11 +589,18 @@ impl<'a> Parser<'a> {
             if self.eat(TokenKind::Assign) {
                 let (v, _) = self.signed_int_literal("an integer value for the enum member")?;
                 next = v;
+                next_overflow = false;
                 vals.insert(mname, v);
             } else {
+                if next_overflow {
+                    return Err(self.err(mspan, "enum value overflow"));
+                }
                 vals.insert(mname, next);
             }
-            next = next.checked_add(1).ok_or_else(|| self.err(mspan, "enum value overflow"))?;
+            match next.checked_add(1) {
+                Some(n) => next = n,
+                None => next_overflow = true,
+            }
             self.line_end("after the enum member")?;
         }
         let end = self.expect(TokenKind::End, "'end' to close the enum")?.span;
@@ -541,9 +619,7 @@ impl<'a> Parser<'a> {
                 Type::Bool | Type::Byte => GlobalInit::Boolean(false),
                 Type::Str => GlobalInit::Text(String::new()),
                 Type::Ptr(_) | Type::Fn(_, _) => GlobalInit::Null,
-                Type::Array(n) => GlobalInit::ByteArray(vec![0; *n]),
-                Type::IntArray(n) => GlobalInit::IntArray(vec![0; *n]),
-                Type::Struct(_, size) => GlobalInit::ByteArray(vec![0; *size]),
+                Type::Array(_) | Type::IntArray(_) | Type::Struct(_, _) => GlobalInit::Zero,
                 Type::Void => return Err(self.err(self.peek().span, "a global cannot have type 'nothing'")),
             });
         }
@@ -965,6 +1041,42 @@ impl<'a> Parser<'a> {
     }
 
     fn ty(&mut self) -> Result<Type, String> {
+        if self.type_depth >= MAX_TYPE_DEPTH {
+            return Err(self.err(
+                self.peek().span,
+                "type is nested too deeply (compiler limit: 64)",
+            ));
+        }
+        self.type_depth += 1;
+        let result = self.ty_inner();
+        self.type_depth -= 1;
+        result
+    }
+
+    /// True when a top-level type with `name` appears later in the token
+    /// stream (used for the forward-type diagnostic).
+    fn future_type_defined(&self, name: &str) -> bool {
+        let mut k = self.pos;
+        while k + 1 < self.tokens.len() {
+            if matches!(
+                self.tokens[k].kind,
+                TokenKind::Record
+                    | TokenKind::Union
+                    | TokenKind::Alias
+                    | TokenKind::Enum
+            ) {
+                if let TokenKind::Ident(n) = &self.tokens[k + 1].kind {
+                    if n == name {
+                        return true;
+                    }
+                }
+            }
+            k += 1;
+        }
+        false
+    }
+
+    fn ty_inner(&mut self) -> Result<Type, String> {
         if self.eat(TokenKind::Integer) {
             // `integer[N]` is a stack array of 64-bit integers.
             if self.eat(TokenKind::LBracket) {
@@ -1069,7 +1181,15 @@ impl<'a> Parser<'a> {
             let mut params = Vec::new();
             if !self.is(&TokenKind::RParen) {
                 loop {
-                    params.push(self.ty()?);
+                    let pspan = self.peek().span;
+                    let pty = self.ty()?;
+                    if pty == Type::Void {
+                        return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
+                    }
+                    params.push(pty);
+                    if params.len() > MAX_PARAMS {
+                        return Err(self.err(pspan, "at most 4 parameters per task type"));
+                    }
                     if !self.eat(TokenKind::Comma) {
                         break;
                     }
@@ -1078,7 +1198,14 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::RParen, "')' after function type parameters")?;
             let mut ret = Type::Void;
             if self.eat(TokenKind::Arrow) {
+                let rspan = self.peek().span;
                 ret = self.ty()?;
+                if ret.is_array() {
+                    return Err(self.err(
+                        rspan,
+                        "a task type cannot return an array; return an 'integer' or use a 'mutable' buffer",
+                    ));
+                }
             }
             return Ok(Type::Fn(params, Box::new(ret)));
         }
@@ -1094,6 +1221,13 @@ impl<'a> Parser<'a> {
             if self.enums.contains_key(&name) {
                 self.advance();
                 return Ok(Type::Int);
+            }
+            if self.future_type_defined(&name) {
+                let span = self.peek().span;
+                return Err(self.err(
+                    span,
+                    &format!("type '{name}' is defined later; move its declaration above"),
+                ));
             }
         }
         let t = self.peek();
@@ -1412,12 +1546,12 @@ impl<'a> Parser<'a> {
     }
 
     fn if_chain(&mut self, start: Span) -> Result<Stmt, String> {
-        self.enter(start)?;
         let mut branches: Vec<(Expr, Block)> = Vec::new();
         let cond = self.expr()?;
-        self.line_end("after the 'if' condition")?;
+        self.line_end("after the 'when' condition")?;
         let body = self.block_until(&[TokenKind::Else, TokenKind::End])?;
         branches.push((cond, body));
+        let mut branch_count: usize = 1;
         let mut else_block = None;
         while self.is(&TokenKind::Else) {
             self.advance();
@@ -1425,6 +1559,13 @@ impl<'a> Parser<'a> {
                 let cond = self.expr()?;
                 self.line_end("after the 'otherwise when' condition")?;
                 let body = self.block_until(&[TokenKind::Else, TokenKind::End])?;
+                branch_count += 1;
+                if branch_count > MAX_EXPR_DEPTH {
+                    return Err(self.err(
+                        start,
+                        "expression too long (compiler limit: 512): too many otherwise-when branches",
+                    ));
+                }
                 branches.push((cond, body));
             } else {
                 self.line_end("after 'otherwise'")?;
@@ -1433,7 +1574,6 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(TokenKind::End, "'end' to close the 'when'")?;
-        self.leave();
         let mut acc = else_block;
         for (cond, then_block) in branches.into_iter().rev() {
             let span = cond.span().join(then_block.span);
@@ -1449,7 +1589,7 @@ impl<'a> Parser<'a> {
         }
         match acc {
             Some(mut block) if block.statements.len() == 1 => Ok(block.statements.remove(0)),
-            _ => Err(self.err(start, "internal error while building 'if'")),
+            _ => Err(self.err(start, "internal error while building 'when'")),
         }
     }
 
@@ -1541,7 +1681,7 @@ impl<'a> Parser<'a> {
             }
             if self.is(&TokenKind::Else) {
                 self.advance();
-                self.line_end("after 'else'")?;
+                self.line_end("after 'otherwise'")?;
                 let body = self.block_until(&[
                     TokenKind::Case,
                     TokenKind::Else,
@@ -1549,7 +1689,7 @@ impl<'a> Parser<'a> {
                 ])?;
                 if !self.is(&TokenKind::End) {
                     return Err(self
-                        .err(self.peek().span, "'else' must be the last arm in a 'match'"));
+                        .err(self.peek().span, "'otherwise' must be the last arm in a 'match'"));
                 }
                 else_block = Some(body);
                 break;
@@ -1560,7 +1700,7 @@ impl<'a> Parser<'a> {
             let found = describe(&self.peek().kind);
             return Err(self.err(
                 self.peek().span,
-                &format!("expected 'case', 'else' or 'end' in a 'match', found {found}"),
+                &format!("expected 'case', 'otherwise' or 'end' in a 'match', found {found}"),
             ));
         }
         if arms.is_empty() {
@@ -1587,28 +1727,32 @@ impl<'a> Parser<'a> {
     ) -> Result<Expr, String> {
         use crate::lexer::TemplatePart;
         let mut out: Vec<Expr> = Vec::new();
+        let mut max_depth = 0usize;
         for part in parts {
             match part {
-                TemplatePart::Text(t) => out.push(Expr::Str(t, span)),
+                TemplatePart::Text(t) => {
+                    max_depth = max_depth.max(1);
+                    out.push(Expr::Str(t, span));
+                }
                 TemplatePart::Expr {
                     source,
                     span: espan,
                 } => {
-                    let mut tokens = crate::lexer::lex(&source)?;
-                    for t in &mut tokens {
-                        t.span = Span::new(t.span.start + espan.start, t.span.end + espan.start);
-                    }
+                    let tokens = crate::lexer::lex_fragment(&source, self.source, espan.start)?;
                     let mut sub = Parser {
                         tokens,
                         source: self.source,
                         pos: 0,
                         depth: self.depth,
+                        type_depth: self.type_depth,
+                        last_expr_depth: 0,
                         prelude: self.prelude,
                         aliases: self.aliases.clone(),
                         records: self.records.clone(),
                         enums: self.enums.clone(),
                     };
                     let e = sub.expr()?;
+                    max_depth = max_depth.max(sub.last_expr_depth);
                     if !sub.is(&TokenKind::Eof) {
                         return Err(self.err(
                             sub.peek().span,
@@ -1620,8 +1764,10 @@ impl<'a> Parser<'a> {
             }
         }
         if out.is_empty() {
+            self.expr_node_depth(1, span)?;
             Ok(Expr::Str(String::new(), span))
         } else {
+            self.expr_node_depth(1 + max_depth, span)?;
             Ok(Expr::Interp(out, span))
         }
     }
@@ -1633,6 +1779,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::IntMin
                 | TokenKind::Str(_)
                 | TokenKind::StrTemplate(_)
+                | TokenKind::RealLit(_)
                 | TokenKind::Ident(_)
                 | TokenKind::True
                 | TokenKind::False
@@ -1655,9 +1802,12 @@ impl<'a> Parser<'a> {
 
     fn or_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.and_expr()?;
-        while self.eat(TokenKind::OrOr) {
+        let mut lhs_depth = self.last_expr_depth;
+        while self.eat(TokenKind::OrOr) || self.eat(TokenKind::Or) {
             let rhs = self.and_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op: BinOp::Or,
                 lhs: Box::new(lhs),
@@ -1670,9 +1820,12 @@ impl<'a> Parser<'a> {
 
     fn and_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.bitor_expr()?;
-        while self.eat(TokenKind::AndAnd) {
+        let mut lhs_depth = self.last_expr_depth;
+        while self.eat(TokenKind::AndAnd) || self.eat(TokenKind::And) {
             let rhs = self.bitor_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op: BinOp::And,
                 lhs: Box::new(lhs),
@@ -1685,9 +1838,12 @@ impl<'a> Parser<'a> {
 
     fn bitor_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.bitxor_expr()?;
+        let mut lhs_depth = self.last_expr_depth;
         while self.eat(TokenKind::Pipe) {
             let rhs = self.bitxor_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op: BinOp::BitOr,
                 lhs: Box::new(lhs),
@@ -1700,9 +1856,12 @@ impl<'a> Parser<'a> {
 
     fn bitxor_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.bitand_expr()?;
+        let mut lhs_depth = self.last_expr_depth;
         while self.eat(TokenKind::Caret) {
             let rhs = self.bitand_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op: BinOp::BitXor,
                 lhs: Box::new(lhs),
@@ -1715,9 +1874,12 @@ impl<'a> Parser<'a> {
 
     fn bitand_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.equality_expr()?;
+        let mut lhs_depth = self.last_expr_depth;
         while self.eat(TokenKind::Amp) {
             let rhs = self.equality_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op: BinOp::BitAnd,
                 lhs: Box::new(lhs),
@@ -1730,6 +1892,7 @@ impl<'a> Parser<'a> {
 
     fn equality_expr(&mut self) -> Result<Expr, String> {
         let lhs = self.comparison_expr()?;
+        let lhs_depth = self.last_expr_depth;
         if self.eat(TokenKind::EqEq) {
             let rhs = self.comparison_expr()?;
             if self.is_comparison(&self.peek().kind) {
@@ -1738,7 +1901,9 @@ impl<'a> Parser<'a> {
                     "do not chain comparisons; combine conditions with '&&'",
                 ));
             }
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             return Ok(Expr::Binary {
                 op: BinOp::Eq,
                 lhs: Box::new(lhs),
@@ -1754,7 +1919,9 @@ impl<'a> Parser<'a> {
                     "do not chain comparisons; combine conditions with '&&'",
                 ));
             }
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             return Ok(Expr::Binary {
                 op: BinOp::NotEq,
                 lhs: Box::new(lhs),
@@ -1778,6 +1945,7 @@ impl<'a> Parser<'a> {
             ));
         }
         let lhs = self.shift_expr()?;
+        let lhs_depth = self.last_expr_depth;
         let op = if self.eat(TokenKind::Lt) {
             BinOp::Lt
         } else if self.eat(TokenKind::Gt) {
@@ -1796,7 +1964,9 @@ impl<'a> Parser<'a> {
                 "do not chain comparisons; combine conditions with '&&'",
             ));
         }
+        let rhs_depth = self.last_expr_depth;
         let span = lhs.span().join(rhs.span());
+        self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
         Ok(Expr::Binary {
             op,
             lhs: Box::new(lhs),
@@ -1819,6 +1989,7 @@ impl<'a> Parser<'a> {
 
     fn shift_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.add_expr()?;
+        let mut lhs_depth = self.last_expr_depth;
         loop {
             let op = if self.eat(TokenKind::Shl) {
                 BinOp::Shl
@@ -1828,7 +1999,9 @@ impl<'a> Parser<'a> {
                 break;
             };
             let rhs = self.add_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op,
                 lhs: Box::new(lhs),
@@ -1841,6 +2014,7 @@ impl<'a> Parser<'a> {
 
     fn add_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.mul_expr()?;
+        let mut lhs_depth = self.last_expr_depth;
         loop {
             let op = if self.eat(TokenKind::Plus) {
                 BinOp::Add
@@ -1850,7 +2024,9 @@ impl<'a> Parser<'a> {
                 break;
             };
             let rhs = self.mul_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op,
                 lhs: Box::new(lhs),
@@ -1863,6 +2039,7 @@ impl<'a> Parser<'a> {
 
     fn mul_expr(&mut self) -> Result<Expr, String> {
         let mut lhs = self.cast_expr()?;
+        let mut lhs_depth = self.last_expr_depth;
         loop {
             let op = if self.eat(TokenKind::Star) {
                 BinOp::Mul
@@ -1874,7 +2051,9 @@ impl<'a> Parser<'a> {
                 break;
             };
             let rhs = self.cast_expr()?;
+            let rhs_depth = self.last_expr_depth;
             let span = lhs.span().join(rhs.span());
+            lhs_depth = self.expr_node_depth(1 + lhs_depth.max(rhs_depth), span)?;
             lhs = Expr::Binary {
                 op,
                 lhs: Box::new(lhs),
@@ -1888,9 +2067,12 @@ impl<'a> Parser<'a> {
     /// `value as type` binds tighter than `*`, `-`, `+` and comparisons.
     fn cast_expr(&mut self) -> Result<Expr, String> {
         let mut e = self.unary()?;
+        let mut depth = self.last_expr_depth;
         while self.eat(TokenKind::As) {
             let ty = self.ty()?;
             let span = e.span().join(self.peek_span(0));
+            depth += 1;
+            self.expr_node_depth(depth, span)?;
             e = Expr::Cast(Box::new(e), ty, span);
         }
         Ok(e)
@@ -1905,11 +2087,14 @@ impl<'a> Parser<'a> {
             if self.is(&TokenKind::IntMin) {
                 let tok = self.advance();
                 let span = start.join(tok.span);
+                self.expr_node_depth(1, span)?;
                 self.leave();
                 return Ok(Expr::Int(i64::MIN, span));
             }
             let e = self.unary()?;
+            let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
+            self.expr_node_depth(child_depth + 1, span)?;
             self.leave();
             return Ok(Expr::Unary {
                 op: UnOp::Neg,
@@ -1917,9 +2102,11 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        if self.eat(TokenKind::Not) {
+        if self.eat(TokenKind::Not) || self.eat(TokenKind::NotWord) {
             let e = self.unary()?;
+            let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
+            self.expr_node_depth(child_depth + 1, span)?;
             self.leave();
             return Ok(Expr::Unary {
                 op: UnOp::Not,
@@ -1927,21 +2114,21 @@ impl<'a> Parser<'a> {
                 span,
             });
         }
-        if self.eat(TokenKind::NotWord) {
-            self.leave();
-            return Err(self.err(start, "the 'not' keyword was removed; use '!'"));
-        }
         if self.eat(TokenKind::Star) {
             // Dereference: `*p`.
             let e = self.unary()?;
+            let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
+            self.expr_node_depth(child_depth + 1, span)?;
             self.leave();
             return Ok(Expr::Deref(Box::new(e), span));
         }
         if self.eat(TokenKind::Amp) {
             // Address of: `&x`, `&a[i]`, `&*p`.
             let e = self.unary()?;
+            let child_depth = self.last_expr_depth;
             let span = start.join(e.span());
+            self.expr_node_depth(child_depth + 1, span)?;
             self.leave();
             return Ok(Expr::AddrOf(Box::new(e), span));
         }
@@ -1954,6 +2141,7 @@ impl<'a> Parser<'a> {
     /// Postfix `.field` and `[index]` applied to any primary expression.
     /// `Color.red` resolves enum members to integer constants here.
     fn postfix(&mut self, mut e: Expr) -> Result<Expr, String> {
+        let mut depth = self.last_expr_depth;
         loop {
             if self.eat(TokenKind::Dot) {
                 let (field, fspan) = self.take_ident("a field name")?;
@@ -1961,11 +2149,15 @@ impl<'a> Parser<'a> {
                     if let Some(vals) = self.enums.get(ename) {
                         if let Some(v) = vals.get(&field) {
                             e = Expr::Int(*v, espan.join(fspan));
+                            depth = 1;
+                            self.last_expr_depth = 1;
                             continue;
                         }
                     }
                 }
                 let span = e.span().join(fspan);
+                depth += 1;
+                self.expr_node_depth(depth, span)?;
                 e = Expr::Field {
                     base: Box::new(e),
                     field,
@@ -1973,8 +2165,11 @@ impl<'a> Parser<'a> {
                 };
             } else if self.eat(TokenKind::LBracket) {
                 let index = self.expr()?;
+                let index_depth = self.last_expr_depth;
                 let end = self.expect(TokenKind::RBracket, "']'")?.span;
                 let span = e.span().join(end);
+                depth = 1 + depth.max(index_depth);
+                self.expr_node_depth(depth, span)?;
                 e = Expr::IndexPost {
                     base: Box::new(e),
                     index: Box::new(index),
@@ -1989,6 +2184,7 @@ impl<'a> Parser<'a> {
 
     fn primary(&mut self) -> Result<Expr, String> {
         let tok = self.advance();
+        self.last_expr_depth = 1;
         match tok.kind {
             TokenKind::Int(v) => Ok(Expr::Int(v, tok.span)),
             TokenKind::IntMin => Err(self.err(
@@ -2002,11 +2198,42 @@ impl<'a> Parser<'a> {
             TokenKind::StrTemplate(parts) => self.template_expr(parts, tok.span),
             TokenKind::Ident(name) => {
                 if self.eat(TokenKind::LParen) {
+                    let record_ctor = if self.records.contains_key(&name) {
+                        Some(name.clone())
+                    } else {
+                        match self.aliases.get(&name) {
+                            Some(Type::Struct(r, _)) => Some(r.clone()),
+                            _ => None,
+                        }
+                    };
+                    let max_args = match record_ctor.as_deref().and_then(|r| self.records.get(r)) {
+                        Some(def) => {
+                            if def.is_union {
+                                1
+                            } else {
+                                def.fields.len()
+                            }
+                        }
+                        None => MAX_PARAMS,
+                    };
                     let mut args = Vec::new();
+                    let mut args_depth = 0usize;
                     if !self.is(&TokenKind::RParen) {
                         loop {
                             args.push(self.expr()?);
-                            if args.len() > MAX_PARAMS {
+                            args_depth = args_depth.max(self.last_expr_depth);
+                            if args.len() > max_args {
+                                if let Some(rname) = &record_ctor {
+                                    return Err(self.err(
+                                        tok.span,
+                                        &format!(
+                                            "{} expects {} initializer value(s), got {}",
+                                            rname,
+                                            max_args,
+                                            args.len()
+                                        ),
+                                    ));
+                                }
                                 return Err(self.err(tok.span, "at most 4 arguments per call"));
                             }
                             if !self.eat(TokenKind::Comma) {
@@ -2018,23 +2245,22 @@ impl<'a> Parser<'a> {
                         }
                     }
                     let end = self.expect(TokenKind::RParen, "')'")?.span;
-                    if self.records.contains_key(&name)
-                        || self.aliases.get(&name).is_some_and(|t| matches!(t, Type::Struct(_, _)))
-                    {
-                        let rname = if self.records.contains_key(&name) {
-                            name
-                        } else {
-                            match self.aliases.get(&name) {
-                                Some(Type::Struct(r, _)) => r.clone(),
-                                _ => name,
-                            }
-                        };
+                    self.expr_node_depth(1 + args_depth, tok.span.join(end))?;
+                    if let Some(rname) = record_ctor {
                         Ok(Expr::RecordLit {
                             name: rname,
                             args,
                             span: tok.span.join(end),
                         })
                     } else {
+                        if self.future_type_defined(&name) {
+                            return Err(self.err(
+                                tok.span,
+                                &format!(
+                                    "type '{name}' is defined later; move its declaration above"
+                                ),
+                            ));
+                        }
                         Ok(Expr::Call {
                             name,
                             args,
@@ -2043,7 +2269,9 @@ impl<'a> Parser<'a> {
                     }
                 } else if self.eat(TokenKind::LBracket) {
                     let index = self.expr()?;
+                    let index_depth = self.last_expr_depth;
                     let end = self.expect(TokenKind::RBracket, "']'")?.span;
+                    self.expr_node_depth(1 + index_depth, tok.span.join(end))?;
                     Ok(Expr::Index {
                         name,
                         index: Box::new(index),
@@ -2060,16 +2288,19 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LBracket => {
                 let mut items = Vec::new();
+                let mut max_item_depth = 0usize;
                 if self.is(&TokenKind::RBracket) {
                     return Err(self.err(tok.span, "an array literal cannot be empty"));
                 }
                 loop {
                     items.push(self.expr()?);
+                    max_item_depth = max_item_depth.max(self.last_expr_depth);
                     if !self.eat(TokenKind::Comma) {
                         break;
                     }
                 }
                 let end = self.expect(TokenKind::RBracket, "']'")?.span;
+                self.expr_node_depth(1 + max_item_depth, tok.span.join(end))?;
                 Ok(Expr::ArrayLit(items, tok.span.join(end)))
             }
             TokenKind::Null => Ok(Expr::Null(tok.span)),
@@ -2078,7 +2309,10 @@ impl<'a> Parser<'a> {
                 let t = self.ty()?;
                 let end = self.expect(TokenKind::RParen, "')' after the sizeof type")?.span;
                 match t.byte_size() {
-                    Some(n) => Ok(Expr::Int(n as i64, tok.span.join(end))),
+                    Some(n) => match i64::try_from(n) {
+                        Ok(v) => Ok(Expr::Int(v, tok.span.join(end))),
+                        Err(_) => Err(self.err(tok.span, "'sizeof' does not fit in 64 bits")),
+                    },
                     None => Err(self.err(tok.span, "'sizeof' cannot measure 'nothing'")),
                 }
             }
@@ -2102,13 +2336,13 @@ impl<'a> Parser<'a> {
                     TokenKind::Of | TokenKind::All => {
                         " the old 'of'/'all' syntax was removed; use 'bytes[N]' and 'zero'"
                     }
-                    TokenKind::Variable => " the 'variable' keyword was removed; use 'var'",
-                    TokenKind::Function => " the 'function' keyword was removed; use 'fn'",
+                    TokenKind::Variable => " use 'make' to declare a variable",
+                    TokenKind::Function => " use 'task' for functions",
                     TokenKind::Returns => {
-                        " the 'returns' keyword was removed; use 'return' or '->'"
+                        " use 'give' or '->' for the return type"
                     }
-                    TokenKind::Repeat => " the 'repeat' keyword was removed; use 'loop'",
-                    TokenKind::Otherwise => " the 'otherwise' keyword was removed; use 'else'",
+                    TokenKind::Repeat => " use 'repeat' for loops",
+                    TokenKind::Otherwise => " use 'otherwise' for the else branch",
                     _ => "",
                 };
                 Err(self.err(
@@ -2176,6 +2410,9 @@ fn rewrite_for_continues(block: &Block, var: &str) -> Block {
 }
 
 fn describe(kind: &TokenKind) -> String {
+    if let Some(name) = crate::lexer::canonical_keyword_name(kind) {
+        return format!("'{name}'");
+    }
     match kind {
         TokenKind::Ident(name) => format!("'{name}'"),
         TokenKind::Int(_) | TokenKind::IntMin => "a number".into(),
@@ -2187,17 +2424,17 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::Returns => "'returns'".into(),
         TokenKind::Return => "'return'".into(),
         TokenKind::End => "'end'".into(),
-        TokenKind::Variable => "'variable'".into(),
-        TokenKind::Var => "'var'".into(),
+        TokenKind::Variable => "'make'".into(),
+        TokenKind::Var => "'make'".into(),
         TokenKind::Const => "'const'".into(),
         TokenKind::As => "'as'".into(),
         TokenKind::Mut => "'mut'".into(),
-        TokenKind::If => "'if'".into(),
+        TokenKind::If => "'when'".into(),
         TokenKind::Otherwise => "'otherwise'".into(),
-        TokenKind::Else => "'else'".into(),
+        TokenKind::Else => "'otherwise'".into(),
         TokenKind::While => "'while'".into(),
         TokenKind::Repeat => "'repeat'".into(),
-        TokenKind::Loop => "'loop'".into(),
+        TokenKind::Loop => "'repeat'".into(),
         TokenKind::For => "'for'".into(),
         TokenKind::In => "'in'".into(),
         TokenKind::Match => "'match'".into(),

@@ -1,0 +1,7 @@
+record R
+    a: integer
+end
+foreign "kernel32.dll" task f(x: R) -> integer
+
+task main()
+end

@@ -53,4 +53,10 @@ task main()
 
     say(pointer_to_integer(null) == 0)
     say(integer_to_pointer(0) == null)
+
+    # malloc returns 16-byte aligned pointers.
+    make al1: pointer = malloc(1)
+    make al2: pointer = malloc(17)
+    say(pointer_to_integer(al1) % 16)
+    say(pointer_to_integer(al2) % 16)
 end

@@ -1,0 +1,46 @@
+record P
+    a: integer
+end
+
+alias PI = pointer[integer]
+alias BA = bytes[4]
+alias PA = P
+alias FT = task(integer) -> integer
+
+task twice(x: integer) -> integer
+    give x * 2
+end
+
+task pick(n: integer) -> integer
+    match n
+    case 1
+        give twice(10)
+    otherwise
+        give 0
+    end
+end
+
+task main()
+    make arr: BA = zero
+    arr[1] = 65
+    say(arr[1])
+    make data: integer[2] = zero
+    make ip: PI = &data[0]
+    *ip = 66
+    ip[1] = 67
+    say(data[0])
+    say(data[1])
+    make p: PA = PA(5)
+    say(p.a)
+    make f: FT = twice
+    say(f(6))
+    say(pick(1))
+    make count: integer = 0
+    for i in 0..9223372036854775807
+        count += 1
+        when count == 3
+            break
+        end
+    end
+    say(count)
+end

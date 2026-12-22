@@ -213,12 +213,15 @@ impl<'a> RuntimeGen<'a> {
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::E, "__rt_uefi_console_read_key");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -56), Reg::Rax);
+        self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -80), 0);
         self.asm.mov_ri(Reg::Rcx, 1);
         self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -56));
-        self.asm.xor_rr(Reg::R8, Reg::R8);
+        self.asm.lea(Reg::R8, Mem::base(Reg::Rbp, -80));
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -48));
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::R11, 96));
         self.asm.call_reg(Reg::R11);
+        self.asm.test_eax();
+        self.asm.jcc(Cond::L, "__rt_uefi_console_empty");
         self.asm.label("__rt_uefi_console_read_key");
         self.asm.mov_mem64_imm(Mem::base(Reg::Rbp, -64), 0);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -40));

@@ -1,0 +1,11 @@
+record Big
+    data: bytes[900000]
+end
+
+task main()
+    make b: Big = zero
+    b.data[0] = 7
+    b.data[899999] = 42
+    say(b.data[0])
+    say(b.data[899999])
+end

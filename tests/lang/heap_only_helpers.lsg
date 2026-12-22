@@ -1,0 +1,14 @@
+# realloc/calloc/mem_copy work without an explicit malloc in the program.
+task main()
+    make q: pointer = realloc(null, 32)
+    make c: pointer = calloc(4, 8)
+    make a: bytes[8] = zero
+    make b: bytes[8] = zero
+    b[0] = 65
+    mem_copy(&a[0], &b[0], 8)
+    say(a[0])
+    say(q != null)
+    say(c != null)
+    free(q)
+    free(c)
+end

@@ -88,6 +88,8 @@ struct Fixup {
     at: usize,
     target: String,
     size: u8, // displacement width in bytes (1 or 4)
+    // Instruction bytes that follow the displacement (an immediate).
+    trailing: usize,
 }
 
 #[derive(Default)]
@@ -161,7 +163,7 @@ impl Asm {
             } else {
                 return Err(format!("unresolved internal reference: {}", fix.target));
             };
-            let end = text_va + fix.at as u64 + fix.size as u64;
+            let end = text_va + fix.at as u64 + fix.size as u64 + fix.trailing as u64;
             let disp = target as i128 - end as i128;
             if fix.size == 1 {
                 if disp < -128 || disp > 127 {
@@ -262,6 +264,7 @@ impl Asm {
                     at,
                     target: label,
                     size: 4,
+                    trailing: 0,
                 });
                 self.code.extend_from_slice(&[0, 0, 0, 0]);
                 self.fixup_ends.push(at + 4);
@@ -367,7 +370,11 @@ impl Asm {
 
     /// `mov [dst], dword ptr imm32` without REX.W (opcode C7 /0).
     pub fn mov_mem32_imm_norex(&mut self, dst: Mem, value: i32) {
+        let rip = matches!(dst, Mem::Rip(_));
         self.emit_rm(&[], &[0xC7], false, 0, Rm::Mem(dst), false);
+        if rip {
+            self.set_last_fixup_trailing(4);
+        }
         self.code.extend_from_slice(&value.to_le_bytes());
     }
 
@@ -387,18 +394,36 @@ impl Asm {
         self.emit_rm(&[], &[0x8A], false, dst.num(), src.into(), true);
     }
 
+    fn set_last_fixup_trailing(&mut self, trailing: usize) {
+        if let Some(f) = self.fixups.last_mut() {
+            f.trailing = trailing;
+        }
+    }
+
     pub fn mov_mem8_imm(&mut self, dst: Mem, value: u8) {
+        let rip = matches!(dst, Mem::Rip(_));
         self.emit_rm(&[], &[0xC6], false, 0, Rm::Mem(dst), false);
+        if rip {
+            self.set_last_fixup_trailing(1);
+        }
         self.code.push(value);
     }
 
     pub fn mov_mem32_imm(&mut self, dst: Mem, value: i32) {
+        let rip = matches!(dst, Mem::Rip(_));
         self.emit_rm(&[], &[0xC7], false, 0, Rm::Mem(dst), false);
+        if rip {
+            self.set_last_fixup_trailing(4);
+        }
         self.code.extend_from_slice(&value.to_le_bytes());
     }
 
     pub fn mov_mem64_imm(&mut self, dst: Mem, value: i32) {
+        let rip = matches!(dst, Mem::Rip(_));
         self.emit_rm(&[], &[0xC7], true, 0, Rm::Mem(dst), false);
+        if rip {
+            self.set_last_fixup_trailing(4);
+        }
         self.code.extend_from_slice(&value.to_le_bytes());
     }
 
@@ -590,6 +615,9 @@ impl Asm {
     pub fn int3(&mut self) {
         self.code.push(0xCC);
     }
+    pub fn hlt(&mut self) {
+        self.code.push(0xF4);
+    }
     pub fn ud2(&mut self) {
         self.code.extend_from_slice(&[0x0F, 0x0B]);
     }
@@ -601,6 +629,7 @@ impl Asm {
             at,
             target: target.to_string(),
             size: 4,
+            trailing: 0,
         });
         self.code.extend_from_slice(&[0, 0, 0, 0]);
         self.fixup_ends.push(at + 4);
@@ -622,6 +651,7 @@ impl Asm {
             at,
             target: target.to_string(),
             size: 1,
+            trailing: 0,
         });
         self.fixup_ends.push(at + 1);
         self.code.extend_from_slice(&[0]);
@@ -885,5 +915,58 @@ impl Asm {
     }
     pub fn dec_r32_short(&mut self, dst: Reg) {
         self.emit_rm(&[], &[0xFF], false, 1, Rm::Reg(dst), false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn rip_mov_byte_imm_counts_trailing_immediate() {
+        let mut asm = Asm::new();
+        asm.label("target");
+        asm.mov_mem8_imm(Mem::rip("target"), 1);
+        let len = asm.pos();
+        asm.resolve(0x1000, &HashMap::new()).unwrap();
+        // C6 05 <disp32> 01: the displacement points at the label, measured
+        // from the end of the whole instruction (7 bytes), not from at+4.
+        assert_eq!(len, 7);
+        assert_eq!(&asm.code[0..2], &[0xC6, 0x05]);
+        assert_eq!(i32::from_le_bytes(asm.code[2..6].try_into().unwrap()), -7);
+        assert_eq!(asm.code[6], 1);
+    }
+
+    #[test]
+    fn rip_mov_dword_imm_counts_trailing_immediate() {
+        let mut asm = Asm::new();
+        asm.label("target");
+        asm.mov_mem32_imm(Mem::rip("target"), 0x11223344);
+        let len = asm.pos();
+        asm.resolve(0x1000, &HashMap::new()).unwrap();
+        // C7 05 <disp32> <imm32>
+        assert_eq!(len, 10);
+        assert_eq!(i32::from_le_bytes(asm.code[2..6].try_into().unwrap()), -10);
+        assert_eq!(
+            i32::from_le_bytes(asm.code[6..10].try_into().unwrap()),
+            0x11223344
+        );
+    }
+
+    #[test]
+    fn rip_mov_qword_imm_counts_trailing_immediate() {
+        let mut asm = Asm::new();
+        asm.label("target");
+        asm.mov_mem64_imm(Mem::rip("target"), 0x11223344);
+        let len = asm.pos();
+        asm.resolve(0x1000, &HashMap::new()).unwrap();
+        // 48 C7 05 <disp32> <imm32>
+        assert_eq!(len, 11);
+        assert_eq!(i32::from_le_bytes(asm.code[3..7].try_into().unwrap()), -11);
+        assert_eq!(
+            i32::from_le_bytes(asm.code[7..11].try_into().unwrap()),
+            0x11223344
+        );
     }
 }

@@ -1,0 +1,17 @@
+task one() -> real
+    give 1.5
+end
+
+task main()
+    make r: real = 1.5 + one()
+    say(r)
+    say("""v={1.5 + one()}""")
+    make s: text = "hello"
+    make i: integer = 0
+    make sum: integer = 0
+    while i < len(s)
+        sum += s[i]
+        i += 1
+    end
+    say(sum)
+end

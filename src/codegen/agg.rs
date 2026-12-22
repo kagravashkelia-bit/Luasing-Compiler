@@ -1,12 +1,24 @@
 use super::*;
 
 impl<'a, 'b> FnCompiler<'a, 'b> {
-    /// Copy `size` bytes from [src] to [dst]. Uses RAX, RCX, R10 as scratch;
+    /// Copy `size` bytes from [src] to [dst], memmove-style: overlapping
+    /// ranges copy backwards when dst > src. Uses RAX and R10 as scratch;
     /// dst and src registers are preserved.
     pub(crate) fn emit_mem_copy_regs(&mut self, dst: Reg, src: Reg, size: usize) {
+        let forward = self.c.next_label("copy_fwd");
+        let back = self.c.next_label("copy_back");
+        let done = self.c.next_label("copy_done");
+        self.c.asm.cmp_rr(dst, src);
+        self.c.asm.jcc(Cond::E, &done);
+        self.c.asm.jcc(Cond::B, &forward);
+        self.c.asm.mov_rr(Reg::R10, src);
+        self.c.asm.add_ri(Reg::R10, size as i64);
+        self.c.asm.cmp_rr(dst, Reg::R10);
+        self.c.asm.jcc(Cond::Ae, &forward);
+        self.c.asm.jmp_label(&back);
+        self.c.asm.label(&forward);
         self.c.asm.xor_eax_eax();
         let loop_l = self.c.next_label("copy_loop");
-        let done = self.c.next_label("copy_done");
         self.c.asm.label(&loop_l);
         self.c.asm.cmp_ri(Reg::Rax, size as i64);
         self.c.asm.jcc(Cond::Ae, &done);
@@ -18,6 +30,19 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             .mov_mr_byte(Mem::index(dst, Reg::Rax, 1, 0), Reg::R10);
         self.c.asm.inc_r(Reg::Rax);
         self.c.asm.jmp_label(&loop_l);
+        self.c.asm.label(&back);
+        self.c.asm.mov_ri(Reg::Rax, size as i64);
+        let back_l = self.c.next_label("copy_back_loop");
+        self.c.asm.label(&back_l);
+        self.c.asm.dec_r(Reg::Rax);
+        self.c
+            .asm
+            .movzx_rm8(Reg::R10, Mem::index(src, Reg::Rax, 1, 0));
+        self.c
+            .asm
+            .mov_mr_byte(Mem::index(dst, Reg::Rax, 1, 0), Reg::R10);
+        self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.c.asm.jcc(Cond::Ne, &back_l);
         self.c.asm.label(&done);
     }
 
@@ -100,60 +125,59 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(fd.ty)
             }
             Expr::Index { name, index, span } => {
-                if let Some(var) = self.lookup(name) {
-                    match var.ty.clone() {
-                        Type::Ptr(elem) => {
-                            let it = self.compile_expr(index)?;
-                            if it != Type::Int {
-                                return Err(self.c.err(index.span(), "the index must be 'integer'"));
-                            }
-                            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-                            self.load_var(&var, Reg::Rdx);
-                            self.emit_null_check(Reg::Rdx);
-                            self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
-                            return Ok(*elem);
-                        }
-                        Type::Array(n) => {
-                            let it = self.compile_expr(index)?;
-                            if it != Type::Int {
-                                return Err(self.c.err(index.span(), "the index must be 'integer'"));
-                            }
-                            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-                            self.array_base(&var, Reg::Rdx);
-                            self.bounds_check(n);
-                            self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
-                            self.c.asm.add_rr(Reg::Rax, Reg::Rcx);
-                            return Ok(Type::Byte);
-                        }
-                        Type::IntArray(n) => {
-                            let it = self.compile_expr(index)?;
-                            if it != Type::Int {
-                                return Err(self.c.err(index.span(), "the index must be 'integer'"));
-                            }
-                            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-                            self.array_base(&var, Reg::Rdx);
-                            self.bounds_check(n);
-                            self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, 8);
-                            return Ok(Type::Int);
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(g) = self.c.globals.get(name).cloned() {
-                    if let Type::Ptr(elem) = g.ty {
+                let var = self.lookup_index_var(name).ok_or_else(|| {
+                    self.c.err(*span, &format!("undeclared variable: {name}"))
+                })?;
+                match var.ty.clone() {
+                    Type::Ptr(elem) => {
+                        self.load_var(&var, Reg::Rdx);
+                        self.emit_null_check(Reg::Rdx);
+                        self.push_reg(Reg::Rdx, *span)?;
                         let it = self.compile_expr(index)?;
                         if it != Type::Int {
                             return Err(self.c.err(index.span(), "the index must be 'integer'"));
                         }
                         self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
-                        let label = g.label.clone();
-                        self.c.asm.mov_rm(Reg::Rdx, Mem::rip(&label));
-                        self.emit_null_check(Reg::Rdx);
+                        self.pop_reg(Reg::Rdx, *span)?;
                         self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, elem.ptr_elem_size());
-                        return Ok(*elem);
+                        Ok(*elem)
                     }
+                    Type::Array(n) => {
+                        let it = self.compile_expr(index)?;
+                        if it != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.array_base(&var, Reg::Rdx);
+                        self.bounds_check(n);
+                        self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
+                        self.c.asm.add_rr(Reg::Rax, Reg::Rcx);
+                        Ok(Type::Byte)
+                    }
+                    Type::IntArray(n) => {
+                        let it = self.compile_expr(index)?;
+                        if it != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.array_base(&var, Reg::Rdx);
+                        self.bounds_check(n);
+                        self.emit_scaled_addr(Reg::Rdx, Reg::Rcx, 8);
+                        Ok(Type::Int)
+                    }
+                    Type::Str => {
+                        let it = self.compile_expr(index)?;
+                        if it != Type::Int {
+                            return Err(self.c.err(index.span(), "the index must be 'integer'"));
+                        }
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.load_var(&var, Reg::Rdx);
+                        self.text_bounds_check()?;
+                        self.c.asm.lea(Reg::Rax, Mem::index(Reg::Rdx, Reg::Rcx, 1, 0));
+                        Ok(Type::Byte)
+                    }
+                    _ => Err(self.c.err(*span, &format!("{} is not an indexable lvalue", name))),
                 }
-                Err(self.c.err(*span, &format!("{} is not an indexable lvalue", name)))
             }
             Expr::IndexPost { base, index, span } => {
                 let bt = self
@@ -322,11 +346,23 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         value: &Expr,
         span: Span,
     ) -> Result<(), String> {
-        if matches!(elem, Type::Struct(_, _)) {
-            return Err(self.c.err(
-                span,
-                "whole record values cannot be assigned; assign their fields or use a pointer",
-            ));
+        if let Type::Struct(rn, sz) = elem.clone() {
+            if op != AssignOp::Set {
+                return Err(self.c.err(span, "a whole record only supports '=' assignment"));
+            }
+            self.emit_null_check(Reg::Rax);
+            self.push_rax(span)?;
+            let ty = self.record_source_addr(value)?;
+            let Type::Struct(vn, vs) = ty else {
+                return Err(self.c.err(value.span(), "a record can only be copied from another record"));
+            };
+            if vn != rn || vs != sz {
+                return Err(self.c.err(value.span(), &format!("expected {} but got {}", rn, vn)));
+            }
+            self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+            self.pop_reg(Reg::R11, span)?;
+            self.emit_mem_copy_regs(Reg::R11, Reg::Rdx, sz);
+            return Ok(());
         }
         self.emit_null_check(Reg::Rax);
         if op == AssignOp::Set {
@@ -363,6 +399,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     .err(span, "only '+=' and '-=' accept an integer on a pointer"));
             }
             self.push_rax(span)?;
+            self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rax, 0));
+            self.push_reg(Reg::Rcx, span)?;
             let vt = self.compile_expr(value)?;
             if vt != Type::Int {
                 return Err(self
@@ -371,8 +409,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             self.scale_pointer_offset(Reg::Rax, elem);
             self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+            self.pop_reg(Reg::Rcx, span)?;
             self.pop_reg(Reg::Rdx, span)?;
-            self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rdx, 0));
             if op == AssignOp::Add {
                 self.c.asm.add_rr(Reg::Rcx, Reg::R8);
             } else {
@@ -389,6 +427,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ));
             }
             self.push_rax(span)?;
+            self.c.asm.movsd_xmm_mem(1, Mem::base(Reg::Rax, 0));
+            self.c.asm.movq_r_xmm(Reg::R10, 1);
+            self.push_reg(Reg::R10, span)?;
             let vt = self.compile_expr(value)?;
             let vt = self.coerce_int_to_real(vt, &Type::Real);
             if vt != Type::Real {
@@ -396,8 +437,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     .c
                     .err(value.span(), "the right-hand side must be 'integer' or 'real'"));
             }
+            self.pop_reg(Reg::R10, span)?;
+            self.c.asm.movq_xmm_r(1, Reg::R10);
             self.pop_reg(Reg::Rdx, span)?;
-            self.c.asm.movsd_xmm_mem(1, Mem::base(Reg::Rdx, 0));
             match op {
                 AssignOp::Add => self.c.asm.addsd(1, 0),
                 AssignOp::Sub => self.c.asm.subsd(1, 0),
@@ -409,22 +451,21 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Ok(());
         }
         if *elem == Type::Int || *elem == Type::Byte {
-            self.push_rax(span)?;
+            self.push_rax(span)?; // address
+            if *elem == Type::Byte {
+                self.c.asm.movzx_rm8(Reg::Rcx, Mem::base(Reg::Rax, 0));
+            } else {
+                self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rax, 0));
+            }
+            self.push_reg(Reg::Rcx, span)?; // old value before RHS
             let vt = self.compile_expr(value)?;
             if vt != Type::Int {
                 return Err(self
                     .c
                     .err(value.span(), "the right-hand side must be 'integer'"));
             }
-            self.push_rax(span)?;
-            self.pop_reg(Reg::R8, span)?;
-            self.pop_reg(Reg::Rdx, span)?;
-            self.push_reg(Reg::Rdx, span)?;
-            if *elem == Type::Byte {
-                self.c.asm.movzx_rm8(Reg::Rcx, Mem::base(Reg::Rdx, 0));
-            } else {
-                self.c.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rdx, 0));
-            }
+            self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+            self.pop_reg(Reg::Rcx, span)?;
             self.emit_arith(op, span)?;
             self.pop_reg(Reg::Rdx, span)?;
             if *elem == Type::Byte {
@@ -458,7 +499,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 return Err(self.c.err(span, "a whole record only supports '=' assignment"));
             }
             self.push_rax(span)?;
-            let ty = self.lvalue_addr(value)?;
+            let ty = self.record_source_addr(value)?;
             let Type::Struct(vn, vs) = ty else {
                 return Err(self.c.err(value.span(), "a record can only be copied from another record"));
             };
@@ -532,6 +573,25 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         Ok(self.load_ptr_elem(&elem, Mem::base(Reg::Rax, 0)))
     }
 
+    pub(crate) fn emit_zero_record(&mut self, off: usize, size: usize) {
+        self.c
+            .asm
+            .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
+        self.c.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.c.asm.xor_rr(Reg::R10, Reg::R10);
+        let loop_l = self.c.next_label("rec_zero");
+        let done = self.c.next_label("rec_zero_done");
+        self.c.asm.label(&loop_l);
+        self.c.asm.cmp_ri(Reg::Rcx, size as i64);
+        self.c.asm.jcc(Cond::Ae, &done);
+        self.c
+            .asm
+            .mov_mr_byte(Mem::index(Reg::R11, Reg::Rcx, 1, 0), Reg::R10);
+        self.c.asm.inc_r(Reg::Rcx);
+        self.c.asm.jmp_label(&loop_l);
+        self.c.asm.label(&done);
+    }
+
     /// Zero or construct a record/union into the stack slot at `off`.
     pub(crate) fn compile_record_init(
         &mut self,
@@ -542,21 +602,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     ) -> Result<(), String> {
         match value {
             Expr::ArrayRepeat(_, _, _) => {
-                self.c
-                    .asm
-                    .lea(Reg::R11, Mem::base(Reg::Rbp, -(off as i32)));
-                self.c.asm.xor_rr(Reg::Rcx, Reg::Rcx);
-                let loop_l = self.c.next_label("rec_zero");
-                let done = self.c.next_label("rec_zero_done");
-                self.c.asm.label(&loop_l);
-                self.c.asm.cmp_ri(Reg::Rcx, expected.size as i64);
-                self.c.asm.jcc(Cond::Ae, &done);
-                self.c
-                    .asm
-                    .mov_mr_byte(Mem::index(Reg::R11, Reg::Rcx, 1, 0), Reg::Rax);
-                self.c.asm.inc_r(Reg::Rcx);
-                self.c.asm.jmp_label(&loop_l);
-                self.c.asm.label(&done);
+                self.emit_zero_record(off, expected.size);
                 Ok(())
             }
             Expr::RecordLit { name, args, span: lspan } => {
@@ -578,6 +624,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         ),
                     ));
                 }
+                // Clear the whole slot first: padding and the inactive bytes
+                // of a union must not keep stale stack data.
+                self.emit_zero_record(off, expected.size);
                 for (i, arg) in args.iter().enumerate() {
                     let fd = &expected.fields[i];
                     if let Type::Struct(rn, sz) = fd.ty.clone() {
@@ -676,6 +725,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             Type::Bool => {
                 self.c.asm.movzx_rm8(Reg::Rax, Mem::rip(&g.label));
+                self.normalize_bool_reg(Reg::Rax);
                 Ok(Type::Bool)
             }
             Type::Array(n) => {
@@ -707,7 +757,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if op != AssignOp::Set {
                 return Err(self.c.err(span, "a whole record only supports '=' assignment"));
             }
-            let ty = self.lvalue_addr(value)?;
+            let ty = self.record_source_addr(value)?;
             let Type::Struct(vn, vs) = ty else {
                 return Err(self.c.err(value.span(), "a record can only be copied from another record"));
             };
@@ -749,14 +799,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if !matches!(op, AssignOp::Add | AssignOp::Sub) {
                 return Err(self.c.err(span, "only '+=' and '-=' accept an integer on a pointer"));
             }
+            let label = g.label.clone();
+            self.c.asm.mov_rm(Reg::Rcx, Mem::rip(&label));
+            self.push_reg(Reg::Rcx, span)?;
             let t = self.compile_expr(value)?;
             if t != Type::Int {
                 return Err(self.c.err(value.span(), "the right-hand side must be 'integer'"));
             }
             self.scale_pointer_offset(Reg::Rax, &g.ty);
             self.c.asm.mov_rr(Reg::R8, Reg::Rax);
-            let label = g.label.clone();
-            self.c.asm.mov_rm(Reg::Rcx, Mem::rip(&label));
+            self.pop_reg(Reg::Rcx, span)?;
             if op == AssignOp::Add {
                 self.c.asm.add_rr(Reg::Rcx, Reg::R8);
             } else {
@@ -769,13 +821,17 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if !matches!(op, AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div) {
                 return Err(self.c.err(span, "only '+', '-', '*', '/' support compound assignment on 'real'"));
             }
+            let label = g.label.clone();
+            self.c.asm.movsd_xmm_mem(1, Mem::rip(&label));
+            self.c.asm.movq_r_xmm(Reg::R10, 1);
+            self.push_reg(Reg::R10, span)?;
             let t = self.compile_expr(value)?;
             let t = self.coerce_int_to_real(t, &Type::Real);
             if t != Type::Real {
                 return Err(self.c.err(value.span(), "the right-hand side must be 'integer' or 'real'"));
             }
-            let label = g.label.clone();
-            self.c.asm.movsd_xmm_mem(1, Mem::rip(&label));
+            self.pop_reg(Reg::R10, span)?;
+            self.c.asm.movq_xmm_r(1, Reg::R10);
             match op {
                 AssignOp::Add => self.c.asm.addsd(1, 0),
                 AssignOp::Sub => self.c.asm.subsd(1, 0),
@@ -790,13 +846,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if g.ty != Type::Int {
             return Err(self.c.err(span, "only 'integer' values support compound assignment"));
         }
+        let label = g.label.clone();
+        self.c.asm.mov_rm(Reg::Rcx, Mem::rip(&label));
+        self.push_reg(Reg::Rcx, span)?;
         let t = self.compile_expr(value)?;
         if t != Type::Int {
             return Err(self.c.err(value.span(), "the right-hand side must be 'integer'"));
         }
         self.c.asm.mov_rr(Reg::R8, Reg::Rax);
-        let label = g.label.clone();
-        self.c.asm.mov_rm(Reg::Rcx, Mem::rip(&label));
+        self.pop_reg(Reg::Rcx, span)?;
         self.emit_arith(op, span)?;
         self.c.asm.mov_mr(Mem::rip(&label), Reg::Rax);
         let _ = name;
@@ -812,7 +870,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Some(v);
         }
         if let Some(g) = self.c.globals.get(name).cloned() {
-            if matches!(g.ty, Type::Array(_) | Type::IntArray(_)) {
+            if matches!(
+                g.ty,
+                Type::Array(_) | Type::IntArray(_) | Type::Str | Type::Ptr(_)
+            ) {
                 return Some(VarInfo {
                     ty: g.ty,
                     offset: 0,

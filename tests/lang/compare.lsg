@@ -23,6 +23,13 @@ make a: bytes[4] = zero
     # two non-trivial sides
     say(twice(3) == twice(3))
     say(index_of("abc", "c") == twice(1))
+    # register fast-path with division/remainder on either side
+    make p: integer = 10
+    make q: integer = 10
+    say((p + 1) == (q / 3))
+    say((p + 1) < (q / 3))
+    say((q / 3) < (p + 1))
+    say((p + 1) % (q % 3) == 0)
     # in a condition
     when index_of("abc", "b") == 1
         say("if ok")

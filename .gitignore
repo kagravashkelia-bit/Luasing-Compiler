@@ -8,3 +8,10 @@ __pycache__/
 *.pdb
 *.obj
 *.o
+/lsgc
+*.efi
+*.bin
+/eval/**/out_*
+/eval/**/*_lsg
+/eval/**/*_c
+/eval/**/*_go

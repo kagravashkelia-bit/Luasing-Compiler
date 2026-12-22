@@ -1,0 +1,4 @@
+task main()
+    make g: task(integer) -> integer = null
+    say(g(1))
+end

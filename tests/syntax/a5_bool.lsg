@@ -1,5 +1,5 @@
-# A5: real booleans. file_exists returns boolean; comparing it with an
-# integer still compiles but warns (deprecated).
+# A5: real booleans. file_exists returns boolean; boolean vs integer
+# comparisons are type errors.
 task main()
 make ok: boolean = write_text_file("tests/out/a5.txt", "x")
     when file_exists("tests/out/a5.txt")
@@ -19,8 +19,8 @@ make i: integer = 0
         i = 1
     end
     say(i)
-    # deprecated: integer comparison with a boolean still compiles
-    when file_exists("tests/out/a5.txt") == 1
+    # boolean comparison with true is valid
+    when file_exists("tests/out/a5.txt") == true
         say("legacy")
     end
 end

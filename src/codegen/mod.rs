@@ -9,6 +9,19 @@ use crate::runtime::{self, Builtin, ParamTy, TrapKind};
 use crate::Target;
 const MAX_FRAME: usize = 1024 * 1024;
 
+/// Compare `reg` with a user constant, using the shortest encoding and
+/// falling back to a register when the constant does not fit in imm32.
+pub(crate) fn emit_cmp_imm(asm: &mut Asm, reg: Reg, k: i64) {
+    if (-128..=127).contains(&k) {
+        asm.cmp_ri8(reg, k);
+    } else if k >= i32::MIN as i64 && k <= i32::MAX as i64 {
+        asm.cmp_ri(reg, k);
+    } else {
+        asm.mov_ri(Reg::R9, k);
+        asm.cmp_rr(reg, Reg::R9);
+    }
+}
+
 /// Callee-saved registers a function can pin scalar variables to, in order.
 /// Saved in the prologue (before `mov rbp, rsp`) only when actually used.
 const PINNED_POOL: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
@@ -87,8 +100,10 @@ const MAX_STACK_DEPTH: usize = 512;
 /// Magic-number constants for signed division by the constant `d`, using
 /// the high half of a 64-bit product (Granlund-Montgomery). Returns
 /// `(m, s)` such that `q = ((m * x) >> 64 >> s) - (x >> 63)` equals
-/// `x / d` (truncating) for every i64 `x`. `None` for d = 0, +/-1 and
-/// powers of two, which the shift sequence already handles exactly.
+/// `x / |d|` (truncating) for every i64 `x`. `None` for d = 0, +/-1 and
+/// powers of two, which the shift sequence already handles exactly, and
+/// when the magic multiplier does not fit in a positive i64 (the signed
+/// `imul` sequence cannot use it; those divisors fall back to `idiv`).
 fn magic_signed(d: i64) -> Option<(u64, u8)> {
     if d == 0 || d == 1 || d == -1 || d.unsigned_abs().is_power_of_two() {
         return None;
@@ -100,6 +115,9 @@ fn magic_signed(d: i64) -> Option<(u64, u8)> {
         // Correctness for |x| <= 2^63 needs the rounding error of the
         // multiplier to stay below 2^(s+1) (Hacker's Delight, 10-3).
         if m * ad - pow <= (1u128 << (s + 1)) {
+            if m > i64::MAX as u128 {
+                return None;
+            }
             return Some((m as u64, s as u8));
         }
     }
@@ -175,7 +193,7 @@ fn compile_inner(
     let main_sig = funcs
         .get("main")
         .cloned()
-        .ok_or_else(|| format_error(source, Span::new(0, 0), "missing 'function main'"))?;
+        .ok_or_else(|| format_error(source, Span::new(0, 0), "missing 'task main'"))?;
     if !main_sig.params.is_empty() {
         return Err(format_error(
             source,
@@ -476,6 +494,7 @@ fn emit_global_field(
             }
         }
         (Type::Struct(_, _), GlobalInit::ByteArray(_)) => {}
+        (_, GlobalInit::Zero) => {}
         _ => {}
     }
     Ok(())
@@ -501,6 +520,13 @@ fn emit_global_record(
 /// writes the literal initial values. Zero arrays and null pointers need no
 /// stores.
 fn emit_global_init(c: &mut Compiler) -> Result<(), String> {
+    if c.globals.is_empty() {
+        return Ok(());
+    }
+    c.data.ensure_bss("__ls_globals_ready", 1, 1)?;
+    c.asm.movzx_rm8(Reg::R11, Mem::rip("__ls_globals_ready"));
+    c.asm.test_rr(Reg::R11, Reg::R11);
+    c.asm.jcc(Cond::Ne, "__ls_globals_done");
     let globals: Vec<GlobalVar> = c.globals.values().cloned().collect();
     let mut label_order: Vec<(String, GlobalVar)> = c
         .globals
@@ -547,6 +573,7 @@ fn emit_global_init(c: &mut Compiler) -> Result<(), String> {
                 }
             }
             (Type::Struct(_, _), GlobalInit::ByteArray(_)) => {}
+        (_, GlobalInit::Zero) => {}
             (Type::Struct(rname, _), GlobalInit::Record { args, .. }) => {
                 let def = c.records.get(rname).cloned();
                 if let Some(def) = def {
@@ -556,6 +583,8 @@ fn emit_global_init(c: &mut Compiler) -> Result<(), String> {
             _ => {}
         }
     }
+    c.asm.mov_mem8_imm(Mem::rip("__ls_globals_ready"), 1);
+    c.asm.label("__ls_globals_done");
     Ok(())
 }
 
@@ -960,6 +989,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     }
 
     fn call_label(&mut self, label: &str) {
+        debug_assert!(
+            self.depth <= MAX_STACK_DEPTH,
+            "expression stack depth out of range at call to {label}"
+        );
         let pad = self.depth % 2 == 1;
         if self.c.target == Target::LinuxX64 {
             // System V has no shadow space; only keep 16-byte alignment.

@@ -1,0 +1,5 @@
+task main()
+    make f: task() -> nothing = null
+    make x: integer = f + 1
+    say(x)
+end

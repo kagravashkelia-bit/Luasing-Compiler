@@ -19,14 +19,14 @@ make n: integer = read_file("tests/out/vault_t.bin", buf)
     say(enter_vault("tests/out/vault_t.bin", pw, 3)) # 1
     # Unsupported version.
     buf[40] = buf[40] ^ 255
-    buf[8] = 2
+    buf[8] = 3
     write_file("tests/out/vault_t.bin", buf, 124)
-    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -7
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -6
     # Bad magic header.
     buf[8] = 1
     buf[0] = 88
     write_file("tests/out/vault_t.bin", buf, 124)
-    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -7
+    say(enter_vault("tests/out/vault_t.bin", pw, 3)) # -6
     # Wrong size (truncated and extended).
     buf[0] = 76
     write_file("tests/out/vault_t.bin", buf, 100)

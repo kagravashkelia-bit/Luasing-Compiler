@@ -1,0 +1,5 @@
+task main()
+    make s: text = "x"
+    make n: integer = s as integer
+    say(n)
+end

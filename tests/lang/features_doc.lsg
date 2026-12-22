@@ -1,0 +1,20 @@
+task main()
+    const K: integer = 7
+    say(K)
+    say("""a={1 + 2}""")
+    make n: integer = 0
+    for i in 0..5
+        n += i
+        when i == 1
+            i = 3
+        end
+    end
+    say(n)
+    make x: integer = 2
+    match x
+    case 1, 2
+        say("two")
+    otherwise
+        say("other")
+    end
+end

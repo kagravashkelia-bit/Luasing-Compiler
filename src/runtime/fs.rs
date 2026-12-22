@@ -71,6 +71,14 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_eax_eax();
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::E, &notfound);
+        // Force a terminating NUL inside the allocated buffer in case the
+        // variable grew between the two GetEnvironmentVariableA calls.
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -16));
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &notfound);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -24));
+        self.asm.add_rr(Reg::R10, Reg::R11);
+        self.asm.mov_mem8_imm(Mem::base(Reg::R10, -1), 0);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -24));
         self.epilogue();
         self.asm.label(&notfound);
@@ -83,23 +91,18 @@ impl<'a> RuntimeGen<'a> {
         if self.target == Target::LinuxX64 {
             return self.emit_linux_random_int(label);
         }
-        let fail = format!("{label}_fail");
         let ok = format!("{label}_ok");
         let full = format!("{label}_full");
-        let done = format!("{label}_done");
+        let sample = format!("{label}_sample");
+        let accept = format!("{label}_accept");
+        let fallback = format!("{label}_fallback");
         let ret = format!("{label}_ret");
         self.asm.label(label);
-        self.prologue(64);
+        // 96 bytes keeps our locals above the 32-byte Windows shadow space.
+        self.prologue(96);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::Rcx); // lo
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // hi
-        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
-        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -32));
-        self.asm.mov_ri(Reg::R8, 8);
-        self.asm.mov_ri(Reg::R9, 2);
-        self.call_import("bcrypt.dll", "BCryptGenRandom");
-        self.asm.mov_eax_eax();
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::Ne, &fail);
+        // Swap when lo > hi.
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
         self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -16));
         self.asm.cmp_rr(Reg::Rax, Reg::R10);
@@ -107,13 +110,44 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -8), Reg::R10);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rax);
         self.asm.label(&ok);
+        // span = hi - lo + 1 (wrapping). diff == -1 is the full i64 range.
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -16));
         self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -8));
         self.asm.sub_rr(Reg::Rax, Reg::R10);
         self.asm.cmp_ri(Reg::Rax, -1);
         self.asm.jcc(Cond::E, &full);
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, &fallback); // hi == lo
         self.asm.add_ri(Reg::Rax, 1);
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // range
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // span
+        // limit = 2^64 mod span; accept r < 2^64 - limit (or all if rem == 0).
+        self.asm.xor_eax_eax();
+        self.asm.mov_ri(Reg::Rdx, 1);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -24));
+        self.asm.div_r(Reg::R10); // RDX = 2^64 % span
+        self.asm.mov_rr(Reg::R11, Reg::Rdx);
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, &format!("{label}_no_limit"));
+        self.asm.neg_r(Reg::R11);
+        self.asm.label(&format!("{label}_no_limit"));
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::R11); // limit (0 = all)
+        self.asm.label(&sample);
+        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -32));
+        self.asm.mov_ri(Reg::R8, 8);
+        self.asm.mov_ri(Reg::R9, 2);
+        self.call_import("bcrypt.dll", "BCryptGenRandom");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &fallback);
+        self.asm.mov_rm(Reg::R9, Mem::base(Reg::Rbp, -40));
+        self.asm.test_rr(Reg::R9, Reg::R9);
+        self.asm.jcc(Cond::E, &accept);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
+        self.asm.cmp_rr(Reg::Rax, Reg::R9);
+        self.asm.jcc(Cond::B, &accept);
+        self.asm.jmp_label(&sample);
+        self.asm.label(&accept);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
         self.asm.xor_rr(Reg::Rdx, Reg::Rdx);
         self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -24));
@@ -122,13 +156,22 @@ impl<'a> RuntimeGen<'a> {
         self.asm.add_rr(Reg::Rax, Reg::Rdx);
         self.asm.jmp_label(&ret);
         self.asm.label(&full);
-        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -32));
-        self.asm.jmp_label(&ret);
-        self.asm.label(&fail);
+        // Full i64 range: any 64-bit value added to lo is uniform.
+        self.asm.xor_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -32));
+        self.asm.mov_ri(Reg::R8, 8);
+        self.asm.mov_ri(Reg::R9, 2);
+        self.call_import("bcrypt.dll", "BCryptGenRandom");
+        self.asm.mov_eax_eax();
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::Ne, &fallback);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
-        self.asm.jmp_label(&done);
+        self.asm.mov_rm(Reg::R10, Mem::base(Reg::Rbp, -32));
+        self.asm.add_rr(Reg::Rax, Reg::R10);
+        self.asm.jmp_label(&ret);
+        self.asm.label(&fallback);
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -8));
         self.asm.label(&ret);
-        self.asm.label(&done);
         self.epilogue();
         Ok(())
     }
@@ -164,6 +207,7 @@ impl<'a> RuntimeGen<'a> {
         let p2_len = format!("{label}_p2len");
         let p2_len_done = format!("{label}_p2lendone");
         let p2_advance = format!("{label}_p2advance");
+        let p2_close = format!("{label}_p2close");
         let done = format!("{label}_done");
         self.asm.label(label);
         self.prologue(384);
@@ -246,6 +290,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.call_label("__rt_alloc");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::Rax); // base
         self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::Rax); // out ptr
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -32));
+        self.asm.add_rr(Reg::R11, Reg::Rax);
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -64), Reg::R11); // limit
         // pass 2: copy names
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -16));
         self.asm.lea(Reg::Rdx, Mem::base(Reg::Rbp, -384));
@@ -268,6 +315,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::E, &p2_advance);
         self.asm.label(&p2_copy);
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -48));
+        self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -64));
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
+        self.asm.jcc(Cond::Ae, &p2_close);
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -40));
         self.asm.cmp_rr(Reg::Rax, Reg::R11);
         self.asm.jcc(Cond::E, &p2_nonewline);
@@ -283,6 +333,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.test_rr(Reg::R11, Reg::R11);
         self.asm.jcc(Cond::E, &p2_len_done);
         self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rbp, -48));
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -64));
+        self.asm.cmp_rr(Reg::R8, Reg::Rax);
+        self.asm.jcc(Cond::Ae, &p2_close);
         self.asm.mov_mr_byte(Mem::base(Reg::R8, 0), Reg::R11);
         self.asm.inc_r(Reg::R8);
         self.asm.mov_mr(Mem::base(Reg::Rbp, -48), Reg::R8);
@@ -296,6 +349,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_eax_eax();
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::Ne, &p2_loop);
+        self.asm.label(&p2_close);
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -24));
         self.call_import("kernel32.dll", "FindClose");
         self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::Rbp, -48));

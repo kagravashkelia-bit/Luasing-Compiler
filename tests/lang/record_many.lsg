@@ -1,0 +1,25 @@
+# Record constructors and record aliases accept as many values as fields;
+# unions take one value.
+record P5
+    a: integer
+    b: integer
+    c: integer
+    d: integer
+    e: integer
+end
+
+alias PA = P5
+
+union U
+    i: integer
+    b: bytes[8]
+end
+
+task main()
+    make p: P5 = P5(1, 2, 3, 4, 5)
+    say(p.e)
+    make q: PA = PA(10, 20, 30, 40, 50)
+    say(q.a)
+    make u: U = U(65)
+    say(u.i)
+end

@@ -12,7 +12,13 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $tests = Join-Path $root 'tests'
 $out = Join-Path $tests 'out'
 Set-Location $root
-$candidates = @((Join-Path $root 'lsgc.exe'), (Join-Path $root 'target\x86_64-pc-windows-gnu\release\lsgc.exe'))
+$candidates = @(
+    (Join-Path $root 'target\release\lsgc.exe'),
+    (Join-Path $root 'target\x86_64-pc-windows-gnu\release\lsgc.exe'),
+    (Join-Path $root 'target\debug\lsgc.exe'),
+    (Join-Path $root 'lsgc.exe')
+)
+if ($env:LSGC) { $candidates = @($env:LSGC) + $candidates }
 $lsgc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $lsgc) { Write-Host 'lsgc.exe not found; build with cargo build --release' -ForegroundColor Red; exit 2 }
 Write-Host "compiler: $lsgc"
@@ -26,17 +32,48 @@ function Check([string]$name, [bool]$cond, [string]$detail) {
     if ($cond) { $script:pass++; Write-Host ("  OK   " + $name) -ForegroundColor Green }
     else { $script:fail++; [void]$script:failed.Add($name); Write-Host ("  FAIL  " + $name + " -> " + $detail) -ForegroundColor Red }
 }
-function Compile([string]$src, [string]$dst, [string]$target = 'win-x64') {
-    $text = & $lsgc $src -o $dst --target $target 2>&1 | Out-String
+function Compile([string]$src, [string]$dst, [string]$target = 'win-x64', [string]$extra = '') {
+    if ($extra) {
+        $text = & $lsgc $src -o $dst --target $target $extra 2>&1 | Out-String
+    } else {
+        $text = & $lsgc $src -o $dst --target $target 2>&1 | Out-String
+    }
     $code = $LASTEXITCODE
     $flat = ($text -replace '\s+', ' ').Trim()
     return [pscustomobject]@{ Ok = ($code -eq 0); Text = $flat; Code = $code }
 }
-function RunExe([string]$exe) {
-    $text = & $exe 2>&1 | Out-String
+function RunExe([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.WorkingDirectory = $root
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($timeoutMs)) {
+        try { $p.Kill() } catch {}
+        $code = -1
+    } else {
+        $p.WaitForExit()
+        $code = $p.ExitCode
+    }
+    $so = ''
+    $se = ''
+    try { $so = $outTask.Result } catch {}
+    try { $se = $errTask.Result } catch {}
+    $text = ($so + $se).Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
+    $err = $se.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
+    return [pscustomobject]@{ Text = $text; Err = $err; Code = $code }
+}
+function RunCli([string[]]$cliArgs) {
+    $text = & $lsgc @cliArgs 2>&1 | Out-String
     $code = $LASTEXITCODE
-    $text = $text.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
-    return [pscustomobject]@{ Text = $text; Code = $code }
+    return [pscustomobject]@{ Ok = ($code -eq 0); Text = (($text -replace '\s+', ' ').Trim()); Code = $code }
 }
 function CheckLines([string]$name, [string]$actual, [string[]]$want) {
     $expected = ($want -join $lf)
@@ -58,16 +95,40 @@ $lang = [ordered]@{
     'textops'    = @('hello world', 'true', 'true', 'n=42', 'true', 'true', 'true', '6', '-1', '01234');
     'bigframe'   = @('42', '7', '99', '0');
     'conversions' = @('x', '123', '-45', '7', '0', '7', '0', '0', '7', '9223372036854775807', '-9223372036854775808', 'true', 'true', 'true', 'true', '48', '1', '16', 'ff', '0', 'ffffffffffffffff', 'beef', 'fffffffffffffffe', '101', '0', '1010');
+    'casts_more' = @('255', '255', 'true', 'false', 'false', 'true', '65', 'ff', 'ab', 'A');
     'split'      = @('4', '[a][bb][][ccc]', '[]', '[a][b][]', '[abc]', '[a][b]', '[no separator]', '2', '0', '1', '2', '1');
-    'compare'    = @('true', 'true', 'false', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'if ok');
+    'compare'    = @('true', 'true', 'false', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'true', 'false', 'false', 'true', 'true', 'if ok');
+    'nested_arith' = @('-126', '100', '363', '14', '12', '14', '13', '5000000021', '5000000011', '55000000000');
     'intarrays'  = @('10', '-20', '40', '406', '107', '7', '499500');
     'reals'      = @('3.5', '3', '0.5', '0.5', '-1.5', '1.5', 'true', 'true', '150', '1234.5', '0.3');
     'mutscalar'  = @('42', '43', '2.5', 'true', 'false', '30', '2', '1', '10', '12', '105');
+    'mutindex'   = @('100');
+    'global_bool' = @('true', 'false', 'yes');
+    'expr_limit_ok' = @('400');
+    'nested_when' = @('42');
+    'big_record' = @('15728640');
+    'give_literals' = @('42', '1.5', '-1.5', 'true', 'hi', 'v=3', 'true');
+    'record_many' = @('5', '10', '65');
+    'taskptr4' = @('100', '10', 'true');
     'consts'     = @('42', 'luasing', 'true', '7', '7', '8', '9')
     'pointers'   = @('10', '20', '25', '26', '10', '3', '30', '2', 'false', 'true', 'true', 'true', '5', 'true', 'hola', '65', '66', 'false', 'true', '8', '8', '1', '8', '16', '24', '8')
-    'heap'       = @('false', 'false', '10', '20', '30', '40', 'false', '0', '0', '200', '90', '90', '90', 'false', '18', '123', 'true', 'true')
+    'heap'       = @('false', 'false', '10', '20', '30', '40', 'false', '0', '0', '200', '90', '90', '90', 'false', '18', '123', 'true', 'true', '0', '0');
+    'heap_only_helpers' = @('65', 'true', 'true');
+    'mem_negative' = @('0', '0', '1');
+    'mut_record_escape' = @('42', '7', '99');
     'advanced'   = @('7', '17', '20', '33', '1', '9', '2', '9', '1', '99', '16', '99', '2', '7', '24', '65', '16961', '11', '1', 'green', '2', '5', 'true', '42', '14', 'true', '8')
-    'records'    = @('103', '1', '111', '10', '20', '30', '18', '3', '9', '11', '14', '24')
+    'records'    = @('103', '1', '111', '10', '20', '30', '18', '3', '9', '11', '14', '24');
+    'stack_align' = @('3', 'v=3', '532');
+    'features_doc' = @('7', 'a=3', '5', 'two');
+    'records_extra' = @('9', 'true', '258', '1', '2', '1');
+    'record_local_frame' = @('7', '42');
+    'enum_extra' = @('20', '123', 'blue');
+    'heap_more' = @('true', '0', 'true', 'true', 'true', '55', 'true', '55', 'true', '1');
+    'taskptr_more' = @('42');
+    'global_misc' = @('2', 'hi!', 'true', '9', '7', '99', '7');
+    'io_more' = @('0', 'hello', '0', '3', 'ABC');
+    'advanced_alias' = @('65', '66', '67', '5', '12', '20', '3');
+    'ffi_args' = @('3', 'false', 'false', 'false')
 }
 foreach ($name in $lang.Keys) {
     $src = Join-Path $tests "lang/$name.lsg"
@@ -79,15 +140,34 @@ foreach ($name in $lang.Keys) {
     CheckLines "$name output" $r.Text $lang[$name]
 }
 
+Write-Host '== --triton division parity (win-x64) =='
+$off = Compile (Join-Path $tests 'lang/triton_div.lsg') (Join-Path $out 'triton_off.exe')
+$on = Compile (Join-Path $tests 'lang/triton_div.lsg') (Join-Path $out 'triton_on.exe') 'win-x64' '--triton'
+if ($off.Ok -and $on.Ok) {
+    $roff = RunExe (Join-Path $out 'triton_off.exe')
+    $ron = RunExe (Join-Path $out 'triton_on.exe')
+    Check 'triton sweep exits with 0' (($roff.Code -eq 0) -and ($ron.Code -eq 0)) ("off=" + $roff.Code + " on=" + $ron.Code)
+    Check 'triton division matches default' ($roff.Text -eq $ron.Text) 'outputs differ'
+    Check 'triton sweep result count' (($roff.Text -split "`n").Count -eq 168) ("lines=" + ($roff.Text -split "`n").Count)
+} else {
+    Check 'triton sweep compiles' $false ($off.Text + ' ' + $on.Text)
+}
+
+$cfOff = Compile (Join-Path $tests 'lang/constfold.lsg') (Join-Path $out 'cfold_off.exe')
+$cfOn = Compile (Join-Path $tests 'lang/constfold.lsg') (Join-Path $out 'cfold_on.exe') 'win-x64' '--triton'
+if ($cfOff.Ok -and $cfOn.Ok) {
+    $r1 = RunExe (Join-Path $out 'cfold_off.exe')
+    $r2 = RunExe (Join-Path $out 'cfold_on.exe')
+    Check 'triton constfold matches default' ($r1.Text -eq $r2.Text) 'outputs differ'
+} else { Check 'triton constfold compiles' $false ($cfOff.Text + ' ' + $cfOn.Text) }
+
 Write-Host '== filesystem, environment and time (win-x64) =='
 $env:LSGTEST = 'hello'
 $c = Compile (Join-Path $tests 'lang/fsenv.lsg') (Join-Path $out 'fsenv.exe')
 if ($c.Ok) {
-    $text = & (Join-Path $out 'fsenv.exe') 'tests/out/win_fsdir' 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    $text = $text.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
-    Check 'fsenv exits with 0' ($code -eq 0) "code=$code"
-    CheckLines 'filesystem/env/time' $text @('0', 'true', 'true', 'true', '5', 'true', 'true', 'true', 'true', '0', '0', 'false', 'true', 'hello', '0', 'true', '5', 'true', 'true')
+    $r = RunExe (Join-Path $out 'fsenv.exe') 'tests/out/win_fsdir'
+    Check 'fsenv exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines 'filesystem/env/time' $r.Text @('0', 'true', 'true', 'true', '5', 'true', 'true', 'true', 'true', '0', '0', 'false', 'true', 'hello', '0', 'true', '5', 'true', 'true')
 } else { Check 'fsenv compiles' $false $c.Text }
 Remove-Item Env:LSGTEST -ErrorAction SilentlyContinue
 
@@ -95,6 +175,7 @@ Write-Host '== foreign tasks (win-x64) =='
 $c = Compile (Join-Path $tests 'lang/ffi.lsg') (Join-Path $out 'ffi.exe')
 if ($c.Ok) {
     $r = RunExe (Join-Path $out 'ffi.exe')
+    Check 'ffi exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
     CheckLines 'foreign kernel32 calls' $r.Text @('true', 'true')
 } else { Check 'ffi compiles' $false $c.Text }
 
@@ -133,16 +214,45 @@ $rejects = [ordered]@{
     'fuzz_index_nonint' = 'index must be';
     'fuzz_empty_file'   = 'has no functions';
     'fuzz_only_comment' = 'has no functions';
-    'sec_dup_fn'        = 'duplicate function';
+    'sec_dup_fn'        = 'duplicate task';
     'sec_rt_name'       = 'unknown function: __rt_trap';
     'sec_fn_internal'   = 'unknown function: __fn_0';
-    'sec_assign_const'  = 'is ''constant''';
+    'sec_assign_const'  = 'not mutable';
     'sec_nothing_arg'   = 'expected an expression';
     'sec_wrong_return'  = 'return value: expected integer';
-    'sec_if_int'        = "the 'if' condition must be 'boolean'";
+    'sec_if_int'        = "the 'when' condition must be 'boolean'";
     'sec_bool_shift'    = 'only accept ''integer''';
     'sec_text_cmp'      = 'same type';
     'sec_text_lt'       = 'ordering comparisons only accept'
+    'sec_expr_long'     = 'expression too long (compiler limit: 512)';
+    'sec_cast_long'     = 'expression too long (compiler limit: 512)';
+    'sec_when_long'     = 'expression too long (compiler limit: 512)'
+    'sec_bad_hex'       = 'invalid \xNN escape';
+    'sec_huge_record'   = 'too large (compiler limit: 16 MiB)';
+    'err_record_many'   = 'P expects 5 initializer value(s)';
+    'err_record_few'    = 'P expects 5 initializer value(s)';
+    'sec_tasktype_many' = 'at most 4 parameters per task type';
+    'sec_tasktype_void' = 'a parameter cannot have type ''nothing''';
+    'sec_tasktype_retarr' = 'a task type cannot return an array';
+    'sec_call_main'     = 'main cannot be called from the program';
+    'sec_ffi_real'      = 'foreign parameters support integer, boolean, text and pointer/task-pointer types';
+    'sec_ffi_record'    = 'foreign parameters support integer, boolean, text and pointer/task-pointer types';
+    'sec_ffi_mut'       = '''mut'' is not supported on foreign tasks';
+    'sec_mut_record'    = '''mut'' records are not supported';
+    'sec_dup_case'      = 'is already handled by another ''case''';
+    'sec_invalid_cast'  = 'cannot cast text to integer';
+    'sec_taskptr_arith' = 'function pointers do not support arithmetic';
+    'sec_global_taskptr' = 'a global pointer needs ''null'' or ''zero''';
+    'sec_too_many_params' = 'at most 4 parameters per function';
+    'sec_main_params'   = 'main cannot take parameters';
+    'sec_missing_return' = 'must return a value on every path';
+    'sec_old_fn'        = 'use ''task'' for functions';
+    'sec_old_return'    = 'use ''give''';
+    'sec_old_if'        = 'use ''when''';
+    'sec_old_else'      = 'use ''otherwise''';
+    'sec_old_loop'      = 'use ''repeat''';
+    'sec_old_var'       = 'use ''make'' to declare a variable';
+    'sec_old_function'  = 'use ''task'' for functions'
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"
@@ -158,13 +268,105 @@ $c = Compile $bad (Join-Path $out 'bad_utf8.exe')
 Check 'rejects non-UTF-8 source' ((-not $c.Ok) -and ($c.Text -match 'UTF-8')) $c.Text
 
 Write-Host '== runtime security =='
-$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_null' = 76; 'sec_double_free' = 77 }
+$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_mut_oob' = 70; 'sec_mut_oob_neg' = 70; 'sec_overflow' = 74; 'sec_stack' = 75; 'sec_recursion' = 75; 'sec_arena' = 73; 'sec_null' = 76; 'sec_double_free' = 77; 'sec_null_call' = 76; 'sec_free_only' = 77; 'sec_bad_capacity' = 77 }
 foreach ($name in $traps.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile (Join-Path $tests "security/$name.lsg") $exe
     if (-not $c.Ok) { Check "$name compiles" $false $c.Text; continue }
     $r = RunExe $exe
     Check "$name aborts with $($traps[$name])" ($r.Code -eq $traps[$name]) "code=$($r.Code)"
+    Check "$name prints error message" ($r.Err -match '^error: ') $r.Err
+}
+
+Write-Host '== syntax tests (win-x64) =='
+$syn = [ordered]@{
+    'a1_multiline' = @('line one', 'line "two" with a quote', "`tline three (tab)", 'true', 'a', 'b', 'hello world!');
+    'a2_read_text' = @('true', 'true', 'hola mundo', '10', 'false', '0', '0', 'hola mundo!', 'exists', 'missing', 'false', 'true', 'false');
+    'a4_text_fns'  = @('hola', '', '', 'x  ', '  x', 'hola', 'hola', 'hola', '', 'a:b:c', 'abc', 'abc', 'HOLA, MUNDO!', 'hola, mundo!', 'true', 'true', 'false', '97', '99');
+    'a5_bool'      = @('yes', 'no', 'false', 'true', 'false', 'true', '1', 'legacy')
+}
+foreach ($name in $syn.Keys) {
+    $c = Compile (Join-Path $tests "syntax/$name.lsg") (Join-Path $out "syn_$name.exe")
+    if (-not $c.Ok) { Check "syntax $name compiles" $false $c.Text; continue }
+    $r = RunExe (Join-Path $out "syn_$name.exe")
+    Check "syntax $name exits with 0" ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines "syntax $name output" $r.Text $syn[$name]
+}
+$a4trap = Compile (Join-Path $tests 'syntax/a4_text_index_trap.lsg') (Join-Path $out 'syn_a4_trap.exe')
+if ($a4trap.Ok) {
+    $r = RunExe (Join-Path $out 'syn_a4_trap.exe')
+    Check 'a4_text_index_trap aborts with 70' ($r.Code -eq 70) "code=$($r.Code)"
+    Check 'a4_text_index_trap prints error message' ($r.Err -match '^error: ') $r.Err
+} else { Check 'a4_text_index_trap compiles' $false $a4trap.Text }
+
+Write-Host '== extra builtins (win-x64) =='
+$bp = Join-Path $out 'builtins.lsg'
+[System.IO.File]::WriteAllText($bp, "task main()`n    eprint(`"E`")`n    eprintln(`"P`")`n    say(`"out`")`n    sleep(-1)`n    sleep(0)`n    exit(7)`nend`n")
+$c = Compile $bp (Join-Path $out 'builtins.exe')
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'builtins.exe')
+    Check 'eprint/exit code' ($r.Code -eq 7) "code=$($r.Code)"
+    Check 'eprint stdout' ($r.Text.StartsWith('out')) $r.Text
+    Check 'eprint stderr' ($r.Err -match '^EP') $r.Err
+} else { Check 'builtins compiles' $false $c.Text }
+
+Write-Host '== read_password (win-x64) =='
+$pwExe = Join-Path $out 'readpwd.exe'
+$c = Compile (Join-Path $tests 'lang/readpwd.lsg') $pwExe
+if ($c.Ok) {
+    $pwOut = ((& cmd /c ('echo secret| "' + $pwExe + '"')) | Out-String).Replace([string][char]13, '').TrimEnd([char[]](10, 13))
+    $pwFlat = (($pwOut -split "`n") -join '|')
+    Check 'read_password (pipe)' ($pwFlat -eq '|6|secret') $pwFlat
+} else { Check 'read_password compiles' $false $c.Text }
+
+Write-Host '== CLI behaviour (win-x64) =='
+$r = RunCli -cliArgs @('--help')
+Check 'cli --help exit 0' ($r.Code -eq 0) "code=$($r.Code)"
+Check 'cli --help text' ($r.Text -match 'USAGE:') $r.Text
+$r = RunCli -cliArgs @('--version')
+Check 'cli --version exit 0' ($r.Code -eq 0) "code=$($r.Code)"
+Check 'cli --version text' ($r.Text -match 'lsgc 0\.2\.0') $r.Text
+$r = RunCli -cliArgs @('--target', 'bogus', 'x.lsg')
+Check 'cli invalid target exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @('--target', 'bogus', '--help')
+Check 'cli invalid target before --help exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'cli_hello.lsg') -Force
+$r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--target', 'linux-x64', '--target', 'win-x64')
+Check 'cli duplicate target exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+$r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--target=win-x64', ('--output=' + (Join-Path $out 'cli_hello.exe')))
+Check 'cli --output= compiles' ($r.Code -eq 0) $r.Text
+Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'ext_win.lsg') -Force
+$null = RunCli -cliArgs @((Join-Path $out 'ext_win.lsg'), '--target', 'win-x64')
+Check 'cli default win extension' (Test-Path (Join-Path $out 'ext_win.exe')) 'missing .exe'
+Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'ext_uefi.lsg') -Force
+$null = RunCli -cliArgs @((Join-Path $out 'ext_uefi.lsg'), '--target', 'uefi-x64')
+Check 'cli default uefi extension' (Test-Path (Join-Path $out 'ext_uefi.efi')) 'missing .efi'
+Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'ext_lin.lsg') -Force
+$null = RunCli -cliArgs @((Join-Path $out 'ext_lin.lsg'), '--target', 'linux-x64')
+Check 'cli default linux extension' (Test-Path (Join-Path $out 'ext_lin')) 'missing no-ext'
+$huge = Join-Path $out 'huge.lsg'
+[System.IO.File]::WriteAllText($huge, (' ' * 9000000))
+$r = RunCli -cliArgs @($huge, '--target', 'linux-x64', '-o', (Join-Path $out 'huge'))
+Check 'cli >8 MiB exit 1' ($r.Code -eq 1) "code=$($r.Code)"
+Check 'cli >8 MiB message' ($r.Text -match '8 MiB') $r.Text
+$srcHard = Join-Path $out 'cli_src.lsg'
+Copy-Item (Join-Path $root 'examples/hola.lsg') $srcHard -Force
+$hl = Join-Path $out 'cli_hardlink'
+Remove-Item $hl -Force -ErrorAction SilentlyContinue
+try { New-Item -ItemType HardLink -Path $hl -Target $srcHard -ErrorAction Stop | Out-Null } catch {}
+if (Test-Path $hl) {
+    $r = RunCli -cliArgs @($srcHard, '--target', 'win-x64', '-o', $hl)
+    Check 'cli hardlink rejected' ($r.Code -eq 2) "code=$($r.Code)"
+    Check 'cli hardlink source intact' ((Get-Content $srcHard -Raw) -match 'task main') 'source changed'
+}
+$badCli = Join-Path $out 'bad_cli.lsg'
+[System.IO.File]::WriteAllText($badCli, "task main()`n    say(nope)`nend`n")
+$keep = Join-Path $out 'cli_hello.exe'
+if (Test-Path $keep) {
+    $before = (Get-FileHash $keep -Algorithm SHA256).Hash
+    $r = RunCli -cliArgs @($badCli, '--target', 'win-x64', '-o', $keep)
+    $after = (Get-FileHash $keep -Algorithm SHA256).Hash
+    Check 'failed compile keeps existing output' ($before -eq $after) 'output changed'
 }
 
 Write-Host '== vault: correctness and tampering =='
@@ -172,6 +374,7 @@ $vaultOk = @('0', '0', '1', '1', '1', '-5', '-5', '-5', '-1', '-5')
 $c = Compile (Join-Path $tests 'vault/vault_ok.lsg') (Join-Path $out 'vault_ok.exe')
 if ($c.Ok) {
     $r = RunExe (Join-Path $out 'vault_ok.exe')
+    Check 'vault_ok exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
     CheckLines 'vault: passwords and lengths' $r.Text $vaultOk
     $file = Join-Path $out 'vault_ok.bin'
     Check 'vault: 124-byte file' ((Test-Path $file) -and ((Get-Item $file).Length -eq 124)) 'wrong size'
@@ -179,22 +382,19 @@ if ($c.Ok) {
         $bytes = [System.IO.File]::ReadAllBytes($file)
         $magic = [System.Text.Encoding]::ASCII.GetString($bytes, 0, 8)
         Check 'vault: LSGVAULT header' ($magic -eq 'LSGVAULT') $magic
-        $plain = New-Object byte[] 64
-        $plain[0] = 97; $plain[1] = 98; $plain[2] = 99
         $leak = $false
-        for ($i = 0; $i + 64 -le $bytes.Length; $i++) {
-            $same = $true
-            for ($k = 0; $k -lt 64; $k++) { if ($bytes[$i + $k] -ne $plain[$k]) { $same = $false; break } }
-            if ($same) { $leak = $true }
+        for ($i = 0; $i + 3 -le $bytes.Length; $i++) {
+            if ($bytes[$i] -eq 97 -and $bytes[$i + 1] -eq 98 -and $bytes[$i + 2] -eq 99) { $leak = $true }
         }
         Check 'vault: no plaintext password' (-not $leak) 'plaintext password found'
     }
 } else { Check 'vault_ok compiles' $false $c.Text }
 
-$vaultTamper = @('0', '124', '1', '1', '-7', '-7', '-6', '-6')
+$vaultTamper = @('0', '124', '1', '1', '-6', '-6', '-6', '-6')
 $c = Compile (Join-Path $tests 'vault/vault_tamper.lsg') (Join-Path $out 'vault_tamper.exe')
 if ($c.Ok) {
     $r = RunExe (Join-Path $out 'vault_tamper.exe')
+    Check 'vault_tamper exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
     CheckLines 'vault: tag, ciphertext, format and size' $r.Text $vaultTamper
 } else { Check 'vault_tamper compiles' $false $c.Text }
 
@@ -202,9 +402,10 @@ Write-Host '== security audit (attack.lsg) =='
 $c = Compile (Join-Path $tests 'attack/attack.lsg') (Join-Path $out 'attack.exe')
 if ($c.Ok) {
     $t = [System.Diagnostics.Stopwatch]::StartNew()
-    $r = RunExe (Join-Path $out 'attack.exe')
+    $r = RunExe (Join-Path $out 'attack.exe') '' 240000
     $t.Stop()
     Write-Host ("  duration: " + [int]$t.Elapsed.TotalSeconds + " s")
+    Check 'attack exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
     $need = @(
         'create: 0', 'correct: 0', 'bit_flipped: 1', 'empty: -5', '64_bytes: 1',
         'extra_nul: 1', 'bytes_read: 124', 'missing: -1', 'garbage: -6', 'bruteforce_512: 0')
@@ -217,11 +418,17 @@ $c = Compile (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'hola.exe')
 if ($c.Ok) {
     $r = RunExe (Join-Path $out 'hola.exe')
     $size = (Get-Item (Join-Path $out 'hola.exe')).Length
-    Check 'hello example compiles and runs' (($r.Text -match '2 \+ 3 = 5') -and ($r.Code -eq 0)) $r.Text
-    Check 'minimal binary (< 16 KiB)' ($size -lt 16384) "size=$$size"
+    Check 'hello example exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines 'hello example output' $r.Text @('hello, world', '2 + 3 = 5')
+    Check 'minimal binary (< 16 KiB)' ($size -lt 16384) "size=$size"
 } else { Check 'hello example compiles' $false $c.Text }
 $c = Compile (Join-Path $root 'examples/caja.lsg') (Join-Path $out 'caja.exe')
 Check 'vault example compiles' $c.Ok $c.Text
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'caja.exe')
+    Check 'vault example usage exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+    Check 'vault example usage text' ($r.Text -match 'usage:') $r.Text
+}
 
 Write-Host '== bare metal (UEFI) =='
 $qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
@@ -230,6 +437,10 @@ $efi = Compile (Join-Path $tests 'uefi/uefi_input.lsg') (Join-Path $out 'uefi_in
 Check 'uefi-x64 target compiles' $efi.Ok $efi.Text
 $efi2 = Compile (Join-Path $tests 'uefi/uefi_pointers.lsg') (Join-Path $out 'uefi_pointers.efi') 'uefi-x64'
 Check 'uefi-x64 pointers/heap compiles' $efi2.Ok $efi2.Text
+$efi3 = Compile (Join-Path $root 'examples/arranque.lsg') (Join-Path $out 'arranque.efi') 'uefi-x64'
+Check 'uefi-x64 arranque example compiles' $efi3.Ok $efi3.Text
+$efi4 = Compile (Join-Path $tests 'security/sec_ffi_linux.lsg') (Join-Path $out 'ffi_uefi.efi') 'uefi-x64'
+Check 'uefi-x64 rejects foreign tasks' ((-not $efi4.Ok) -and ($efi4.Text -match 'win-x64')) $efi4.Text
 if ($efi.Ok -and (Test-Path $qemu) -and (Test-Path $fw)) {
     $boot = Join-Path $out 'uefi_boot'
     New-Item -ItemType Directory -Force -Path (Join-Path $boot 'EFI/BOOT') | Out-Null
@@ -270,7 +481,7 @@ if ($efi.Ok -and (Test-Path $qemu) -and (Test-Path $fw)) {
     if (Test-Path $log) { $text = (Get-Content $log -Raw).Replace([string][char]13, '') }
     Check 'uefi: writes to console' ($text -match 'Name\? ') ($text -replace $lf, ' | ')
     Check 'uefi: read_line reads the keyboard' ($text -match 'Hi hi len=2') ($text -replace $lf, ' | ')
-} else { Write-Host '  (no QEMU or edk2: skipping real boot)' }
+} else { Write-Host '  SKIP: no QEMU or edk2 firmware; real UEFI boot checks not run' }
 
 Write-Host ''
 Write-Host ("result: " + $pass + " passed, " + $fail + " failed")

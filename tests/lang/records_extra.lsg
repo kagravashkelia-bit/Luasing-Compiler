@@ -1,0 +1,15 @@
+record FlagInt
+    b: boolean
+    x: integer
+end
+
+task main()
+    make f: FlagInt = FlagInt(true, 258)
+    say(sizeof(FlagInt))
+    say(f.b)
+    say(f.x)
+    make p: pointer = &f
+    say(p[0])
+    say(p[1])
+    say(p[2])
+end

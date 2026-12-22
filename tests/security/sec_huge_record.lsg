@@ -1,0 +1,92 @@
+record R0
+    a: integer
+    b: integer
+end
+record R1
+    a: R0
+    b: R0
+end
+record R2
+    a: R1
+    b: R1
+end
+record R3
+    a: R2
+    b: R2
+end
+record R4
+    a: R3
+    b: R3
+end
+record R5
+    a: R4
+    b: R4
+end
+record R6
+    a: R5
+    b: R5
+end
+record R7
+    a: R6
+    b: R6
+end
+record R8
+    a: R7
+    b: R7
+end
+record R9
+    a: R8
+    b: R8
+end
+record R10
+    a: R9
+    b: R9
+end
+record R11
+    a: R10
+    b: R10
+end
+record R12
+    a: R11
+    b: R11
+end
+record R13
+    a: R12
+    b: R12
+end
+record R14
+    a: R13
+    b: R13
+end
+record R15
+    a: R14
+    b: R14
+end
+record R16
+    a: R15
+    b: R15
+end
+record R17
+    a: R16
+    b: R16
+end
+record R18
+    a: R17
+    b: R17
+end
+record R19
+    a: R18
+    b: R18
+end
+record R20
+    a: R19
+    b: R19
+end
+record R21
+    a: R20
+    b: R20
+end
+
+task main()
+    say(sizeof(R21))
+end

@@ -525,6 +525,9 @@ impl Builtin {
                     | Builtin::StrCmp
                     | Builtin::ToHex
                     | Builtin::ToBin
+                    | Builtin::Abs
+                    | Builtin::Min
+                    | Builtin::Max
                     | Builtin::Malloc
                     | Builtin::Calloc
                     | Builtin::Realloc
@@ -612,10 +615,8 @@ pub fn emit(
             TrapKind::Arena => b"error: text memory exhausted\n\0",
             TrapKind::Overflow => b"error: integer overflow\n\0",
             TrapKind::Stack => b"error: call stack exhausted\n\0",
-            TrapKind::NullPointer => b"error: null pointer dereference
- ",
-            TrapKind::BadFree => b"error: invalid heap pointer
- ",
+            TrapKind::NullPointer => b"error: null pointer dereference\n\0",
+            TrapKind::BadFree => b"error: invalid heap pointer\n\0",
         };
         g.add_data(trap_message(*kind), bytes, 1)?;
     }
@@ -657,6 +658,11 @@ impl<'a> RuntimeGen<'a> {
 
     fn add_bss(&mut self, label: &str, size: usize, align: usize) -> Result<(), String> {
         self.data.add_bss(label, size, align)?;
+        Ok(())
+    }
+
+    fn ensure_bss(&mut self, label: &str, size: usize, align: usize) -> Result<(), String> {
+        self.data.ensure_bss(label, size, align)?;
         Ok(())
     }
 
@@ -898,14 +904,23 @@ impl<'a> RuntimeGen<'a> {
     }
 
     fn emit_abs(&mut self, label: &str) -> Result<(), String> {
+        self.ensure("__rt_trap")?;
         let done = format!("{label}_done");
+        let bad = format!("{label}_overflow");
         self.asm.label(label);
         self.asm.mov_rr(Reg::Rax, Reg::Rcx);
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::Ge, &done);
         self.asm.neg_r(Reg::Rax);
+        self.asm.jcc(Cond::O, &bad);
         self.asm.label(&done);
         self.asm.ret();
+        self.asm.label(&bad);
+        self.asm.mov_ri(Reg::Rcx, trap_code(TrapKind::Overflow));
+        self.asm.lea(Reg::Rdx, Mem::rip(trap_message(TrapKind::Overflow)));
+        self.asm.sub_rsp(8);
+        self.asm.call_label("__rt_trap");
+        self.asm.ud2();
         Ok(())
     }
 

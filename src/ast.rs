@@ -161,6 +161,8 @@ pub enum GlobalInit {
     Null,
     IntArray(Vec<i64>),
     ByteArray(Vec<u8>),
+    /// Zero-initialized array/record: .bss is already zero, no buffer needed.
+    Zero,
     Record { name: String, args: Vec<GlobalInit> },
 }
 

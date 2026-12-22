@@ -1,4 +1,4 @@
-use crate::diag::{format_error, Span};
+use crate::diag::Span;
 
 /// One piece of a `"""..."""` literal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,11 +123,96 @@ pub struct Token {
     pub span: Span,
 }
 
+/// Canonical spelling of a keyword token (the spelling the language uses).
+pub fn canonical_keyword_name(kind: &TokenKind) -> Option<&'static str> {
+    Some(match kind {
+        TokenKind::Function | TokenKind::Fn => "task",
+        TokenKind::Returns | TokenKind::Return => "give",
+        TokenKind::Variable | TokenKind::Var | TokenKind::Make => "make",
+        TokenKind::If => "when",
+        TokenKind::Else | TokenKind::Otherwise => "otherwise",
+        TokenKind::Loop | TokenKind::Repeat => "repeat",
+        TokenKind::While => "while",
+        TokenKind::For => "for",
+        TokenKind::In => "in",
+        TokenKind::Match => "match",
+        TokenKind::Case => "case",
+        TokenKind::Break => "break",
+        TokenKind::Continue => "continue",
+        TokenKind::Record => "record",
+        TokenKind::Union => "union",
+        TokenKind::Enum => "enum",
+        TokenKind::Alias => "alias",
+        TokenKind::Foreign => "foreign",
+        TokenKind::End => "end",
+        TokenKind::Const => "const",
+        TokenKind::As => "as",
+        TokenKind::Mut => "mut",
+        TokenKind::Not => "!",
+        TokenKind::NotWord => "not",
+        TokenKind::True => "true",
+        TokenKind::False => "false",
+        TokenKind::Zero => "zero",
+        TokenKind::Integer => "integer",
+        TokenKind::Real => "real",
+        TokenKind::Boolean => "boolean",
+        TokenKind::Text => "text",
+        TokenKind::Bytes => "bytes",
+        TokenKind::Pointer => "pointer",
+        TokenKind::Null => "null",
+        TokenKind::Sizeof => "sizeof",
+        TokenKind::Nothing => "nothing",
+        TokenKind::And => "and",
+        TokenKind::Or => "or",
+        TokenKind::AndAnd => "&&",
+        TokenKind::OrOr => "||",
+        _ => return None,
+    })
+}
+
+/// Replacement hint for removed keywords (old English or Spanish names).
+/// Every hint names the current Luasing syntax directly.
+pub fn old_keyword_hint(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "let" | "var" | "variable" => "use 'make' to declare a variable",
+        "function" | "fn" | "funcion" => "use 'task' for functions",
+        "return" | "returns" | "devuelve" | "devolver" => "use 'give'",
+        "if" | "si" => "use 'when'",
+        "else" | "sino" => "use 'otherwise'",
+        "loop" | "repetir" => "use 'repeat'",
+        _ => return None,
+    })
+}
+
 pub fn lex(source: &str) -> Result<Vec<Token>, String> {
+    lex_impl(source, source, 0)
+}
+
+/// Lex a fragment that starts at byte `base` inside `full_source`; token
+/// spans and diagnostic spans are reported against the full file.
+pub fn lex_fragment(
+    fragment: &str,
+    full_source: &str,
+    base: usize,
+) -> Result<Vec<Token>, String> {
+    lex_impl(fragment, full_source, base)
+}
+
+fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, String> {
+    let format_error = |_src: &str, span: Span, message: &str| {
+        crate::diag::format_error(
+            full_source,
+            Span::new(span.start + base, span.end + base),
+            message,
+        )
+    };
+    let keyword_hint = |_src: &str, start: usize, end: usize, message: &str| {
+        format_error(_src, Span::new(start, end), message)
+    };
     let bytes = source.as_bytes();
+    let mut i = if source.starts_with('﻿') { 3 } else { 0 };
     let mut tokens = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
+        while i < bytes.len() {
         let ch = source[i..].chars().next().unwrap();
         if ch == '\n' {
             tokens.push(Token {
@@ -166,6 +251,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 }
             }
             let text = &source[start..i];
+            if let Some(hint) = old_keyword_hint(text) {
+                return Err(keyword_hint(source, start, i, hint));
+            }
             let kind = match text {
                 "task" => TokenKind::Fn,
                 "record" => TokenKind::Record,
@@ -216,28 +304,6 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 "and" => TokenKind::And,
                 "or" => TokenKind::Or,
 
-                "let" | "var" | "variable" => {
-                    return Err(keyword_hint(
-                        source,
-                        start,
-                        i,
-                        "use 'make name: type = value' to declare a variable",
-                    ))
-                }
-                "function" | "fn" => {
-                    return Err(keyword_hint(
-                        source,
-                        start,
-                        i,
-                        "use 'task name(...)' for a function",
-                    ))
-                }
-                "return" | "returns" => {
-                    return Err(keyword_hint(source, start, i, "use 'give'"))
-                }
-                "if" => return Err(keyword_hint(source, start, i, "use 'when'")),
-                "else" => return Err(keyword_hint(source, start, i, "use 'otherwise'")),
-                "loop" => return Err(keyword_hint(source, start, i, "use 'repeat'")),
                 "i64" | "u64" | "i32" | "u32" | "u8" | "usize" => {
                     return Err(keyword_hint(
                         source,
@@ -271,24 +337,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                     ))
                 }
 
-                "funcion" => {
-                    return Err(keyword_hint(
-                        source,
-                        start,
-                        i,
-                        "the syntax is English: use 'fn'",
-                    ))
-                }
-                "devuelve" | "devolver" => {
-                    return Err(keyword_hint(source, start, i, "use 'return'"))
-                }
                 "fin" => return Err(keyword_hint(source, start, i, "use 'end'")),
                 "constante" => return Err(keyword_hint(source, start, i, "use 'const'")),
                 "como" => return Err(keyword_hint(source, start, i, "use ':' to declare a type")),
-                "si" => return Err(keyword_hint(source, start, i, "use 'if'")),
-                "sino" => return Err(keyword_hint(source, start, i, "use 'else'")),
                 "mientras" => return Err(keyword_hint(source, start, i, "use 'while'")),
-                "repetir" => return Err(keyword_hint(source, start, i, "use 'loop'")),
                 "salir" => return Err(keyword_hint(source, start, i, "use 'break'")),
                 "continuar" => return Err(keyword_hint(source, start, i, "use 'continue'")),
                 "verdadero" => return Err(keyword_hint(source, start, i, "use 'true'")),
@@ -397,6 +449,13 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                 let val: f64 = text.parse().map_err(|_| {
                     format_error(source, Span::new(start, k), "malformed real literal")
                 })?;
+                if !val.is_finite() {
+                    return Err(format_error(
+                        source,
+                        Span::new(start, k),
+                        "real literal is not finite (out of range)",
+                    ));
+                }
                 tokens.push(Token {
                     kind: TokenKind::RealLit(val),
                     span: Span::new(start, k),
@@ -430,7 +489,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                     }
                 }
             }
-            if !overflow && radix == 10 && value == 1u64 << 63 {
+            if !overflow && value == 1u64 << 63 {
                 tokens.push(Token {
                     kind: TokenKind::IntMin,
                     span: Span::new(start, i),
@@ -451,7 +510,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
             continue;
         }
         if ch == '"' && bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') {
-            let (parts, end) = lex_multiline(source, i)?;
+            let (parts, end) = lex_multiline(source, full_source, base, i)?;
             tokens.push(Token {
                 kind: TokenKind::StrTemplate(parts),
                 span: Span::new(i, end),
@@ -475,103 +534,13 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                     break;
                 }
                 if c == '\\' {
-                    i += 1;
-                    if i >= bytes.len() {
+                    if i + 1 >= bytes.len() {
                         break;
                     }
-                    let esc = source[i..].chars().next().unwrap();
-                    i += esc.len_utf8();
-                    match esc {
-                        'n' => value.push('\n'),
-                        'r' => value.push('\r'),
-                        't' => value.push('\t'),
-                        '0' => {
-                            return Err(format_error(
-                                source,
-                                Span::new(i - 2, i),
-                                "NUL cannot appear in text; use 'bytes of N' for binary data",
-                            ))
-                        }
-                        '\\' => value.push('\\'),
-                        '"' => value.push('"'),
-                        'x' => {
-                            if i + 2 > bytes.len() {
-                                return Err(format_error(
-                                    source,
-                                    Span::new(i - 2, bytes.len()),
-                                    "incomplete \\x escape",
-                                ));
-                            }
-                            let hex = &source[i..i + 2];
-                            let v = u8::from_str_radix(hex, 16).map_err(|_| {
-                                format_error(
-                                    source,
-                                    Span::new(i - 2, i + 2),
-                                    "invalid \\xNN escape",
-                                )
-                            })?;
-                            if v == 0 {
-                                return Err(format_error(
-                                    source,
-                                    Span::new(i - 2, i + 2),
-                                    "NUL cannot appear in text",
-                                ));
-                            }
-                            if v >= 0x80 {
-                                return Err(format_error(source, Span::new(i - 2, i + 2), "\\x above 0x7F is not valid UTF-8; write the character directly"));
-                            }
-                            value.push(v as char);
-                            i += 2;
-                        }
-                        'u' => {
-                            if i >= bytes.len() || bytes[i] != b'{' {
-                                return Err(format_error(
-                                    source,
-                                    Span::new(i - 2, i),
-                                    "expected \\u{XXXX}",
-                                ));
-                            }
-                            i += 1;
-                            let hstart = i;
-                            while i < bytes.len() && bytes[i] != b'}' {
-                                i += 1;
-                            }
-                            if i >= bytes.len() {
-                                return Err(format_error(
-                                    source,
-                                    Span::new(hstart - 2, bytes.len()),
-                                    "unclosed \\u escape",
-                                ));
-                            }
-                            let hex = &source[hstart..i];
-                            let cp = u32::from_str_radix(hex, 16).map_err(|_| {
-                                format_error(source, Span::new(hstart, i), "invalid unicode escape")
-                            })?;
-                            if cp == 0 {
-                                return Err(format_error(
-                                    source,
-                                    Span::new(hstart, i),
-                                    "NUL cannot appear in text",
-                                ));
-                            }
-                            let cc = char::from_u32(cp).ok_or_else(|| {
-                                format_error(
-                                    source,
-                                    Span::new(hstart, i),
-                                    "invalid Unicode code point",
-                                )
-                            })?;
-                            value.push(cc);
-                            i += 1;
-                        }
-                        other => {
-                            return Err(format_error(
-                                source,
-                                Span::new(i - 2, i),
-                                &format!("unknown escape \\{other}"),
-                            ))
-                        }
-                    }
+                    let (escaped, next_i) = decode_escape(source, bytes, i, false)
+                        .map_err(|(sp, msg)| format_error(source, sp, &msg))?;
+                    value.push(escaped);
+                    i = next_i;
                     continue;
                 }
                 value.push(c);
@@ -665,12 +634,141 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
         kind: TokenKind::Eof,
         span: Span::new(source.len(), source.len()),
     });
+    if base != 0 {
+        for t in &mut tokens {
+            t.span.start += base;
+            t.span.end += base;
+        }
+    }
     Ok(tokens)
 }
 
 /// Lex a `"""..."""` literal starting at byte offset `start`. Returns the
 /// parsed template parts and the exclusive end offset.
-fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize), String> {
+/// Decode one backslash escape starting at `esc_start`. Returns the decoded
+/// character and the next byte position. Spans in errors are relative to
+/// `source` (the caller shifts them when lexing a fragment).
+fn decode_escape(
+    source: &str,
+    bytes: &[u8],
+    esc_start: usize,
+    allow_braces: bool,
+) -> Result<(char, usize), (Span, String)> {
+    let mut i = esc_start + 1;
+    let esc = source[i..].chars().next().unwrap();
+    i += esc.len_utf8();
+    let ch = match esc {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        '\\' => '\\',
+        '"' => '"',
+        '{' if allow_braces => '{',
+        '}' if allow_braces => '}',
+        '0' => {
+            return Err((
+                Span::new(esc_start, i),
+                "NUL cannot appear in text; use 'bytes[N]' for binary data".to_string(),
+            ))
+        }
+        'x' => {
+            let (b1, b2) = match (bytes.get(i).copied(), bytes.get(i + 1).copied()) {
+                (Some(a), Some(b)) => (a, b),
+                _ => {
+                    return Err((
+                        Span::new(esc_start, bytes.len()),
+                        "incomplete \\x escape".to_string(),
+                    ))
+                }
+            };
+            if !b1.is_ascii_hexdigit() || !b2.is_ascii_hexdigit() {
+                return Err((
+                    Span::new(esc_start, (i + 2).min(bytes.len())),
+                    "invalid \\xNN escape".to_string(),
+                ));
+            }
+            let hi = (b1 as char).to_digit(16).unwrap() as u8;
+            let lo = (b2 as char).to_digit(16).unwrap() as u8;
+            let v = hi * 16 + lo;
+            if v == 0 {
+                return Err((
+                    Span::new(esc_start, i + 2),
+                    "NUL cannot appear in text".to_string(),
+                ));
+            }
+            if v >= 0x80 {
+                return Err((
+                    Span::new(esc_start, i + 2),
+                    "\\x above 0x7F is not valid UTF-8; write the character directly"
+                        .to_string(),
+                ));
+            }
+            i += 2;
+            v as char
+        }
+        'u' => {
+            if i >= bytes.len() || bytes[i] != b'{' {
+                return Err((
+                    Span::new(esc_start, i),
+                    "expected \\u{XXXX}".to_string(),
+                ));
+            }
+            i += 1;
+            let hstart = i;
+            while i < bytes.len() && bytes[i] != b'}' {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return Err((
+                    Span::new(esc_start, bytes.len()),
+                    "unclosed \\u escape".to_string(),
+                ));
+            }
+            let hex = &source[hstart..i];
+            let cp = u32::from_str_radix(hex, 16).map_err(|_| {
+                (
+                    Span::new(hstart, i),
+                    "invalid unicode escape".to_string(),
+                )
+            })?;
+            if cp == 0 {
+                return Err((
+                    Span::new(hstart, i),
+                    "NUL cannot appear in text".to_string(),
+                ));
+            }
+            let cc = char::from_u32(cp).ok_or_else(|| {
+                (
+                    Span::new(hstart, i),
+                    "invalid Unicode code point".to_string(),
+                )
+            })?;
+            i += 1;
+            cc
+        }
+        other => {
+            return Err((
+                Span::new(esc_start, i),
+                format!("unknown escape \\{other}"),
+            ))
+        }
+    };
+    Ok((ch, i))
+}
+
+fn lex_multiline(
+    source: &str,
+    full_source: &str,
+    base: usize,
+    start: usize,
+) -> Result<(Vec<TemplatePart>, usize), String> {
+    let format_error = |_src: &str, span: Span, message: &str| {
+        crate::diag::format_error(
+            full_source,
+            Span::new(span.start + base, span.end + base),
+            message,
+        )
+    };
     let bytes = source.as_bytes();
     let mut i = start + 3; // past opening """
     let mut parts = Vec::new();
@@ -753,7 +851,7 @@ fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize
                 ));
             }
             i += 1; // past }
-            let trimmed = expr_src.trim().to_string();
+            let trimmed = expr_src.trim();
             if trimmed.is_empty() {
                 return Err(format_error(
                     source,
@@ -761,36 +859,27 @@ fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize
                     "empty interpolation",
                 ));
             }
+            let lead = expr_src.len() - expr_src.trim_start().len();
+            let span_start = base + expr_start + lead;
+            let span_end = span_start + trimmed.len();
             parts.push(TemplatePart::Expr {
-                source: trimmed,
-                span: Span::new(expr_start, i - 1),
+                source: trimmed.to_string(),
+                span: Span::new(span_start, span_end),
             });
             continue;
         }
         if c == '\\' {
-            i += 1;
-            if i >= bytes.len() {
+            if i + 1 >= bytes.len() {
                 return Err(format_error(
                     source,
                     Span::new(start, i),
                     "unclosed text literal",
                 ));
             }
-            let esc = source[i..].chars().next().unwrap();
-            i += esc.len_utf8();
-            match esc {
-                'n' => buf.push('\n'),
-                'r' => buf.push('\r'),
-                't' => buf.push('\t'),
-                '\\' => buf.push('\\'),
-                '"' => buf.push('"'),
-                '{' => buf.push('{'),
-                '}' => buf.push('}'),
-                other => {
-                    buf.push('\\');
-                    buf.push(other);
-                }
-            }
+            let (escaped, next_i) = decode_escape(source, bytes, i, true)
+                .map_err(|(sp, msg)| format_error(source, sp, &msg))?;
+            buf.push(escaped);
+            i = next_i;
             continue;
         }
         buf.push(c);
@@ -809,6 +898,55 @@ fn lex_multiline(source: &str, start: usize) -> Result<(Vec<TemplatePart>, usize
     Ok((parts, i))
 }
 
-fn keyword_hint(source: &str, start: usize, end: usize, message: &str) -> String {
-    format_error(source, Span::new(start, end), message)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_keyword_hints_point_at_accepted_syntax() {
+        let pairs = [
+            ("let", "make"),
+            ("var", "make"),
+            ("variable", "make"),
+            ("function", "task"),
+            ("fn", "task"),
+            ("funcion", "task"),
+            ("return", "give"),
+            ("returns", "give"),
+            ("devuelve", "give"),
+            ("devolver", "give"),
+            ("if", "when"),
+            ("si", "when"),
+            ("else", "otherwise"),
+            ("sino", "otherwise"),
+            ("loop", "repeat"),
+            ("repetir", "repeat"),
+        ];
+        for (old, replacement) in pairs {
+            let hint = old_keyword_hint(old).expect(old);
+            assert!(
+                hint.contains(&format!("'{replacement}'")),
+                "hint for {old} should name {replacement}: {hint}"
+            );
+            assert!(
+                lex(replacement).is_ok(),
+                "replacement {replacement} must be accepted by the lexer"
+            );
+            let err = lex(old).expect_err(old);
+            assert!(
+                err.contains(replacement),
+                "error for {old} should mention {replacement}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_keyword_names_use_current_spelling() {
+        assert_eq!(canonical_keyword_name(&TokenKind::Fn), Some("task"));
+        assert_eq!(canonical_keyword_name(&TokenKind::Return), Some("give"));
+        assert_eq!(canonical_keyword_name(&TokenKind::If), Some("when"));
+        assert_eq!(canonical_keyword_name(&TokenKind::Else), Some("otherwise"));
+        assert_eq!(canonical_keyword_name(&TokenKind::Loop), Some("repeat"));
+        assert_eq!(canonical_keyword_name(&TokenKind::Make), Some("make"));
+    }
 }
