@@ -31,7 +31,7 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 
 ## Status
 
-Verified in this environment (Luasing 0.2.0):
+Verified in this environment (Luasing 0.3.0):
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 21 checks passed, 0 failed (20 library unit tests + 1
@@ -43,7 +43,12 @@ Verified in this environment (Luasing 0.2.0):
   run natively on ubuntu-latest in CI and under WSL locally.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for pushes and pull requests, verifying the exact commit SHA
-  and building with `-D warnings`.
+  and building with `-D warnings`. The workflow itself could not be observed
+  running on GitHub from this environment: its YAML was parsed and the same
+  commands were run locally.
+- Windows-only and UEFI items of the U-pass were executed on real Windows and
+  in QEMU/EDK2 (vault capacity, CRLF pipes, sleep clamp, UEFI NX boot,
+  read_file/append_text); no other UEFI firmware was available.
 - UEFI target compiles `tests/uefi/uefi_input.lsg`,
   `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg` on both suites;
   a real QEMU/EDK2 boot of `uefi_input` (Windows suite with QEMU installed)

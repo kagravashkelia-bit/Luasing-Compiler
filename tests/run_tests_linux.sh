@@ -572,7 +572,7 @@ echo '== CLI behaviour (linux-x64) =='
 lsgc_cli --help >"$out/.run.out" 2>&1; check "cli --help exit 0" 0 "$?"
 check "cli --help text" ok "$(grep -q 'USAGE:' "$out/.run.out" && echo ok || echo missing)"
 lsgc_cli --version >"$out/.run.out" 2>&1; check "cli --version exit 0" 0 "$?"
-check "cli --version text" ok "$(grep -q 'lsgc 0.2.0' "$out/.run.out" && echo ok || echo missing)"
+check "cli --version text" ok "$(grep -q 'lsgc 0.3.0' "$out/.run.out" && echo ok || echo missing)"
 lsgc_cli --target bogus "$(hostpath "$tests/out/tmp/hello.lsg")" >"$out/.run.out" 2>"$out/.run.err"; check "cli invalid target exit 2" 2 "$?"
 lsgc_cli --target bogus --help >"$out/.run.out" 2>"$out/.run.err"; check "cli invalid target before --help exit 2" 2 "$?"
 cp examples/hola.lsg "$out/cli_hello.lsg"
