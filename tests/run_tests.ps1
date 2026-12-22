@@ -238,7 +238,7 @@ $c = Compile (Join-Path $tests 'lang/fsenv.lsg') (Join-Path $out 'fsenv.exe')
 if ($c.Ok) {
     $r = RunExe (Join-Path $out 'fsenv.exe') 'tests/out/win_fsdir'
     Check 'fsenv exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
-    CheckLines 'filesystem/env/time' $r.Text @('0', 'true', 'true', 'true', '5', 'true', 'true', 'true', 'true', '0', '0', 'false', 'true', 'hello', '0', 'true', '5', 'true', 'true')
+    CheckLines 'filesystem/env/time' $r.Text @('0', 'true', 'true', 'true', '5', 'true', 'true', 'true', 'true', '0', '-1', '-1', '0', 'false', 'true', 'hello', '0', 'true', '5', 'true', 'true')
 } else { Check 'fsenv compiles' $false $c.Text }
 Remove-Item Env:LSGTEST -ErrorAction SilentlyContinue
 

@@ -565,12 +565,18 @@ Notes:
 - `list_dir` returns entry names in OS order separated by newline with no
   trailing newline, or empty text when the path is not a directory/cannot open.
 - `split_into(text, separator, out_bytes)` packs `(start:u32, len:u32)`
-  little-endian pairs into `out_bytes` and returns the number of pieces stored.
-- `parse_int` parses a decimal integer, allowing leading/trailing whitespace and
-  an optional `+`/`-`; overflow saturates to `INT64_MIN`/`INT64_MAX`, and any
-  other trailing garbage (including after overflow) returns `0`.
-- `index_of` returns a character (code point) index, not a byte offset;
-  `slice(text, start, end)` clamps both bounds to `[0, len]` before slicing.
+  little-endian pairs into `out_bytes` (8 bytes per piece) and returns the
+  number of pieces stored; when the buffer is too small the remaining pieces
+  are dropped, so a full buffer is indistinguishable from an exact fit.
+- `chomp(text)` removes one trailing line ending: LF, CRLF, or a lone CR.
+- `parse_int` parses a decimal integer, allowing leading/trailing whitespace
+  (only space, tab, LF and CR) and an optional `+`/`-`; overflow saturates to
+  `INT64_MIN`/`INT64_MAX`, and any other trailing garbage (including after
+  overflow) returns `0`.
+- `index_of` returns a character (code point) index, not a byte offset.
+  `substr(text, start, count)` clamps `start` to `[0, len]` and `count` to
+  `[0, len - start]`; `slice(text, start, end)` clamps both bounds to
+  `[0, len]` before slicing.
 - Text is UTF-8. `len`, `substr`, `slice`, `index_of` and `t[i]` share one
   validator (same rules as the UEFI console): a valid 2/3/4-byte sequence is
   one character; an invalid byte (stray continuation, `C0`/`C1`, overlong
@@ -596,11 +602,53 @@ Notes:
   returned and the next call continues the same line without losing data.
   `read_password` uses the same line rules with echo disabled and prints a
   newline afterwards.
-- `read_text` returns `""` for files larger than 1 MiB or unreadable files.
-  `write_file` rejects lengths outside the destination array capacity with `-4`.
+- `read_text` returns `""` for files larger than 1 MiB or unreadable files and
+  always reads up to 1 MiB / EOF regardless of `st_size` (on Linux a file that
+  grows after `fstat` is still read to EOF). `write_file` rejects lengths
+  outside the 0..capacity range with `-4` (same on both platforms).
+- File builtin return codes are identical on Windows and Linux:
+
+  | Builtin | Code | Meaning |
+  |---|---|---|
+  | `read_file` | >= 0 | bytes read |
+  | `read_file` | `-1` | cannot open/read: missing file, directory, permission |
+  | `read_file` | `-2` | file larger than the buffer capacity (buffer contents unspecified) |
+  | `read_file` | `-3` | I/O error while reading |
+  | `write_file` | `0` | bytes written |
+  | `write_file` | `-2` | cannot open the destination |
+  | `write_file` | `-3` | I/O error while writing (e.g. `/dev/full`) |
+  | `write_file` | `-4` | length negative or larger than the buffer capacity (buffer untouched) |
+
+  `write_text`, `write_text_file` and `append_text` return a boolean; `close`
+  errors are ignored, and write errors on stdout/stderr (for example `say` to
+  `/dev/full`) are ignored too: the program still exits 0. Windows uses the
+  ANSI file APIs (`CreateFileA`, ...), so non-ASCII paths are not supported.
+- `random_integer(lo, hi)` falls back to `lo` silently if the OS random source
+  fails (its signature has no error channel).
+- Windows arguments: the command line is parsed from `GetCommandLineA` (ANSI);
+  at most 64 arguments and 4096 bytes are kept (extra arguments/characters are
+  silently truncated), quoting is simple double-quote toggling and `\"` is not
+  handled as an escaped quote.
 - Bit shifts reject counts outside `0..63` with trap 72; left shift wraps,
   discarding bits shifted past bit 63 (C-like unsigned behavior).
-- Vault builtins use Windows CNG and are Windows-only.
+- Vault builtins use Windows CNG and are Windows-only:
+  `create_vault(path: text, password: bytes, length: integer) -> integer` and
+  `enter_vault(path: text, password: bytes, length: integer) -> integer`.
+  `length` must be 1..64 and fit the caller's `bytes[N]` buffer, otherwise the
+  result is `-5` before anything is read or written. Codes: `0` success (create
+  or authenticated login); `1` wrong password or tampered file; `-1` file
+  cannot be opened/read; `-2` vault file larger than 128 bytes; `-3` rename
+  failed while creating; `-5` bad length; `-6` malformed vault (bad magic,
+  unsupported version, or a size other than 124 bytes, e.g. 125 bytes); `-7`
+  RNG/KDF/AEAD failure. `create_vault` overwrites an existing file without
+  warning: it writes `<path>.tmp` first (predictable name, truncated if it
+  already exists, left behind if a later step fails), has no fsync before
+  `MoveFileExA`, and never stores the plaintext password.
+- UEFI input and exit behaviour: the UEFI `read_line`/`read_password` accept
+  only ASCII bytes 32..127 from the keyboard (0x7F is stored; tab, other
+  control characters and non-ASCII input are discarded) and backspace;
+  `main`'s return value is discarded (the firmware always reports
+  `EFI_SUCCESS`), unlike Windows/Linux where it becomes the exit code.
 
 ## Tests
 

@@ -256,6 +256,8 @@ impl<'a> RuntimeGen<'a> {
         self.syscall(0); // read
         self.asm.cmp_ri(Reg::Rax, -4);
         self.asm.jcc(Cond::E, &read_loop);
+        self.asm.cmp_ri(Reg::Rax, -21); // EISDIR: a directory cannot be read
+        self.asm.jcc(Cond::E, &format!("{label}_open_fail"));
         self.asm.test_rr(Reg::Rax, Reg::Rax);
         self.asm.jcc(Cond::L, &io_fail);
         self.asm.jcc(Cond::E, &done);
@@ -322,8 +324,12 @@ impl<'a> RuntimeGen<'a> {
         self.asm.call_label("__rt_write_all");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -40), Reg::Rax);
         self.asm.mov_rm(Reg::Rdi, Mem::base(Reg::Rbp, -32));
-        self.syscall(3); // close
+        self.syscall(3); // close (errors ignored, like on Windows)
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::Rbp, -40));
+        self.asm.test_rr(Reg::Rax, Reg::Rax);
+        self.asm.jcc(Cond::E, "__rt_write_file_write_ok");
+        self.asm.mov_ri(Reg::Rax, -3);
+        self.asm.label("__rt_write_file_write_ok");
         self.epilogue();
         self.asm.label("__rt_write_file_open_fail");
         self.asm.mov_ri(Reg::Rax, -2);
@@ -366,12 +372,9 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_ri(Reg::R10, 1024 * 1024);
         self.asm.cmp_rr(Reg::Rax, Reg::R10);
         self.asm.jcc(Cond::A, &too_large);
-        // Zero-sized pseudo files (/proc): cap at 1 MiB and read until EOF.
-        self.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.asm.jcc(Cond::Ne, &format!("{label}_size_ok"));
-        self.asm.mov_ri(Reg::Rax, 1024 * 1024);
-        self.asm.label(&format!("{label}_size_ok"));
-        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::Rax); // max bytes
+        // Cap is always 1 MiB and the file is read until EOF: st_size can be
+        // stale (a file growing after fstat) or zero for /proc pseudo files.
+        self.asm.mov_mr(Mem::base(Reg::Rbp, -24), Reg::R10); // max bytes
         self.asm.add_ri(Reg::Rax, 1);
         self.asm.call_label("__rt_alloc");
         self.asm.mov_mr(Mem::base(Reg::Rbp, -32), Reg::Rax); // dst

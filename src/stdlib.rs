@@ -1,9 +1,9 @@
 //! Standard-library helpers written in Luasing and injected before user code.
 
-/// Standard-library helpers written in Luasing itself. A helper is only
-/// added when the program does not define a function with its name, so an
-/// existing program that never calls them compiles to the same code as
-/// before.
+/// Standard-library helpers written in Luasing itself. Their names are
+/// reserved like the other builtins (`RESERVED_BUILTINS`), so a user task
+/// cannot define or shadow them; an unused helper adds no code because only
+/// reachable prelude functions are compiled.
 pub fn prelude() -> Option<&'static str> {
     Some(PRELUDE)
 }
@@ -50,9 +50,9 @@ task chomp(s: text) -> text
 make n: integer = len(s)
     when n > 0 && s[n - 1] == 10
         n = n - 1
-        when n > 0 && s[n - 1] == 13
-            n = n - 1
-        end
+    end
+    when n > 0 && s[n - 1] == 13
+        n = n - 1
     end
     give substr(s, 0, n)
 end

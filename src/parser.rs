@@ -102,8 +102,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         last_type_enum: None,
     };
     let mut program = p.program()?;
-    // Function names may not be repeated, but a prelude helper is only added
-    // when the user did not define it, so checking the names is enough.
+    // Function names may not be repeated, and prelude helper names are
+    // reserved in RESERVED_BUILTINS, so a helper can never be shadowed.
     let mut user_names: std::collections::HashSet<String> =
         program.functions.iter().map(|f| f.name.clone()).collect();
     user_names.extend(program.consts.iter().map(|k| k.name.clone()));

@@ -1456,8 +1456,16 @@ impl<'a> RuntimeGen<'a> {
             .movzx_rm8(Reg::R10, Mem::index(Reg::Rcx, Reg::R8, 1, 0));
         self.asm.test_rr(Reg::R10, Reg::R10);
         self.asm.jcc(Cond::E, &bad);
+        // Whitespace is only space, tab, LF or CR.
         self.asm.cmp_ri(Reg::R10, 32);
-        self.asm.jcc(Cond::A, &sign);
+        self.asm.jcc(Cond::E, &format!("{label}_ws_take"));
+        self.asm.cmp_ri(Reg::R10, 9);
+        self.asm.jcc(Cond::E, &format!("{label}_ws_take"));
+        self.asm.cmp_ri(Reg::R10, 10);
+        self.asm.jcc(Cond::E, &format!("{label}_ws_take"));
+        self.asm.cmp_ri(Reg::R10, 13);
+        self.asm.jcc(Cond::Ne, &sign);
+        self.asm.label(&format!("{label}_ws_take"));
         self.asm.inc_r(Reg::R8);
         self.asm.jmp_label(&ws);
         // Optional sign.
@@ -1520,7 +1528,14 @@ impl<'a> RuntimeGen<'a> {
         self.asm.test_rr(Reg::R10, Reg::R10);
         self.asm.jcc(Cond::E, &finish);
         self.asm.cmp_ri(Reg::R10, 32);
-        self.asm.jcc(Cond::A, &bad);
+        self.asm.jcc(Cond::E, &format!("{label}_trail_take"));
+        self.asm.cmp_ri(Reg::R10, 9);
+        self.asm.jcc(Cond::E, &format!("{label}_trail_take"));
+        self.asm.cmp_ri(Reg::R10, 10);
+        self.asm.jcc(Cond::E, &format!("{label}_trail_take"));
+        self.asm.cmp_ri(Reg::R10, 13);
+        self.asm.jcc(Cond::Ne, &bad);
+        self.asm.label(&format!("{label}_trail_take"));
         self.asm.inc_r(Reg::R8);
         self.asm.jmp_label(&trailing);
         self.asm.label(&finish);

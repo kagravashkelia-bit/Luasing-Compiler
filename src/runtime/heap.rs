@@ -293,8 +293,14 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_mr(Mem::base(Reg::Rbp, -16), Reg::Rdx); // new size
         self.asm.test_rr(Reg::Rcx, Reg::Rcx);
         self.asm.jcc(Cond::Ne, "__rt_heap_realloc_has_ptr");
+        // realloc(null, n) is malloc(n); a non-positive size yields null.
+        self.asm.test_rr(Reg::Rdx, Reg::Rdx);
+        self.asm.jcc(Cond::Le, "__rt_heap_realloc_null_zero");
         self.asm.mov_rr(Reg::Rcx, Reg::Rdx);
         self.asm.call_label("__rt_heap_alloc");
+        self.asm.jmp_label("__rt_heap_realloc_done");
+        self.asm.label("__rt_heap_realloc_null_zero");
+        self.asm.xor_eax_eax();
         self.asm.jmp_label("__rt_heap_realloc_done");
         self.asm.label("__rt_heap_realloc_has_ptr");
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::Rbp, -8));

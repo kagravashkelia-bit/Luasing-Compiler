@@ -359,7 +359,7 @@ if compile "$tests/lang/fsenv.lsg" "$out/fsenv"; then
     code=$?
     actual="$(tr '\n' '|' <"$out/.run.out" | sed 's/|$//')"
     check "filesystem/env/time exit code" 0 "$code"
-    check "filesystem/env/time" '0|true|true|true|5|true|true|true|true|0|0|false|true|hello|0|true|5|true|true' "$actual"
+    check "filesystem/env/time" '0|true|true|true|5|true|true|true|true|0|-1|-1|0|false|true|hello|0|true|5|true|true' "$actual"
 else
     check "fsenv compiles" ok "error: $(head -1 "$out/fsenv.log")"
 fi

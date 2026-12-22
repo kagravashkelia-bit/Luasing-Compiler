@@ -14,6 +14,9 @@ task main()
     say(contains(l, "c"))                  # true
     say(list_dir(d + "_missing") == "")   # true
     say(len(list_dir(d + "/a")))           # 0: not a directory
+    make rb: bytes[8] = zero
+    say(read_file(d, rb))                  # -1: a directory cannot be read
+    say(read_file(d + "/missing", rb))     # -1: missing file
     say(remove(d + "/a"))                  # 0
     say(file_exists(d + "/a"))             # false
     say(remove(d + "/a") < 0)              # true
