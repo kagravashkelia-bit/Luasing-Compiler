@@ -1,0 +1,62 @@
+# `mut` parameters at positions 5 and beyond: the address travels in the
+# stack slot and the callee writes back through it, exactly like a register
+# `mut` parameter.
+task bump(a: integer, b: integer, c: integer, d: integer, mut e: integer, f: integer) -> integer
+    e = e + f
+    give a + b + c + d + f
+end
+
+task mid(p1: integer, p2: integer, p3: integer, p4: integer, mut p5: integer, p6: integer, p7: integer, mut p8: integer) -> integer
+    p5 = p5 * 2
+    p8 = p8 * 3
+    give p6 + p7
+end
+
+task bump_arr(a: integer, b: integer, c: integer, d: integer, mut arr: integer[3], mut x: integer)
+    arr[1] = arr[1] + 5
+    x = x + 2
+end
+
+const TABLE: integer[3] = [10, 20, 30]
+
+task sum_ro(a: integer, b: integer, c: integer, d: integer, arr: integer[3]) -> integer
+    give arr[0] + arr[1] + arr[2] + a + b + c + d
+end
+
+
+# `mut` at positions 5 and 32 of a 32-parameter task.
+task span32(p1: integer, p2: integer, p3: integer, p4: integer, mut p5: integer, p6: integer, p7: integer, p8: integer, p9: integer, p10: integer, p11: integer, p12: integer, p13: integer, p14: integer, p15: integer, p16: integer, p17: integer, p18: integer, p19: integer, p20: integer, p21: integer, p22: integer, p23: integer, p24: integer, p25: integer, p26: integer, p27: integer, p28: integer, p29: integer, p30: integer, p31: integer, mut p32: integer) -> integer
+    p5 = p5 + 1
+    p32 = p32 + 2
+    give p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 + p16 + p17 + p18 + p19 + p20 + p21 + p22 + p23 + p24 + p25 + p26 + p27 + p28 + p29 + p30 + p31
+end
+
+task main()
+    make v: integer = 10
+    say(bump(1, 2, 3, 4, v, 5))
+    say(v)
+    make x: integer = 4
+    make y: integer = 7
+    say(mid(1, 2, 3, 4, x, 5, 6, y))
+    say(x)
+    say(y)
+    make t: integer[3] = [1, 2, 3]
+    make z: integer = 100
+    bump_arr(0, 0, 0, 0, t, z)
+    say(t[1])
+    say(z)
+    say(sum_ro(1, 2, 3, 4, TABLE))
+    say(sum_ro(1, 2, 3, 4, t))
+    # a `mut` parameter that is a global, and one that is an array element
+    make g: integer = 50
+    make arr2: integer[3] = [0, 7, 0]
+    say(bump(1, 1, 1, 1, g, 9))
+    say(g)
+    say(bump(1, 1, 1, 1, arr2[1], 9))
+    say(arr2[1])
+    make m5: integer = 100
+    make m32: integer = 200
+    say(span32(1, 2, 3, 4, m5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, m32))
+    say(m5)
+    say(m32)
+end

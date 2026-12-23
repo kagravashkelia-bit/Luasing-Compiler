@@ -236,6 +236,12 @@ $lang = [ordered]@{
     'heap_more' = @('true', '0', 'true', 'true', 'true', '55', 'true', '55', 'true', '1');
     'taskptr_more' = @('42');
     'taskptr_mut' = @('42', '3', 'true');
+    'params_stack' = @('55', '204', '650', '11440');
+    'params_mut_stack' = @('15', '15', '11', '8', '21', '7', '102', '70', '21', '13', '59', '13', '16', '481', '101', '202');
+    'params_record_stack' = @('12', '24', '451', '2511', '24', '144');
+    'params_nested' = @('92', '171', '294', '191', '15');
+    'params_real_text' = @('2.5', 'true', 'hola', '77', '10', '0.5', 'false', 'x', '77', '10', '4', 'true', '', '77', '10');
+    'params_indirect' = @('654321', '654321', '654321', '10', '15', '26', 'true');
     'readonly_chain' = @('A', '129');
     'const_array_readonly' = @('60', '64', 'true');
     'global_misc' = @('2', 'hi!', 'true', '9', '7', '99', '7');
@@ -346,6 +352,19 @@ if ($c.Ok) {
     CheckLines 'foreign kernel32 calls' $r.Text @('true', 'true')
 } else { Check 'ffi compiles' $false $c.Text }
 
+# CreateFileW has seven parameters: the 5th, 6th and 7th go on the stack
+# (Windows x64 ABI). It creates and closes a real file under tests/out.
+# Two checks in both outcomes so the count stays fixed on a compile failure.
+$c = Compile (Join-Path $tests 'lang/ffi_createfile.lsg') (Join-Path $out 'ffi_createfile.exe')
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'ffi_createfile.exe')
+    Check 'ffi CreateFileW exits with 0' ($r.Code -eq 0) ("code=" + $r.Code)
+    CheckLines 'ffi CreateFileW seven arguments' $r.Text @('true', 'true', 'true', '0')
+} else {
+    Check 'ffi CreateFileW exits with 0' $false ("compile failed: " + $c.Text)
+    CheckLines 'ffi CreateFileW seven arguments' '' @('true', 'true', 'true', '0')
+}
+
 Write-Host '== large inputs and recursion limits =='
 $c = Compile (Join-Path $tests 'security/fuzz_many_funcs.lsg') (Join-Path $out 'many.exe')
 if ($c.Ok) { $r = RunExe (Join-Path $out 'many.exe'); Check '500 functions' ($r.Text -eq '500') $r.Text } else { Check '500 functions compiles' $false $c.Text }
@@ -398,7 +417,7 @@ $rejects = [ordered]@{
     'sec_huge_record'   = 'too large (compiler limit: 16 MiB)';
     'err_record_many'   = 'P expects 5 initializer value(s)';
     'err_record_few'    = 'P expects 5 initializer value(s)';
-    'sec_tasktype_many' = 'at most 4 parameters per task type';
+    'sec_tasktype_many' = 'at most 32 parameters per task type';
     'sec_tasktype_void' = 'a parameter cannot have type ''nothing''';
     'sec_tasktype_retarr' = 'a task type cannot return an array';
     'sec_call_main'     = 'main cannot be called from the program';
@@ -410,7 +429,7 @@ $rejects = [ordered]@{
     'sec_invalid_cast'  = 'cannot cast text to integer';
     'sec_taskptr_arith' = 'function pointers do not support arithmetic';
     'sec_global_taskptr' = 'a global pointer needs ''null'' or ''zero''';
-    'sec_too_many_params' = 'at most 4 parameters per function';
+    'sec_too_many_params' = 'at most 32 parameters per function';
     'sec_main_params'   = 'main cannot take parameters';
     'sec_missing_return' = 'must return a value on every path';
     'sec_old_fn'        = 'use ''task'' for functions';
@@ -933,7 +952,7 @@ $excludedWin = @{
     'bench/bench_loop' = 'benchmark input, not a correctness test (see eval/)'
 }
 $directWin = @(
-    'lang/constfold', 'lang/ffi', 'lang/fsenv', 'lang/global_read_line',
+    'lang/constfold', 'lang/ffi', 'lang/ffi_createfile', 'lang/fsenv', 'lang/global_read_line',
     'lang/ptr_format', 'lang/read_line', 'lang/read_line_full', 'lang/readpwd',
     'lang/sleep_clamp', 'lang/triton_div',
     'security/fuzz_big_string', 'security/fuzz_deep_call',

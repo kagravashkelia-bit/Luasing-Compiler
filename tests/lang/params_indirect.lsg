@@ -1,0 +1,30 @@
+# Task pointers with more than four parameters: register arguments, stack
+# arguments, a `mut` parameter at position 5 and a nested indirect call.
+task w6(a: integer, b: integer, c: integer, d: integer, e: integer, f: integer) -> integer
+    give a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000
+end
+
+task bump8(a: integer, b: integer, c: integer, d: integer, mut e: integer, f: integer, g: integer, mut h: integer) -> integer
+    e = e + f
+    h = h + g
+    give a + b + c + d
+end
+
+task apply(f: task(integer, integer, integer, integer, integer, integer) -> integer) -> integer
+    give f(1, 2, 3, 4, 5, 6)
+end
+
+task main()
+    make fp: task(integer, integer, integer, integer, integer, integer) -> integer = w6
+    say(fp(1, 2, 3, 4, 5, 6))
+    say(apply(w6))
+    say(fp(fp(1, 0, 0, 0, 0, 0), 2, 3, 4, 5, 6))
+    make bp: task(integer, integer, integer, integer, mut integer, integer, integer, mut integer) -> integer = bump8
+    make v: integer = 10
+    make h: integer = 20
+    say(bp(1, 2, 3, 4, v, 5, 6, h))
+    say(v)
+    say(h)
+    make missing: task(integer, integer, integer, integer, integer, integer) -> integer = null
+    say(missing == null)
+end

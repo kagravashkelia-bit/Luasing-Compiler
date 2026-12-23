@@ -1,0 +1,17 @@
+# real, boolean, text and pointer arguments at positions 5 and beyond (the
+# stack slots are 8 bytes each, like the register slots).
+task mix(a: integer, b: integer, c: integer, d: integer, r: real, flag: boolean, t: text, p: pointer[integer]) -> integer
+    say(r)
+    say(flag)
+    say(t)
+    say(*p)
+    give a + b + c + d
+end
+
+task main()
+    make x: integer = 77
+    make p: pointer[integer] = &x
+    say(mix(1, 2, 3, 4, 2.5, true, "hola", p))
+    say(mix(1, 2, 3, 4, 0.5, false, "x", p))
+    say(mix(1, 2, 3, 4, 4 as real, 1 == 1, "", p))
+end

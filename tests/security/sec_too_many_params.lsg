@@ -1,6 +1,7 @@
-task f(a: integer, b: integer, c: integer, d: integer, e: integer) -> integer
-    give a
+# 33 parameters exceed the limit of 32.
+task f(p1: integer, p2: integer, p3: integer, p4: integer, p5: integer, p6: integer, p7: integer, p8: integer, p9: integer, p10: integer, p11: integer, p12: integer, p13: integer, p14: integer, p15: integer, p16: integer, p17: integer, p18: integer, p19: integer, p20: integer, p21: integer, p22: integer, p23: integer, p24: integer, p25: integer, p26: integer, p27: integer, p28: integer, p29: integer, p30: integer, p31: integer, p32: integer, p33: integer) -> integer
+    give p1
 end
 task main()
-    say(f(1,2,3,4,5))
+    say(f(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1))
 end

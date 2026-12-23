@@ -1,0 +1,20 @@
+# Nested calls with stack arguments, at depth 0 and at depth 1 (inside a
+# binary expression), plus recursion through stack parameters.
+task w6(a: integer, b: integer, c: integer, d: integer, e: integer, f: integer) -> integer
+    give a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6
+end
+
+task rec(a: integer, b: integer, c: integer, d: integer, e: integer, f: integer) -> integer
+    when a <= 0
+        give e + f
+    end
+    give rec(a - 1, b, c, d, e + 1, f + 2)
+end
+
+task main()
+    say(1 + w6(1, 2, 3, 4, 5, 6))
+    say(w6(1, 2, 3, 4, w6(1, 1, 1, 1, 1, 1), 6))
+    say((w6(1, 2, 3, 4, 5, 6) + w6(6, 5, 4, 3, 2, 1)) * 2)
+    say(w6(w6(1, 1, 1, 1, 1, 1), w6(2, 2, 2, 2, 2, 2), 3, 4, 5, 6))
+    say(rec(5, 0, 0, 0, 0, 0))
+end

@@ -1,0 +1,28 @@
+# Records by value at positions 5 and 6, and a record returned by a task
+# that also receives stack arguments.
+record P
+    x: integer
+    y: integer
+end
+
+task combine(a: integer, b: integer, c: integer, d: integer, p: P, q: P) -> P
+    give P(p.x + q.x + a + b + c + d, p.y * q.y)
+end
+
+task peek(a: integer, b: integer, c: integer, d: integer, e: integer, f: integer, p: P) -> integer
+    give a + b + c + d + e + f + p.x * 10 + p.y * 100
+end
+
+task main()
+    make p: P = P(3, 4)
+    make q: P = P(5, 6)
+    make r: P = combine(1, 1, 1, 1, p, q)
+    say(r.x)
+    say(r.y)
+    say(peek(1, 2, 3, 4, 5, 6, p))
+    say(peek(1, 2, 3, 4, 5, 6, combine(1, 0, 0, 0, p, q)))
+    # nested: the record arguments come from stack-argument calls
+    make s: P = combine(1, 2, 3, 4, combine(1, 0, 0, 0, p, q), q)
+    say(s.x)
+    say(s.y)
+end

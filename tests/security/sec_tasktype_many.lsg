@@ -1,4 +1,5 @@
+# A task type with 33 parameters exceeds the limit of 32.
 task main()
-    make f: task(integer, integer, integer, integer, integer) -> integer = null
+    make f: task(integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer) -> integer = null
     say(f == null)
 end
