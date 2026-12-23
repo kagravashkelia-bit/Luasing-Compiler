@@ -213,4 +213,6 @@ jobs:
 
           Verify a download with \`SHA256SUMS.txt\` (see the README "Download" section).
           EOF
-          gh release create "$TAG" dist/* --title "Luasing $version" --notes-file notes.md
+          # --repo makes gh work without a git checkout in this job.
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Luasing $version" --notes-file notes.md
