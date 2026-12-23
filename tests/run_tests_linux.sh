@@ -787,6 +787,14 @@ lsgc_cli "$(hostpath "$tests/uefi/uefi_input.lsg")" --target uefi-x64 -o "$(host
 check "uefi_input compiles for uefi-x64" 0 "$?"
 lsgc_cli "$(hostpath "$tests/uefi/uefi_pointers.lsg")" --target uefi-x64 -o "$(hostpath "$out/uefi_pointers.efi")" >"$out/uefi_pointers.log" 2>&1
 check "uefi_pointers compiles for uefi-x64" 0 "$?"
+# FFI on uefi-x64 is rejected like every other compile error: exit 1, the
+# message names the target that supports it, and no output file appears.
+rm -f "$out/ffi_uefi.efi"
+lsgc_cli "$(hostpath "$tests/security/sec_ffi_linux.lsg")" --target uefi-x64 -o "$(hostpath "$out/ffi_uefi.efi")" >"$out/ffi_uefi.log" 2>&1
+code=$?
+check "uefi-x64 rejects foreign tasks exit code" 1 "$code"
+check "uefi-x64 rejects foreign tasks message" ok "$(grep -q 'win-x64' "$out/ffi_uefi.log" && echo ok || echo missing)"
+check "uefi-x64 rejects foreign tasks no output" absent "$([ -e "$out/ffi_uefi.efi" ] && echo present || echo absent)"
 
 echo
 # ---- orphan test guard ----

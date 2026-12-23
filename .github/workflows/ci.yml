@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Branches only: a pushed tag already runs the Release workflow (which runs
+  # the same suites before building assets), so tags must not run CI as well.
   push:
+    branches: ['**']
   pull_request:
 
 permissions:
@@ -19,7 +22,7 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       # This repository uses the SHA-256 object format. actions/checkout
       # initializes an empty SHA-1 repository and fails to fetch it, so
@@ -45,9 +48,12 @@ jobs:
             echo "checked out $actual but the run is for $TARGET_SHA" >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # The toolchain comes from rustup directly: no third-party action to
+      # pin, and the exact version is the one in env.RUST_TOOLCHAIN.
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
+          rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
         run: cargo build --release
       - name: Unit tests
@@ -59,16 +65,16 @@ jobs:
         run: |
           set -o pipefail
           bash tests/run_tests_linux.sh 2>&1 | tee linux-suite.log
-      - name: Upload Linux test log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
+      - name: Upload Linux test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-test-suite-log
           path: linux-suite.log
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Check out the exact commit
         shell: bash
@@ -88,9 +94,10 @@ jobs:
             echo "checked out $actual but the run is for $TARGET_SHA" >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
+          rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
         run: cargo build --release
       - name: Unit tests
@@ -102,9 +109,9 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1 2>&1 | Tee-Object -FilePath windows-suite.log
           exit $LASTEXITCODE
-      - name: Upload Windows test log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
+      - name: Upload Windows test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-test-suite-log
           path: windows-suite.log

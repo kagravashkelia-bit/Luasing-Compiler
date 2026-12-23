@@ -44,10 +44,18 @@ Verified for Luasing 0.3.1:
   QEMU/EDK2) 403 checks pass, 0 fail and the two real UEFI boot checks are
   reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
-  windows-latest for every push and pull request, builds with
-  `RUSTFLAGS=-D warnings` and verifies the exact commit SHA; both jobs are
-  green on the current HEAD. On failure the Windows job uploads its suite log
-  as an artifact.
+  windows-latest for every branch push and pull request (tag pushes run the
+  Release workflow only, so a tag does not run the suites twice), builds
+  with `RUSTFLAGS=-D warnings` and verifies the exact commit SHA; both jobs
+  are green on the current HEAD. The workflow has `contents: read` only,
+  installs the exact toolchain with `rustup` directly (no third-party
+  actions) and pins the `actions/*` steps by commit SHA. Job timeouts are
+  40 min (Linux) and 60 min (Windows), every child process is bounded and
+  killed as a whole process tree on timeout (including the QEMU boot and the
+  `sleep_clamp` probe), and each suite log is uploaded as an artifact on
+  every outcome (`if: always()`), in CI and in the Release workflow alike.
+- The Windows suite emits a fixed number of checks per table entry even when
+  a compile fails, so its check count does not change when tests fail.
 - Releases are built from their tag by `.github/workflows/release.yml`: it
   first refuses a tag that does not match the `Cargo.toml` version, runs
   both suites on the tagged commit, builds the four assets, verifies and
@@ -55,7 +63,9 @@ Verified for Luasing 0.3.1:
   `scripts/smoke_windows.ps1`), and publishes exactly four assets with
   `SHA256SUMS.txt` (see [Download](#download)). Re-running the workflow for a
   tag that is already published replaces the assets (`gh release upload
-  --clobber`) and rewrites the notes instead of failing.
+  --clobber`) and rewrites the notes instead of failing. The workflow itself
+  is read-only; only the `release` job gets `contents: write`, and its test
+  jobs upload their suite logs as artifacts on every outcome.
 - Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
   Windows suite on real Windows, both locally and on CI. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and

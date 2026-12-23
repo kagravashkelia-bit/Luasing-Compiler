@@ -354,3 +354,58 @@ From `tests/` with `LSGC=..\target\release\lsgc.exe`: resolves to
 full Windows suite passes 466 / 0. `grep -n "UCRT\|KB2999226\|api-ms-win-crt"` over README.md and release.yml
 matches only the new text that says no UCRT is needed (no KB2999226 mention
 remains).
+
+---
+
+## W08 [E] CI and release hardening
+
+**Findings and changes.**
+
+- **Permissions.** `release.yml` had `contents: write` at workflow level, so
+  every job (version, test, build) could write. Now the workflow is
+  `contents: read` and only the `release` job declares `contents: write`.
+  `ci.yml` stays `contents: read`.
+- **Actions pinned by SHA.** `dtolnay/rust-toolchain@stable` was a moving
+  branch. It is gone: both workflows install the exact toolchain with
+  `rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+  --no-self-update` + `rustup default`, no third-party action involved. The
+  remaining `actions/*` steps are pinned by commit SHA with the version in a
+  comment: `actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02`
+  (v4.6.2) and
+  `actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093`
+  (v4.3.0).
+- **Timeouts and process trees (ps1).** `RunProcess` and `RunExeStdin` only
+  called `$p.Kill()`, which kills the direct child: a grandchild holding the
+  redirected pipes kept the async reads blocked. New `Stop-Tree` helper
+  (`taskkill /T /F` with a `Stop-Process` fallback) plus a 2 s wait for the
+  process to go away; the `sleep_clamp` probe and the QEMU boot now use the
+  same helper (the QEMU session also has a 45 s budget and logs a warning if
+  it overruns). Job timeouts raised to 40 min (Linux) and 60 min (Windows) so
+  the sum of per-test timeouts fits inside the job.
+- **Log artifacts.** `release.yml` test jobs now tee their suite output to
+  `linux-suite.log` / `windows-suite.log` and upload it; both workflows
+  upload the logs with `if: always()` instead of only on failure, so a
+  timeout or cancellation still leaves the log behind. The release job
+  publishes only `dist/lsgc-*` and `dist/SHA256SUMS.txt` so the extra log
+  artifacts downloaded into `dist/` cannot leak into the release.
+- **Stable Windows check count.** A failed compile used to emit one check
+  instead of three (language/syntax) or four (traps), collapsing the total.
+  Those loops now emit the full set of failing checks on a compile error, so
+  the count is the same on red and green runs.
+- **Stronger rejections.** Non-UTF-8 source rejection on Windows is now three
+  checks (exit code 1, message mentions UTF-8, no output file), matching
+  Linux, and FFI-on-UEFI is now checked the same way (exit code, message
+  naming win-x64, no output file) in both runners — the Linux runner gained
+  the uefi-x64 rejection check it did not have.
+- **Tag trigger.** `ci.yml` ran on every `push`, tags included, duplicating
+  the suites that `release.yml` runs for the same tag. CI now triggers on
+  `push: branches: ['**']` plus `pull_request`.
+- **Four-asset checksum assertion** was already added in W04.
+
+**Verified.** `python -c "import yaml; ..."` parses both workflow files;
+`grep uses:` shows only the three SHA-pinned `actions/*` references (no
+`dtolnay` or `@v4` tags); the Windows suite (full run) passes 470 / 0 with
+the new Stop-Tree helper and stable counts; the Linux suite passes 516 / 0
+with the added uefi-x64 FFI rejection checks. Neither workflow was executed
+on GitHub Actions in this environment — that is verified by the run linked in
+W09 once pushed.

@@ -5,8 +5,10 @@ on:
     tags:
       - 'v*'
 
+# Read-only by default; only the `release` job may write (it publishes the
+# GitHub release).
 permissions:
-  contents: write
+  contents: read
 
 env:
   RUST_TOOLCHAIN: '1.100.1'
@@ -56,7 +58,7 @@ jobs:
 
   linux-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       # This repository uses the SHA-256 object format. actions/checkout
       # initializes an empty SHA-1 repository and fails to fetch it, so
@@ -79,9 +81,12 @@ jobs:
             echo "checked out $actual but the run is for $TARGET_SHA" >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # The toolchain comes from rustup directly: no third-party action to
+      # pin, and the exact version is the one in env.RUST_TOOLCHAIN.
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
+          rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
         run: cargo build --release
       - name: Unit tests
@@ -90,11 +95,19 @@ jobs:
         shell: bash
         env:
           LSGC: ./target/release/lsgc
-        run: bash tests/run_tests_linux.sh
+        run: |
+          set -o pipefail
+          bash tests/run_tests_linux.sh 2>&1 | tee linux-suite.log
+      - name: Upload Linux test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: log-linux-test-suite
+          path: linux-suite.log
 
   windows-test:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Check out the exact commit
         shell: bash
@@ -114,16 +127,25 @@ jobs:
             echo "checked out $actual but the run is for $TARGET_SHA" >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
+          rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
         run: cargo build --release
       - name: Unit tests
         run: cargo test --release
       - name: Windows test suite
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1 2>&1 | Tee-Object -FilePath windows-suite.log
+          exit $LASTEXITCODE
+      - name: Upload Windows test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: log-windows-test-suite
+          path: windows-suite.log
 
   build:
     needs: [version, linux-test, windows-test]
@@ -168,9 +190,10 @@ jobs:
             echo "checked out $actual but the run is for $TARGET_SHA" >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
+          rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Asset name
         shell: bash
         run: |
@@ -237,7 +260,7 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke_windows.ps1 -Asset $env:ASSET -Arch "${{ matrix.arch }}" -Version $env:VERSION
       - name: Upload asset
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.label }}
           path: ${{ env.ASSET }}
@@ -245,9 +268,13 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The only job that needs to write to the repository (release + tag assets).
+    permissions:
+      contents: write
     steps:
       - name: Download assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -309,10 +336,10 @@ jobs:
           # assets are re-uploaded with --clobber and the notes are rewritten.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release $TAG exists; replacing its assets and notes"
-            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" dist/lsgc-* dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "Luasing $version" --notes-file notes.md
           else
-            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" dist/lsgc-* dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
               --title "Luasing $version" --notes-file notes.md
           fi

@@ -65,8 +65,17 @@ function QuoteArg([string]$a) {
     if ($a -eq '' -or $a -match '[\s"]') { return '"' + ($a -replace '"', '\"') + '"' }
     return $a
 }
+# Kill a process and every child it started. Killing only the direct child
+# leaves grandchildren (the suite runs lsgc, which runs the program it just
+# compiled) holding the redirected pipes, so the async reads below would
+# block forever. taskkill /T walks the tree; Stop-Process is the fallback.
+function Stop-Tree([int]$targetPid) {
+    try { & taskkill.exe /PID $targetPid /T /F 2>&1 | Out-Null } catch {}
+    try { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue } catch {}
+}
 # Every child process goes through RunProcess so nothing can hang the job:
-# a child that outlives its timeout is killed and reported with code -1.
+# a child that outlives its timeout is killed with its whole process tree
+# and reported with code -1.
 function RunProcess([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
@@ -81,7 +90,8 @@ function RunProcess([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit($timeoutMs)) {
-        try { $p.Kill() } catch {}
+        Stop-Tree $p.Id
+        try { [void]$p.WaitForExit(2000) } catch {}
         $code = -1
     } else {
         $p.WaitForExit()
@@ -125,7 +135,8 @@ function RunExeStdin([string]$exe, [byte[]]$inputBytes, [int]$timeoutMs = 15000)
         -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
     $null = $p.Handle
     if (-not $p.WaitForExit($timeoutMs)) {
-        try { $p.Kill() } catch {}
+        Stop-Tree $p.Id
+        try { [void]$p.WaitForExit(2000) } catch {}
         $code = -1
     } else {
         $p.WaitForExit()
@@ -215,7 +226,13 @@ foreach ($name in $lang.Keys) {
     $src = Join-Path $tests "lang/$name.lsg"
     $exe = Join-Path $out "$name.exe"
     $c = Compile $src $exe
-    if (-not $c.Ok) { Check "$name compiles" $false $c.Text; continue }
+    if (-not $c.Ok) {
+        # Keep the check count stable on failure (three checks per test).
+        Check "$name compiles" $false $c.Text
+        Check "$name exits with 0" $false 'compile failed'
+        CheckLines "$name output" @() $lang[$name]
+        continue
+    }
     $r = RunExe $exe
     Check "$name exits with 0" ($r.Code -eq 0) "code=$($r.Code)"
     CheckLines "$name output" $r.Text $lang[$name]
@@ -280,7 +297,10 @@ $c = Compile (Join-Path $tests 'lang/sleep_clamp.lsg') (Join-Path $out 'sleep_cl
 if ($c.Ok) {
     $p = Start-Process -FilePath (Join-Path $out 'sleep_clamp.exe') -PassThru -WindowStyle Hidden
     $exited = $p.WaitForExit(700)
-    if (-not $exited) { try { $p.Kill() } catch {} }
+    if (-not $exited) {
+        Stop-Tree $p.Id
+        try { [void]$p.WaitForExit(2000) } catch {}
+    }
     Check 'sleep clamps huge delays instead of wrapping to 0' (-not $exited) 'returned immediately'
 } else { Check 'sleep_clamp compiles' $false $c.Text }
 
@@ -420,7 +440,9 @@ foreach ($name in $rejects.Keys) {
 $bad = Join-Path $out 'bad_utf8.lsg'
 [System.IO.File]::WriteAllBytes($bad, [byte[]](0x66, 0x6e, 0x20, 0x6d, 0xff, 0xfe, 0x00, 0x7b, 0x7d))
 $c = Compile $bad (Join-Path $out 'bad_utf8.exe')
-Check 'rejects non-UTF-8 source' ((-not $c.Ok) -and ($c.Text -match 'UTF-8')) $c.Text
+Check 'rejects non-UTF-8 source exit code' ($c.Code -eq 1) "code=$($c.Code)"
+Check 'rejects non-UTF-8 source message' ($c.Text -match 'UTF-8') $c.Text
+Check 'rejects non-UTF-8 source no output' (-not (Test-Path (Join-Path $out 'bad_utf8.exe'))) 'output file created'
 
 Write-Host '== runtime security =='
 function TrapPhrase([int]$code) {
@@ -440,7 +462,14 @@ $traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 
 foreach ($name in $traps.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile (Join-Path $tests "security/$name.lsg") $exe
-    if (-not $c.Ok) { Check "$name compiles" $false $c.Text; continue }
+    if (-not $c.Ok) {
+        # Keep the check count stable on failure (four checks per trap test).
+        Check "$name compiles" $false $c.Text
+        Check "$name aborts with $($traps[$name])" $false 'compile failed'
+        Check "$name prints one message" $false 'compile failed'
+        Check "$name trap message" $false 'compile failed'
+        continue
+    }
     $r = RunExe $exe
     Check "$name aborts with $($traps[$name])" ($r.Code -eq $traps[$name]) "code=$($r.Code)"
     Check "$name prints one message" (($r.Err -ne '') -and ($r.Err -notmatch "`n")) ("lines=" + ($r.Err -split "`n").Count)
@@ -498,7 +527,12 @@ $syn = [ordered]@{
 }
 foreach ($name in $syn.Keys) {
     $c = Compile (Join-Path $tests "syntax/$name.lsg") (Join-Path $out "syn_$name.exe")
-    if (-not $c.Ok) { Check "syntax $name compiles" $false $c.Text; continue }
+    if (-not $c.Ok) {
+        Check "syntax $name compiles" $false $c.Text
+        Check "syntax $name exits with 0" $false 'compile failed'
+        CheckLines "syntax $name output" @() $syn[$name]
+        continue
+    }
     $r = RunExe (Join-Path $out "syn_$name.exe")
     Check "syntax $name exits with 0" ($r.Code -eq 0) "code=$($r.Code)"
     CheckLines "syntax $name output" $r.Text $syn[$name]
@@ -734,7 +768,9 @@ Check 'uefi-x64 pointers/heap compiles' $efi2.Ok $efi2.Text
 $efi3 = Compile (Join-Path $root 'examples/arranque.lsg') (Join-Path $out 'arranque.efi') 'uefi-x64'
 Check 'uefi-x64 arranque example compiles' $efi3.Ok $efi3.Text
 $efi4 = Compile (Join-Path $tests 'security/sec_ffi_linux.lsg') (Join-Path $out 'ffi_uefi.efi') 'uefi-x64'
-Check 'uefi-x64 rejects foreign tasks' ((-not $efi4.Ok) -and ($efi4.Text -match 'win-x64')) $efi4.Text
+Check 'uefi-x64 rejects foreign tasks exit code' ($efi4.Code -eq 1) "code=$($efi4.Code)"
+Check 'uefi-x64 rejects foreign tasks message' ($efi4.Text -match 'win-x64') $efi4.Text
+Check 'uefi-x64 rejects foreign tasks no output' (-not (Test-Path (Join-Path $out 'ffi_uefi.efi'))) 'output file created'
 if (-not ($efi.Ok -and $efi2.Ok)) {
     Check 'uefi boot prerequisite compiles' $false ($efi.Text + ' ' + $efi2.Text)
 } elseif (-not (Test-Path $qemu) -or -not (Test-Path $fw)) {
@@ -757,6 +793,10 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
         '-serial', ('file:' + $log),
         '-monitor', ('tcp:127.0.0.1:' + $port + ',server,nowait'),
         '-no-reboot')
+    # QEMU runs under the same rule as every other child: the whole session
+    # is bounded (about 20 s) and the process tree is killed at the end, so a
+    # stuck QEMU cannot keep the job alive or hold its log handles open.
+    $qemuDeadline = (Get-Date).AddSeconds(45)
     $p = Start-Process -FilePath $qemu -PassThru -WindowStyle Hidden -ArgumentList $args
     try {
         Start-Sleep -Seconds 10
@@ -776,7 +816,11 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
         $err = Join-Path $out 'qemu.log'
         if (Test-Path $err) { (Get-Content $err -Raw).Split([char]10) | Select-Object -Last 5 | ForEach-Object { Write-Host ('    qemu: ' + $_) } }
     }
-    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    if (-not $p.HasExited) {
+        Stop-Tree $p.Id
+        try { [void]$p.WaitForExit(3000) } catch {}
+    }
+    if ((Get-Date) -gt $qemuDeadline) { Write-Host '  warning: QEMU session exceeded its 45 s budget' }
     $text = ''
     if (Test-Path $log) { $text = (Get-Content $log -Raw).Replace([string][char]13, '') }
     Check 'uefi: writes to console' ($text -match 'Name\? ') ($text -replace $lf, ' | ')
