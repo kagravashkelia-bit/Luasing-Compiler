@@ -20,6 +20,11 @@ use std::path::Path;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Maximum number of `warning:` lines the CLI prints for one compilation.
+/// Further distinct warnings are summarised in a single `... and K more
+/// warnings` line, so stderr stays bounded no matter how large the source is.
+pub const MAX_WARNINGS: usize = 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     WinX64,

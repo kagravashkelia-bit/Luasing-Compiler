@@ -449,6 +449,39 @@ check 'NUL in text still suggests bytes[N]' ok "$(grep -qF 'bytes[N]' "$out/.run
 # The enum member diagnostic names the enum, the member and a hint.
 check 'enum member diagnostic names enum and member' ok "$(grep -qF 'unknown enum value Color.b' "$out/sec_enum_member.log" \
     && grep -qF 'has no member' "$out/sec_enum_member.log" && echo ok || echo bad)"
+# Many deprecation warnings stay bounded: at most 20 warning lines plus one
+# '... and K more warnings' line, so a huge source cannot flood stderr. A
+# program with three warnings still shows all three and no summary.
+gen_warn() { # file blocks
+    {
+        printf 'task main()
+ make b: boolean = true
+'
+        i=0
+        while [ "$i" -lt "$2" ]; do
+            printf ' when b == 1
+  say(0)
+ end
+'
+            i=$((i + 1))
+        done
+        printf 'end
+'
+    } >"$1"
+}
+gen_warn "$out/many_warn.lsg" 100
+timeout 30s "$LSGC" "$(hostpath "$out/many_warn.lsg")" --target linux-x64 -o "$(hostpath "$out/many_warn")" >"$out/.run.out" 2>"$out/.run.err"
+code=$?
+check 'many warnings exit 0' 0 "$code"
+check 'many warnings capped at 20' 20 "$(grep -c '^warning: ' "$out/.run.err")"
+check 'many warnings summary names the rest' ok "$(grep -qF '... and 80 more warnings' "$out/.run.err" && echo ok || echo bad)"
+check 'many warnings stderr under 4 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 4096 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
+gen_warn "$out/three_warn.lsg" 3
+timeout 30s "$LSGC" "$(hostpath "$out/three_warn.lsg")" --target linux-x64 -o "$(hostpath "$out/three_warn")" >"$out/.run.out" 2>"$out/.run.err"
+code=$?
+check 'three warnings exit 0' 0 "$code"
+check 'three warnings shown individually' 3 "$(grep -c '^warning: ' "$out/.run.err")"
+check 'three warnings no summary line' ok "$(grep -q 'more warnings' "$out/.run.err" && echo bad || echo ok)"
 # Giant CLI option values and paths must keep stderr under 2 KiB.
 long_target="$(printf 'x %.0s' $(seq 1 40000))"
 timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$long_target" >"$out/.run.out" 2>"$out/.run.err"

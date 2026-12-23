@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use luasing::{compile_file_with_warnings, Target, VERSION};
+use luasing::{compile_file_with_warnings, Target, MAX_WARNINGS, VERSION};
 const HELP: &str = concat!(
     "Luasing compiler (lsgc) ",
     env!("CARGO_PKG_VERSION"),
@@ -93,8 +93,15 @@ fn main() {
     }
     match compile_file_with_warnings(&opts.input, &output, opts.target, opts.triton) {
         Ok(warnings) => {
-            for w in warnings {
-                eprintln!("warning: {}", luasing::diag::truncate_message(&w));
+            // Print at most MAX_WARNINGS distinct warnings, each one bounded
+            // by truncate_message, then a single count of the ones omitted:
+            // a program with 30 000 deprecated comparisons cannot flood stderr.
+            let total = warnings.len();
+            for w in warnings.iter().take(MAX_WARNINGS) {
+                eprintln!("warning: {}", luasing::diag::truncate_message(w));
+            }
+            if total > MAX_WARNINGS {
+                eprintln!("... and {} more warnings", total - MAX_WARNINGS);
             }
         }
         Err(e) => {

@@ -269,6 +269,7 @@ fn compile_inner(
         used: BTreeSet::new(),
         traps: BTreeSet::new(),
         warnings: Vec::new(),
+        warnings_seen: HashSet::new(),
         extra_helpers: BTreeSet::new(),
     };
     // Emit only the prelude helpers that are reachable from user code.
@@ -392,8 +393,11 @@ struct Compiler<'a> {
     label_count: usize,
     used: BTreeSet<Builtin>,
     traps: BTreeSet<TrapKind>,
-    /// Non-fatal diagnostics (deprecations), in emission order.
+    /// Non-fatal diagnostics (deprecations), distinct, in emission order.
     warnings: Vec<String>,
+    /// Set of warnings already in `warnings`, so the once-per-(line, message)
+    /// dedup is O(1) instead of a linear scan over the list.
+    warnings_seen: HashSet<String>,
     /// Internal runtime helpers referenced directly by generated code
     /// (for example `__rt_text_index` or `__rt_f64_to_str`).
     extra_helpers: BTreeSet<String>,
@@ -411,9 +415,14 @@ impl<'a> Compiler<'a> {
     }
 
     /// Record a deprecation warning once per (line, message).
+    ///
+    /// The dedup goes through `warnings_seen` so a program with thousands of
+    /// deprecated comparisons stays linear; the list keeps emission order and
+    /// its length is the number of distinct warnings (the CLI prints at most
+    /// `MAX_WARNINGS` of them and summarises the rest).
     fn warn_deprecated(&mut self, span: Span, message: &str) {
         let w = format!("line {}: {}", self.line_of(span), message);
-        if !self.warnings.contains(&w) {
+        if self.warnings_seen.insert(w.clone()) {
             self.warnings.push(w);
         }
     }
@@ -1295,6 +1304,7 @@ mod codegen_unit_tests {
             traps: BTreeSet::new(),
             triton: false,
             warnings: Vec::new(),
+            warnings_seen: HashSet::new(),
             extra_helpers: BTreeSet::new(),
         };
         let f = &program.functions[0];

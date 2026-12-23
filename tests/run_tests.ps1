@@ -519,6 +519,35 @@ $c = Compile $nulProg (Join-Path $out 'nul_text.exe')
 Check 'NUL in text still suggests bytes[N]' ($c.Text -match 'bytes\[N\]') $c.Text
 $c = Compile (Join-Path $tests 'security/sec_enum_member.lsg') (Join-Path $out 'enum_member.exe')
 Check 'enum member diagnostic names enum and member' (($c.Text -match 'unknown enum value Color\.b') -and ($c.Text -match 'has no member')) $c.Text
+# Many deprecation warnings stay bounded: at most 20 warning lines plus one
+# '... and K more warnings' line; three warnings still show all three.
+function New-WarnProgram([string]$path, [int]$blocks) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('task main()')
+    $lines.Add(' make b: boolean = true')
+    for ($i = 0; $i -lt $blocks; $i++) {
+        $lines.Add(' when b == 1')
+        $lines.Add('  say(0)')
+        $lines.Add(' end')
+    }
+    $lines.Add('end')
+    Set-Content -Encoding Ascii -Path $path -Value $lines
+}
+$warnProg = Join-Path $out 'many_warn.lsg'
+New-WarnProgram $warnProg 100
+$r = RunProcess $lsgc ((QuoteArg $warnProg) + ' -o ' + (QuoteArg (Join-Path $out 'many_warn.exe')) + ' --target win-x64') 60000
+$warnCount = ([regex]::Matches($r.Err, '(?m)^warning: ')).Count
+Check 'many warnings exit 0' ($r.Code -eq 0) ("code=" + $r.Code)
+Check 'many warnings capped at 20' ($warnCount -eq 20) ("count=" + $warnCount)
+Check 'many warnings summary names the rest' ($r.Err -match '\.\.\. and 80 more warnings') $r.Err
+Check 'many warnings stderr under 4 KiB' ($r.Err.Length -lt 4096) ("bytes=" + $r.Err.Length)
+$warnProg = Join-Path $out 'three_warn.lsg'
+New-WarnProgram $warnProg 3
+$r = RunProcess $lsgc ((QuoteArg $warnProg) + ' -o ' + (QuoteArg (Join-Path $out 'three_warn.exe')) + ' --target win-x64') 60000
+$warnCount = ([regex]::Matches($r.Err, '(?m)^warning: ')).Count
+Check 'three warnings exit 0' ($r.Code -eq 0) ("code=" + $r.Code)
+Check 'three warnings shown individually' ($warnCount -eq 3) ("count=" + $warnCount)
+Check 'three warnings no summary line' ($r.Err -notmatch 'more warnings') $r.Err
 # Giant CLI option values and paths must keep stderr under 2 KiB. Kept
 # shorter than on Linux to stay well inside the 32 KiB Windows command line.
 $kwArg = QuoteArg $kwProg

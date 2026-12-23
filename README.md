@@ -197,6 +197,12 @@ CLI details:
   from the argument parser (`unknown option`, `unknown target`, bad paths)
   and to compile errors that embed an output path, which keeps stderr under
   2 KiB for any option or path length.
+- Warnings: deprecation warnings (`comparing 'boolean' with 'integer'`) are
+  deduplicated per line and message, and the CLI prints at most 20 of them
+  (`luasing::MAX_WARNINGS`), each capped like every other diagnostic, followed
+  by a single `... and K more warnings` line. A source with 30 000 deprecated
+  comparisons therefore compiles in linear time (dedup is a hash set) and
+  keeps stderr under 2 KiB instead of emitting megabytes.
 - Keyword hints never suggest replacing a keyword in name or type position
   (`make x: let = 5` reports a type error and lists the accepted type names);
   `read_line`/`read_password` with `bytes[1]` asks for a larger buffer
@@ -1083,6 +1089,25 @@ Verified on Windows: with one `.lsg` from each of the three tables broken,
 `tests/run_tests.ps1` reports `479 passed, 7 failed, 0 skipped` (479 + 7 =
 486, the green total of `486 passed, 0 failed, 0 skipped`), and the failure
 lines carry the compiler error.
+
+### X05 — warnings are capped and deduplicated in linear time
+
+Before: every deprecation warning was printed (only the individual message
+was truncated), and the once-per-line dedup scanned a `Vec` with `contains`,
+which is O(n²): 30 000 deprecated comparisons produced 2.8 MB of stderr and
+took 6 s against 0.4 s for the same program without the deprecated comparison.
+
+Changed: dedup goes through a `HashSet` (`warnings_seen`), and the CLI prints
+at most `luasing::MAX_WARNINGS` (20) warning lines followed by a single
+`... and K more warnings` line.
+
+Verified: a generated program with 30 000 deprecated comparisons compiles in
+0.54 s against 0.40 s for the control with no deprecated comparison, with
+1 885 bytes of stderr ending in `... and 29980 more warnings`; a program with
+3 warnings prints all 3 and no summary line. Both runners generate a 100-block
+program (20 warning lines, `... and 80 more warnings`, stderr under 4 KiB) and
+a 3-block one (3 lines, no summary). Linux suite 542 checks, Windows suite
+493 checks, all passing.
 
 ## Limitations
 
