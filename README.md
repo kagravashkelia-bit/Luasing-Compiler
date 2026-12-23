@@ -71,7 +71,7 @@ stripped), after the Linux and Windows suites passed on the same commit.
 
 | Asset (`lsgc-<version>-...`) | Runs on | Dependencies |
 |---|---|---|
-| `windows-x86_64.exe` | Windows x86-64 | Windows 10 or newer (Windows 7/8 need the UCRT update KB2999226). Imports only system/UCRT DLLs (`KERNEL32`, `ntdll`, `bcryptprimitives`, `api-ms-win-crt-*`, `api-ms-win-core-synch`); nothing else to ship. |
+| `windows-x86_64.exe` | Windows x86-64 | Windows 10 or newer (Windows 7/8 need the UCRT update KB2999226). Static CRT: imports only Windows system DLLs such as `KERNEL32`, `ntdll`, `bcryptprimitives` and `api-ms-win-core-synch-*` (plus UCRT API sets `api-ms-win-crt-*` when used); no `VCRUNTIME140.dll` or other redistributable DLLs to ship. |
 | `windows-arm64.exe` | Windows on ARM64 | Same as above. |
 | `linux-x86_64` | Linux x86-64 | Static musl binary: no shared libraries and no glibc version requirement. |
 | `linux-arm64` | Linux ARM64 | Static musl binary: no shared libraries. |

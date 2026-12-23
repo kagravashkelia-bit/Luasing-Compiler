@@ -158,6 +158,9 @@ jobs:
         shell: pwsh
         env:
           TARGET: ${{ matrix.target }}
+          # Static CRT: the .exe must import only Windows DLLs and never
+          # VCRUNTIME140.dll (which would need the VC++ redistributable).
+          RUSTFLAGS: -D warnings -C target-feature=+crt-static
         run: |
           rustup target add $env:TARGET
           cargo build --release --target $env:TARGET
