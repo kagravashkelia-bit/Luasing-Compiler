@@ -1,0 +1,14 @@
+# A 'const' array and a local 'const' buffer can go to read-only
+# destinations: a read-only task parameter and to_text.
+const TABLE: integer[3] = [10, 20, 30]
+
+task sum(x: integer[3]) -> integer
+    give x[0] + x[1] + x[2]
+end
+
+task main()
+    say(sum(TABLE))
+    const c: bytes[64] = zero
+    say(len_bytes(c))
+    say(to_text(c) == "")
+end

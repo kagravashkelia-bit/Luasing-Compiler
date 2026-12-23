@@ -1,0 +1,9 @@
+# A read-only array parameter cannot be used as a read_line buffer.
+task fill(x: bytes[64]) -> integer
+    give read_line(x)
+end
+
+task main()
+    make b: bytes[64] = zero
+    say(fill(b))
+end

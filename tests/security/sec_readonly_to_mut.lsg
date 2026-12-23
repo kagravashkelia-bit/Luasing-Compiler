@@ -1,0 +1,15 @@
+# A read-only array parameter cannot be passed to a 'mut' array parameter.
+task bump(mut a: bytes[64])
+    a[0] = 66
+end
+
+task mid(y: bytes[64])
+    bump(y)
+end
+
+task main()
+    make b: bytes[64] = zero
+    b[0] = 65
+    mid(b)
+    say(b[0])
+end

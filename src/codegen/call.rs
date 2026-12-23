@@ -180,7 +180,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             match b {
                 Builtin::ReadLine | Builtin::ReadPassword => {
-                    self.require_mut_array(&args[0], "read_line/read_password")?;
+                    // Both write the line into the buffer, so the buffer
+                    // must be writable; the message names the builtin called.
+                    self.require_mut_array(&args[0], name)?;
                     // A bytes[1] buffer cannot hold a character plus the NUL
                     // terminator, so the runtime would return 0 without
                     // reading anything and a caller looping until -1 would
@@ -196,7 +198,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                     }
                 }
-                Builtin::BytesToStr => self.require_mut_array(&args[0], "bytes_to_text")?,
+                // to_text only reads the buffer: a read-only parameter or a
+                // `const` array is fine.
+                Builtin::BytesToStr => self.require_array(&args[0], "to_text", false)?,
                 Builtin::ReadFile => self.require_mut_array(&args[1], "read_file")?,
                 Builtin::SplitInto => self.require_mut_array(&args[2], "split_into")?,
                 _ => {}
@@ -385,7 +389,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ));
             }
             if t.is_array() {
-                self.require_mut_array(a, "passing an array to a function")?;
+                // Only a `mut` array parameter writes through the pointer;
+                // a read-only parameter accepts any array, so a read-only
+                // parameter can be passed on to another read-only parameter.
+                self.require_array(
+                    a,
+                    "passing an array to a function",
+                    sig.mut_params[i],
+                )?;
             }
             if t == Type::Real {
                 self.c.asm.movq_r_xmm(Reg::Rax, 0);

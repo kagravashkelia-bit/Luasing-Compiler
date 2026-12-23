@@ -1,0 +1,11 @@
+# A top-level 'const' array cannot be passed to a 'mut' array parameter.
+task bump(mut a: integer[3])
+    a[0] = 1
+end
+
+const TABLE: integer[3] = [10, 20, 30]
+
+task main()
+    bump(TABLE)
+    say(TABLE[0])
+end

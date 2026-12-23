@@ -184,6 +184,8 @@ declare -A expected=(
     [heap_more]='true|0|true|true|true|55|true|55|true|1'
     [taskptr_more]='42'
     [taskptr_mut]='42|3|true'
+    [readonly_chain]='A|129'
+    [const_array_readonly]='60|64|true'
     [global_misc]='2|hi!|true|9|7|99|7'
     [io_more]='0|hello|0|3|ABC'
     [global_array]='65|AB|5|2|65|3|0|1|2|2|5|3'
@@ -396,6 +398,9 @@ declare -A rejects=(
     [sec_taskptr_mut_alias]='expected task(integer[3]) but got task(mut integer[3])'
     [sec_taskptr_mut_param]='expected task(integer) but got task(mut integer)'
     [sec_taskptr_mut_call]="a 'mut' parameter needs somewhere to write back to"
+    [sec_readonly_to_mut]='passing an array to a function requires a mutable array'
+    [sec_readonly_readline]='read_line requires a mutable array'
+    [sec_const_array_to_mut]='passing an array to a function requires a mutable array'
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"

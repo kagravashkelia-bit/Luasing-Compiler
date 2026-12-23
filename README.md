@@ -384,7 +384,13 @@ end
   passes a variable (local, global, array element, or another `mut` parameter),
   and the callee writes through a pointer to that slot.
 - `mut` on `bytes[N]` / `integer[N]` passes the array by pointer so the callee
-  can write elements.
+  can write elements; the argument must be a writable array (a `const` array
+  or a read-only parameter is rejected).
+- An array parameter without `mut` is read-only: it accepts any array,
+  including a `const` array and another task's read-only parameter, and it
+  can be passed on to `to_text`, `len_bytes` and other read-only builtins.
+  Only a `mut` destination (`mut` parameter, `read_line`, `read_password`,
+  `read_file`, `split_into`) requires a writable array.
 - `mut` is rejected on `text` and records; use `bytes[N]` for writable text
   buffers and `pointer[Record]` to share a record.
 - Records can be passed and returned **by value**:
@@ -983,6 +989,29 @@ integer)` and a `task(mut integer[3])` pointer) and seven rejections
 `tests/security/sec_taskptr_mut_{scalar,const,readonly,localconst,alias,param,call}.lsg`,
 wired into both runners. Linux suite 526 checks, Windows suite 479 checks,
 `cargo test --release` 25+1, all passing.
+
+### X02 — the read-only array mode composes
+
+Before: every array argument to a task went through one check that demanded
+a writable array, whatever the destination. A read-only parameter (`task head(x:
+bytes[64])`) could not be passed on to another read-only parameter, `to_text`
+rejected read-only parameters and `const` arrays (with the stale name
+`bytes_to_text requires a mutable array`), and a `const` array could not be
+passed to a read-only task either, while the dangerous direction (read-only
+to `mut`) was already rejected.
+
+Changed: the array check is parametrised by the destination
+(`require_array(arg, what, needs_mut)`). A `mut` array parameter, `read_line`,
+`read_password`, `read_file` and `split_into` require a writable array; a
+read-only array parameter and `to_text` accept any array. The `read_line`
+message now names the builtin that was called.
+
+Verified: `tests/lang/readonly_chain.lsg` (read-only chain, `to_text` on a
+read-only parameter), `tests/lang/const_array_readonly.lsg` (`const` array to
+a read-only task, local `const` buffer to `to_text`), and the rejections
+`tests/security/sec_readonly_to_mut.lsg`, `sec_readonly_readline.lsg` and
+`sec_const_array_to_mut.lsg`, wired into both runners. Linux suite 535
+checks, Windows suite 486 checks, all passing.
 
 ## Limitations
 
