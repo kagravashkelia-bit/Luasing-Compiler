@@ -143,3 +143,54 @@ an array variable is expected (`read_line`/`read_password`, `read_file`,
 
 **Verified.** Linux suite 486 passed / 0 failed; Windows suite 439 passed /
 0 failed; `cargo test --release` green.
+
+---
+
+## W04 [E] Release workflow did not verify what it published
+
+**Symptom.** `.github/workflows/release.yml` accepted any `v*` tag without
+comparing it with the `Cargo.toml` version, never executed or inspected the
+assets it uploaded (the only check was `file` on Linux, and the README
+claimed the arm64 assets were "inspected in the workflow"), and a re-run
+for an already published tag died on `gh release create`.
+
+**Fix.**
+
+- New `version` job: checks out the tagged commit and fails when
+  `${GITHUB_REF_NAME#v}` differs from the `[package] version` in
+  `Cargo.toml`. `build` (and through it `release`) needs it, so a mismatched
+  tag stops before anything is built or published.
+- `scripts/verify_asset.py` (Python stdlib only): Windows assets must be
+  PE32+ for the matrix machine (`x86_64` 0x8664 / `arm64` 0xAA64) whose
+  import table names only `kernel32.dll`, `ntdll.dll`,
+  `bcryptprimitives.dll` or `api-ms-win-core-*`; any `vcruntime*`,
+  `ucrtbase`, `api-ms-win-crt-*`, `msvcp*` or unknown DLL fails. Linux
+  assets must be ELF64 for the matrix machine with no `PT_INTERP` and no
+  `DT_NEEDED` entry (an `ET_DYN` static-PIE image with a relocation-only
+  `PT_DYNAMIC` is accepted: that is what musl produces on x86-64).
+- `scripts/smoke_linux.sh` / `scripts/smoke_windows.ps1`: run `--version`
+  (must print `lsgc <version>`), compile a hello program for `linux-x64` /
+  `win-x64` and run it, expecting `hola` / `5`. The x86-64 assets run
+  natively; the Linux arm64 asset runs under `qemu-aarch64` when the runner
+  has it (`qemu-user-static` installed in the step) and reports an explicit
+  SKIP otherwise; the Windows arm64 asset reports an explicit SKIP because
+  the runner cannot execute it.
+- `build` gained an `arch` matrix field and `VERSION` in `GITHUB_ENV`; the
+  verify and smoke steps run on the just-built asset, before upload.
+- `release`: asserts the four expected names exist and that there are exactly
+  four `lsgc-*` files before writing `SHA256SUMS.txt`; publishes with
+  `gh release create`, or, when the release already exists, re-uploads the
+  assets with `gh release upload --clobber` and rewrites the title and notes
+  with `gh release edit` (idempotent re-run).
+- README Status/Download wording updated: what the workflow actually checks
+  and that only the Linux arm64 asset is executed (under QEMU).
+
+**Verified locally (not on GitHub Actions).** The version-check `sed`
+formula returns `0.3.1` for this repo and reports mismatch for `v9.9.9`;
+the checksum step logic was replayed on the published v0.3.1 assets under
+WSL; both YAML files parse; `verify_asset.py` accepts the four published
+v0.3.1 assets and rejects a normal dynamically linked MSVC build
+(`forbidden runtime import: api-ms-win-crt-...`); `smoke_linux.sh` passes on
+v0.3.1 `linux-x86_64` and skips `linux-arm64` without QEMU;
+`smoke_windows.ps1` passes on v0.3.1 `windows-x86_64.exe`. The workflow run
+itself is only exercised on GitHub after the push.

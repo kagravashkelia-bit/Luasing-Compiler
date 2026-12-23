@@ -13,6 +13,47 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # A tag that does not match the version in Cargo.toml would publish assets
+  # whose `--version` reports something else. Both `build` and `release` need
+  # this job, so a mismatch stops the workflow before anything is built.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the exact commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
+            git fetch --depth 1 origin "$TARGET_REF"
+          fi
+          git checkout -q FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "checked out $actual but the run is for $TARGET_SHA" >&2
+            exit 1
+          fi
+      - name: Tag must match the Cargo.toml version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          crate="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+          echo "tag version: $tag, Cargo.toml version: $crate"
+          if [ -z "$crate" ]; then
+            echo "::error::could not read the [package] version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [ "$tag" != "$crate" ]; then
+            echo "::error::tag v$tag does not match Cargo.toml version $crate; bump the version or retag" >&2
+            exit 1
+          fi
+
   linux-test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -85,7 +126,7 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1
 
   build:
-    needs: [linux-test, windows-test]
+    needs: [version, linux-test, windows-test]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -93,15 +134,19 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            arch: x86_64
             label: linux-x86_64
           - os: ubuntu-latest
             target: aarch64-unknown-linux-musl
+            arch: arm64
             label: linux-arm64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            arch: x86_64
             label: windows-x86_64.exe
           - os: windows-latest
             target: aarch64-pc-windows-msvc
+            arch: arm64
             label: windows-arm64.exe
     runs-on: ${{ matrix.os }}
     steps:
@@ -130,6 +175,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
           echo "ASSET=lsgc-${version}-${{ matrix.label }}" >> "$GITHUB_ENV"
       - name: Install musl and cross linker tools
         if: matrix.os == 'ubuntu-latest'
@@ -165,6 +211,31 @@ jobs:
           rustup target add $env:TARGET
           cargo build --release --target $env:TARGET
           Copy-Item "target/$($env:TARGET)/release/lsgc.exe" $env:ASSET
+      # The asset that ships must be the binary that is inspected and run:
+      # verify its imports / static linkage, then execute it where the runner
+      # can (native on x86-64, under qemu-aarch64 for the arm64 Linux asset).
+      - name: Verify Linux asset (static, no shared libraries)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: python3 scripts/verify_asset.py "$ASSET" linux "${{ matrix.arch }}"
+      - name: Verify Windows asset (imports only Windows system DLLs)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: python scripts/verify_asset.py $env:ASSET windows "${{ matrix.arch }}"
+      - name: Smoke test Linux asset
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            sudo apt-get update
+            sudo apt-get install -y qemu-user-static || echo "::warning::qemu-user-static unavailable; arm64 asset inspected but not executed"
+          fi
+          bash scripts/smoke_linux.sh "$ASSET" "${{ matrix.arch }}" "$VERSION"
+      - name: Smoke test Windows asset
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke_windows.ps1 -Asset $env:ASSET -Arch "${{ matrix.arch }}" -Version $env:VERSION
       - name: Upload asset
         uses: actions/upload-artifact@v4
         with:
@@ -185,6 +256,22 @@ jobs:
           set -euo pipefail
           cd dist
           ls -l
+          version="${GITHUB_REF_NAME#v}"
+          # Exactly the four platform assets must be present, each one under
+          # its expected name, before any checksum is written.
+          for asset in "lsgc-$version-linux-x86_64" "lsgc-$version-linux-arm64" \
+              "lsgc-$version-windows-x86_64.exe" "lsgc-$version-windows-arm64.exe"; do
+            if [ ! -f "$asset" ]; then
+              echo "::error::missing release asset: $asset" >&2
+              exit 1
+            fi
+          done
+          count="$(ls -1 lsgc-* | wc -l)"
+          if [ "$count" -ne 4 ]; then
+            echo "::error::expected 4 release assets, found $count" >&2
+            ls -l >&2
+            exit 1
+          fi
           sha256sum lsgc-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Publish release
@@ -217,5 +304,15 @@ jobs:
           Verify a download with \`SHA256SUMS.txt\` (see the README "Download" section).
           EOF
           # --repo makes gh work without a git checkout in this job.
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "Luasing $version" --notes-file notes.md
+          # Re-running the workflow for an already published tag must not die
+          # on "release already exists" nor leave a half-updated release: the
+          # assets are re-uploaded with --clobber and the notes are rewritten.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG exists; replacing its assets and notes"
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Luasing $version" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "Luasing $version" --notes-file notes.md
+          fi

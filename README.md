@@ -49,8 +49,13 @@ Verified for Luasing 0.3.1:
   green on the current HEAD. On failure the Windows job uploads its suite log
   as an artifact.
 - Releases are built from their tag by `.github/workflows/release.yml`: it
-  runs both suites on the tagged commit, then builds the four assets and
-  publishes them with `SHA256SUMS.txt` (see [Download](#download)).
+  first refuses a tag that does not match the `Cargo.toml` version, runs
+  both suites on the tagged commit, builds the four assets, verifies and
+  smoke-tests each asset (`scripts/verify_asset.py`, `scripts/smoke_linux.sh`,
+  `scripts/smoke_windows.ps1`), and publishes exactly four assets with
+  `SHA256SUMS.txt` (see [Download](#download)). Re-running the workflow for a
+  tag that is already published replaces the assets (`gh release upload
+  --clobber`) and rewrites the notes instead of failing.
 - Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
   Windows suite on real Windows, both locally and on CI. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
@@ -58,8 +63,10 @@ Verified for Luasing 0.3.1:
   `uefi_input` runs in the Windows suite when QEMU is installed.
 - Not covered by these checks: UEFI firmware other than OVMF/EDK2 in QEMU,
   `read_password` on a real TTY, and executing the arm64 compiler binaries on
-  arm64 hardware (they are cross-compiled and inspected in the release
-  workflow).
+  real arm64 hardware. The Linux arm64 asset is executed under
+  `qemu-aarch64` on the ubuntu runner when QEMU is available (it compiles a
+  hello program, which then runs natively); the Windows arm64 asset is only
+  inspected statically (PE machine type and import table), never executed.
 
 ## Download
 
