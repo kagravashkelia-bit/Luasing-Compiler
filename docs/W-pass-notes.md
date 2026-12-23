@@ -100,3 +100,46 @@ forward and that a cycle traps 77.
 **Verified.** Linux suite 481 passed / 0 failed; Windows suite 435 passed /
 0 failed; `cargo test --release` 25 + 1 passed. All partial-capacity, forged
 free/alloc and double-free tests still pass.
+
+---
+
+## W03 [R] Global array could not be passed to `read_line` or to a task
+
+**Symptom.** `make b: bytes[64] = zero` at top level and then
+`read_line(b)` failed to compile with `error: undeclared variable` (no name).
+The same happened for `to_text(b)`, `read_file(path, b)`, `split_into(t, s, b)`
+and for passing `b` to a task, even a read-only one, while `b[0] = 65`
+worked.
+
+**Reproduction.** `make b: bytes[64] = zero` + `make n: integer =
+read_line(b)` in `main` failed on `0c6c722` with
+`error: undeclared variable` pointing at `b`.
+
+**Cause.** `require_mut_array` (`src/codegen/call.rs`) only consulted
+`lookup()`, which searches local scopes. Global arrays live in
+`c.globals` and are resolved by `lookup_index_var()`.
+
+**Fix** (`src/codegen/call.rs`). `require_mut_array` is now `&mut self` and
+resolves the argument through `lookup_index_var()`, so locals, mutable array
+globals and top-level array constants all go through the same type/mutability
+check. A global array lives at a fixed address, so `compile_expr` hands the
+callee its real address and writes land in the global. Names that are not
+arrays (scalars, records, constants, tasks) now report `an array is
+required`, and a truly unknown name reports `undeclared variable: <name>`.
+
+**Tests.**
+
+- `tests/lang/global_array.lsg` (wired into the `expected`/`$lang` tables of
+  both runners): global `bytes` buffer passed to `mut` and read-only task
+  parameters, `to_text`, `write_file`/`read_file` and `split_into`; global
+  `integer` array passed to a `mut` parameter and written back.
+- `tests/lang/global_read_line.lsg` (explicit-path checks in both runners,
+  fed through stdin): `read_line` into a global `bytes[64]`, expects `4` and
+  `hola`.
+
+**README.** The globals section now says a global array is accepted wherever
+an array variable is expected (`read_line`/`read_password`, `read_file`,
+`split_into`, `to_text`, `mut` or read-only task arguments).
+
+**Verified.** Linux suite 486 passed / 0 failed; Windows suite 439 passed /
+0 failed; `cargo test --release` green.

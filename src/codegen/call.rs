@@ -622,14 +622,28 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
-    pub(crate) fn require_mut_array(&self, arg: &Expr, what: &str) -> Result<(), String> {
+    pub(crate) fn require_mut_array(&mut self, arg: &Expr, what: &str) -> Result<(), String> {
         let name = match arg {
             Expr::Var(n, _) => n,
             _ => return Err(self.c.err(arg.span(), "an array variable is required")),
         };
-        let var = self
-            .lookup(name)
-            .ok_or_else(|| self.c.err(arg.span(), "undeclared variable"))?;
+        // Locals, mutable array globals and top-level array constants all
+        // resolve here, so a global `bytes[N]` buffer can be passed to
+        // `read_line`, `read_file`, `split_into`, `to_text` and to a task the
+        // same way a local one is (a global lives at a fixed address, so the
+        // callee writes straight into it).
+        let Some(var) = self.lookup_index_var(name) else {
+            if self.lookup(name).is_some()
+                || self.c.globals.contains_key(name)
+                || self.const_ty(name).is_some()
+                || self.c.funcs.contains_key(name)
+            {
+                return Err(self.c.err(arg.span(), "an array is required"));
+            }
+            return Err(self
+                .c
+                .err(arg.span(), &format!("undeclared variable: {name}")));
+        };
         if !var.ty.is_array() {
             return Err(self.c.err(arg.span(), "an array is required"));
         }

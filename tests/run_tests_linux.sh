@@ -173,6 +173,7 @@ declare -A expected=(
     [taskptr_more]='42'
     [global_misc]='2|hi!|true|9|7|99|7'
     [io_more]='0|hello|0|3|ABC'
+    [global_array]='65|AB|5|2|65|3|0|1|2|2|5|3'
     [advanced_alias]='65|66|67|5|12|20|3'
     [advanced]='7|17|20|33|1|9|2|9|1|99|16|99|2|7|24|65|16961|11|1|green|2|5|true|42|14|true|8'
     [records]='103|1|111|10|20|30|18|3|9|11|14|24'
@@ -515,6 +516,14 @@ if compile "$tests/lang/read_line.lsg" "$out/read_line"; then
 else
     check "read_line compiles" ok "error: $(head -1 "$out/read_line.log")"
 fi
+if compile "$tests/lang/global_read_line.lsg" "$out/global_read_line"; then
+    (cd "$root" && printf 'hola\n' | timeout 10s "$out/global_read_line" >"$out/.run.out" 2>"$out/.run.err")
+    code=$?
+    check "global read_line exit code" 0 "$code"
+    check_file "global read_line reads into a global buffer" "$out/.run.out" '4|hola'
+else
+    check "global_read_line compiles" ok "error: $(head -1 "$out/global_read_line.log")"
+fi
 if compile "$tests/lang/read_line_full.lsg" "$out/read_line_full"; then
     (cd "$root" && printf 'abcdef\n' | timeout 10s "$out/read_line_full" >"$out/.run.out" 2>"$out/.run.err")
     code=$?
@@ -730,7 +739,8 @@ declare -A excluded_linux=(
 )
 # Tests that are compiled by an explicit path instead of a table key.
 direct_linux=(
-    lang/constfold lang/fsenv lang/ptr_format lang/read_line lang/read_line_full
+    lang/constfold lang/fsenv lang/global_read_line lang/ptr_format lang/read_line
+    lang/read_line_full
     lang/triton_div security/fuzz_big_string security/fuzz_deep_call
     security/fuzz_many_funcs syntax/a4_text_index_trap
 )

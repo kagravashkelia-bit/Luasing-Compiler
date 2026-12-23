@@ -186,6 +186,7 @@ $lang = [ordered]@{
     'taskptr_more' = @('42');
     'global_misc' = @('2', 'hi!', 'true', '9', '7', '99', '7');
     'io_more' = @('0', 'hello', '0', '3', 'ABC');
+    'global_array' = @('65', 'AB', '5', '2', '65', '3', '0', '1', '2', '2', '5', '3');
     'advanced_alias' = @('65', '66', '67', '5', '12', '20', '3');
     'ffi_args' = @('3', 'false', 'false', 'false')
 }
@@ -238,6 +239,12 @@ if ($c.Ok) {
     Check 'read_line LF exit code' ($r.Code -eq 0) "code=$($r.Code)"
     Check 'read_line LF pipe' ($r.Text -eq $want) $r.Text
 } else { Check 'read_line compiles' $false $c.Text }
+$c = Compile (Join-Path $tests 'lang/global_read_line.lsg') (Join-Path $out 'global_read_line.exe')
+if ($c.Ok) {
+    $r = RunExeStdin (Join-Path $out 'global_read_line.exe') ([byte[]](104, 111, 108, 97, 10))
+    Check 'global read_line exit code' ($r.Code -eq 0) "code=$($r.Code)"
+    Check 'global read_line reads into a global buffer' ($r.Text -eq ('4' + $lf + 'hola')) $r.Text
+} else { Check 'global_read_line compiles' $false $c.Text }
 $c = Compile (Join-Path $tests 'lang/read_line_full.lsg') (Join-Path $out 'read_line_full.exe')
 if ($c.Ok) {
     $fullIn = [byte[]](97, 98, 99, 100, 101, 102, 10)
@@ -716,8 +723,8 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
 # mentions in comments never count.
 $excludedWin = @{}
 $directWin = @(
-    'lang/constfold', 'lang/ffi', 'lang/fsenv', 'lang/ptr_format',
-    'lang/read_line', 'lang/read_line_full', 'lang/readpwd',
+    'lang/constfold', 'lang/ffi', 'lang/fsenv', 'lang/global_read_line',
+    'lang/ptr_format', 'lang/read_line', 'lang/read_line_full', 'lang/readpwd',
     'lang/sleep_clamp', 'lang/triton_div',
     'security/fuzz_big_string', 'security/fuzz_deep_call',
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',

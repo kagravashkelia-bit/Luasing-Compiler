@@ -1,0 +1,40 @@
+# W03: a global array is usable wherever a local one is: as the buffer of
+# read_file / split_into / to_text, as a `mut` array argument and as a
+# read-only task parameter.
+make buf: bytes[64] = zero
+make parts: bytes[32] = zero
+make nums: integer[8] = zero
+
+task store(mut out: bytes[64], first: integer)
+    out[0] = first
+    out[1] = 66
+    out[2] = 0
+end
+
+task head(b: bytes[64]) -> integer
+    give b[0]
+end
+
+task bump(mut a: integer[8])
+    a[2] = a[2] + 5
+end
+
+task main()
+    store(buf, 65)
+    say(head(buf))
+    say(to_text(buf))
+    bump(nums)
+    say(nums[2])
+    write_file("tests/out/w03.bin", buf, 2)
+    make got: integer = read_file("tests/out/w03.bin", buf)
+    say(got)
+    say(head(buf))
+    make n: integer = split_into("a,bb,ccc", ",", parts)
+    say(n)
+    say(parts[0])
+    say(parts[4])
+    say(parts[8])
+    say(parts[12])
+    say(parts[16])
+    say(parts[20])
+end

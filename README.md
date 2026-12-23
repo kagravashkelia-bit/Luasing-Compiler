@@ -495,7 +495,11 @@ end
 
 Globals live in `.bss` and are initialized once at the start of `main`. They
 can be read, assigned, indexed, have fields accessed/assigned, be passed as
-`mut` out-arguments, and have their address taken. A global record can also be
+`mut` out-arguments, and have their address taken. A global array is also
+accepted wherever an array variable is expected: as the buffer of
+`read_line`/`read_password`, `read_file`, `split_into` or `to_text`, and as a
+`mut` or read-only array argument of a task (`global b: bytes[64]` passed as
+`b`, the callee writes straight into the global). A global record can also be
 copied/assigned field by field at run time; records can be reassigned as a whole (`g = P(2)`, `g = make_p()`);
 arrays cannot be assigned as a whole (assign element by element).
 

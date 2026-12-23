@@ -1,0 +1,8 @@
+# W03: read_line into a global bytes buffer (fed on stdin by the runners).
+make line: bytes[64] = zero
+
+task main()
+    make n: integer = read_line(line)
+    say(n)
+    say(to_text(line))
+end
