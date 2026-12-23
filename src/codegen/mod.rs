@@ -1469,6 +1469,8 @@ mod codegen_unit_tests {
             warnings: Vec::new(),
             warnings_seen: HashSet::new(),
             extra_helpers: BTreeSet::new(),
+            callback_thunks: Vec::new(),
+            callback_count: 0,
         };
         let f = &program.functions[0];
         let sig = FnSig {

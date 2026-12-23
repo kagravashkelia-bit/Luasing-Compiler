@@ -34,12 +34,13 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 - [Tests](#tests)
 - [X pass fixes (0.3.3)](#x-pass-fixes-033)
 - [32-parameter ABI (0.4.0)](#32-parameter-abi-040)
+- [C ABI v1 interop (0.5.0)](#c-abi-v1-interop-050)
 - [Limitations](#limitations)
 - [License](#license)
 
 ## Status
 
-Verified for Luasing 0.4.0:
+Verified for Luasing 0.5.0:
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
@@ -142,12 +143,12 @@ running it:
 # Linux (in the directory with the downloaded assets)
 sha256sum -c SHA256SUMS.txt --ignore-missing
 chmod +x lsgc-*-linux-*
-./lsgc-0.4.0-linux-x86_64 --version
+./lsgc-0.5.0-linux-x86_64 --version
 ```
 
 ```powershell
 # Windows PowerShell: compare with the matching line of SHA256SUMS.txt
-Get-FileHash .\lsgc-0.4.0-windows-x86_64.exe -Algorithm SHA256
+Get-FileHash .\lsgc-0.5.0-windows-x86_64.exe -Algorithm SHA256
 ```
 
 ## Quick start
@@ -164,14 +165,14 @@ end
 With a downloaded release asset (Windows):
 
 ```powershell
-.\lsgc-0.4.0-windows-x86_64.exe hello.lsg -o hello.exe
+.\lsgc-0.5.0-windows-x86_64.exe hello.lsg -o hello.exe
 .\hello.exe
 ```
 
-Or on Linux (after `chmod +x lsgc-0.4.0-linux-x86_64`):
+Or on Linux (after `chmod +x lsgc-0.5.0-linux-x86_64`):
 
 ```bash
-./lsgc-0.4.0-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
+./lsgc-0.5.0-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
 ```
 
 Or build from source (Rust 1.100.1, the toolchain CI and releases use):
@@ -1407,6 +1408,33 @@ parameter). `tests/lang/ffi_createfile.lsg` declares the real 7-parameter
 and the Linux suite excludes it like `lang/ffi`. `sec_too_many_params` and
 `sec_tasktype_many` now use 33 parameters. Linux suite 569 checks, Windows
 suite 516 checks, all passing.
+
+## C ABI v1 interop (0.5.0)
+
+0.5.0 adds the C / C++ / assembly interoperability series (Z01-Z07, ABI C v1
+in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
+
+- `--emit-object` writes relocatable objects: ELF64 `.o` for `linux-x64` and
+  COFF `.obj` for `win-x64` (sections, symbol table, REL32/PLT32/PC32
+  relocations). No `main` is required in object mode.
+- `foreign task name(...) -> type` (no DLL) is an external symbol the linker
+  resolves; `export task ... end` is a global C-ABI symbol. Both are rejected
+  in direct mode with a diagnostic and a help line.
+- The boundary uses the platform C ABI: System V AMD64 on `linux-x64` and
+  Microsoft x64 on `win-x64` (`int64_t`, `double`, `uint8_t` for `boolean`,
+  borrowed `const char *` for `text`, `mut` scalars as out-pointers, up to
+  32 parameters). `--emit-header <path>` writes `luasing.h` with exact C types
+  and `extern "C"` guards; `luasing_init()` (idempotent) is exported and a
+  Luasing `main` becomes a C-compatible `main`.
+- Callbacks: a `foreign task` parameter of `task(...) -> ...` type accepts a
+  task name (or `null`) and gets a generated trampoline per signature; `mut`
+  in the callback type crosses as a pointer.
+- `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
+  (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
+  are compiled, linked and run by the suites.
+- Out of scope in this series: inline assembly, `foreign record` layouts,
+  varargs, dynamic FFI (`.so`/PLT), C++ classes/exceptions across the
+  boundary, threads and a custom linker.
 
 ## Limitations
 
