@@ -14,8 +14,11 @@ const HEAP_MAGIC: i64 = 0x4c53_4748;
 ///
 /// Every block header and every free-list link is validated against the heap
 /// range, the 16-byte alignment and the header magic before it is trusted
-/// (free, alloc's first-fit walk and realloc). A forged or corrupted link
-/// traps with code 77 instead of being dereferenced.
+/// (free, alloc's first-fit walk and realloc). The capacity of a free block
+/// is validated too (at least 16, 16-byte aligned and fitting inside the used
+/// heap) before the block is split, unlinked or coalesced. A forged or
+/// corrupted header or link traps with code 77 instead of being dereferenced
+/// or written through.
 impl<'a> RuntimeGen<'a> {
     /// Emit a builtin label that jumps to a runtime helper (`rcx/rdx/r8 -> rax`).
     pub(crate) fn emit_heap_alias(&mut self, label: &str, target: &str) -> Result<(), String> {
@@ -72,8 +75,30 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rm(Reg::R11, Mem::rip("__rt_heap_off"));
         self.asm.cmp_rr(Reg::Rax, Reg::R11);
         self.asm.jcc(Cond::Ae, "__rt_heap_alloc_bad");
-        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::R9, 0));
-        self.asm.cmp_rr(Reg::Rax, Reg::R8);
+        // A free block is split or unlinked using its capacity, so the
+        // capacity must be trustworthy first: at least 16, a multiple of 16
+        // and small enough that header + 16 + capacity fits inside the used
+        // heap. All comparisons are unsigned, so a negative capacity is
+        // rejected instead of wrapping around.
+        self.asm.mov_rm(Reg::Rdx, Mem::base(Reg::R9, 0));
+        self.asm.cmp_ri(Reg::Rdx, 16);
+        self.asm.jcc(Cond::B, "__rt_heap_alloc_bad");
+        self.asm.test_ri(Reg::Rdx, 15);
+        self.asm.jcc(Cond::Ne, "__rt_heap_alloc_bad");
+        self.asm.sub_rr(Reg::R11, Reg::Rax); // heap_off - header offset
+        self.asm.cmp_ri(Reg::R11, 16);
+        self.asm.jcc(Cond::B, "__rt_heap_alloc_bad");
+        self.asm.sub_ri(Reg::R11, 16); // payload bytes left in the used heap
+        self.asm.cmp_rr(Reg::Rdx, Reg::R11);
+        self.asm.jcc(Cond::A, "__rt_heap_alloc_bad");
+        // A live block carries the heap magic in the slot a free block uses
+        // for its next link: following a link to a live block traps here
+        // instead of handing out memory that is still in use.
+        self.asm.mov_rm(Reg::Rcx, Mem::base(Reg::R9, 8));
+        self.asm.mov_ri(Reg::R11, HEAP_MAGIC);
+        self.asm.cmp_rr(Reg::Rcx, Reg::R11);
+        self.asm.jcc(Cond::E, "__rt_heap_alloc_bad");
+        self.asm.cmp_rr(Reg::Rdx, Reg::R8);
         self.asm.jcc(Cond::Ae, "__rt_heap_alloc_found");
         self.asm.mov_rr(Reg::R10, Reg::R9);
         self.asm.mov_rm(Reg::R9, Mem::base(Reg::R9, 8));
@@ -212,10 +237,49 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::Ae, "__rt_heap_free_bad");
         self.asm.cmp_rr(Reg::R11, Reg::Rdx);
         self.asm.jcc(Cond::A, "__rt_heap_free_point");
+        // A free block stores its next link where a live block holds the
+        // heap magic: a link to a live block traps 77 instead of being
+        // coalesced into it.
+        self.asm.mov_rm(Reg::Rax, Mem::base(Reg::R11, 8));
+        self.asm.cmp_ri(Reg::Rax, HEAP_MAGIC);
+        self.asm.jcc(Cond::E, "__rt_heap_free_bad");
         self.asm.mov_rr(Reg::Rcx, Reg::R11);
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::R11, 8));
         self.asm.jmp_label("__rt_heap_free_find");
         self.asm.label("__rt_heap_free_point");
+        // Coalescing reads the capacity of the neighbouring free blocks, so
+        // both must be validated first (>= 16, a multiple of 16 and fitting
+        // inside the used heap, unsigned). From here on R8/R9 are scratch.
+        self.asm.test_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.jcc(Cond::E, "__rt_heap_free_cap_next");
+        self.asm.mov_rm(Reg::R8, Mem::base(Reg::Rcx, 0));
+        self.asm.cmp_ri(Reg::R8, 16);
+        self.asm.jcc(Cond::B, "__rt_heap_free_bad");
+        self.asm.test_ri(Reg::R8, 15);
+        self.asm.jcc(Cond::Ne, "__rt_heap_free_bad");
+        self.asm.mov_rr(Reg::Rax, Reg::R9);
+        self.asm.sub_rr(Reg::Rax, Reg::Rcx);
+        self.asm.cmp_ri(Reg::Rax, 16);
+        self.asm.jcc(Cond::B, "__rt_heap_free_bad");
+        self.asm.sub_ri(Reg::Rax, 16);
+        self.asm.cmp_rr(Reg::R8, Reg::Rax);
+        self.asm.jcc(Cond::A, "__rt_heap_free_bad");
+        self.asm.label("__rt_heap_free_cap_next");
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, "__rt_heap_free_caps_ok");
+        self.asm.mov_rm(Reg::R8, Mem::base(Reg::R11, 0));
+        self.asm.cmp_ri(Reg::R8, 16);
+        self.asm.jcc(Cond::B, "__rt_heap_free_bad");
+        self.asm.test_ri(Reg::R8, 15);
+        self.asm.jcc(Cond::Ne, "__rt_heap_free_bad");
+        self.asm.mov_rr(Reg::Rax, Reg::R9);
+        self.asm.sub_rr(Reg::Rax, Reg::R11);
+        self.asm.cmp_ri(Reg::Rax, 16);
+        self.asm.jcc(Cond::B, "__rt_heap_free_bad");
+        self.asm.sub_ri(Reg::Rax, 16);
+        self.asm.cmp_rr(Reg::R8, Reg::Rax);
+        self.asm.jcc(Cond::A, "__rt_heap_free_bad");
+        self.asm.label("__rt_heap_free_caps_ok");
         self.asm.test_rr(Reg::Rcx, Reg::Rcx);
         self.asm.jcc(Cond::E, "__rt_heap_free_no_prev");
         // prev end == H?

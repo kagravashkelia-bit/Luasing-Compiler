@@ -1,0 +1,8 @@
+task main()
+    make p: pointer = malloc(64)
+    free(p)
+    make q: pointer[integer] = p as pointer[integer]
+    q[-2] = -16
+    make a: pointer = malloc(32)
+    say(1)
+end

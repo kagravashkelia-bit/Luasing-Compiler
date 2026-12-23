@@ -701,13 +701,18 @@ Notes:
   aligned inside the used heap, capacity must be >= 16, a multiple of 16 and
   fit the heap, the header magic must match, and every free-list link
   traversed by `free` and by `malloc`'s first-fit walk must stay inside the
-  heap with 16-byte alignment. There is no side table: a deliberately forged
-  header whose capacity is reduced but still a valid multiple of 16 that fits
-  cannot be detected; restoring the magic after a `free` (as in
+  heap with 16-byte alignment. The capacity of every free block met on those
+  walks is validated too (at least 16, a multiple of 16, and
+  `header + 16 + capacity` inside the used heap, unsigned) before the block
+  is split, unlinked or coalesced, and a link to a live block (its link slot
+  holds the heap magic) traps as well. There is no side table: a deliberately
+  forged header whose capacity is reduced but still a valid multiple of 16
+  that fits cannot be detected; restoring the magic after a `free` (as in
   `tests/security/sec_forged_free.lsg`) traps 77 because the magic slot
   doubles as the free-list next pointer, and a forged next link traps 77 on
   the next allocation that has to follow it (see
-  `tests/security/sec_forged_alloc*.lsg`, `sec_forged_realloc.lsg`).
+  `tests/security/sec_forged_alloc*.lsg`, `sec_forged_realloc.lsg`,
+  `sec_forged_capacity*.lsg`).
 - `random_integer(lo, hi)` is inclusive and swaps inverted bounds;
   `random_integer` uses `BCryptGenRandom` on Windows and `getrandom` on Linux.
 - `time_ms()` is monotonic milliseconds (`GetTickCount64` or `CLOCK_MONOTONIC`),
@@ -870,8 +875,9 @@ from, before the script changes to the repository root. Run
 - Raw pointer out-of-bounds access and use-after-free are undefined behaviour
   (process fault), as raw pointers carry no bounds/lifetime metadata. Null
   dereference traps 76; an invalid or double free, a corrupted block header,
-  or a free-list link that leaves the heap traps 77 (the link is checked in
-  `free`, `malloc`/`calloc` and `realloc`; see the trap 77 note under
+  or a free-list link that leaves the heap traps 77 (the link and the
+  capacity of each free block are checked in `free`, `malloc`/`calloc` and
+  `realloc`; see the trap 77 note under
   [Builtins](#builtins) for what still cannot be detected without a side
 table).
 - The heap free list splits and coalesces adjacent blocks; total heap capacity

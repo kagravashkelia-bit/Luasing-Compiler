@@ -1,0 +1,8 @@
+task main()
+    make p: pointer = malloc(64)
+    free(p)
+    make q: pointer[integer] = p as pointer[integer]
+    q[-2] = 1099511627776
+    make a: pointer = malloc(100000000)
+    say(1)
+end
