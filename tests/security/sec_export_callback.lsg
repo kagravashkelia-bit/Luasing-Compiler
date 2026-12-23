@@ -1,0 +1,8 @@
+# Z01: callback (task-pointer) parameters on the C boundary are rejected
+# until the trampoline phase.
+export task cb(f: task(integer) -> integer) -> integer
+    give f(1)
+end
+
+task main()
+end

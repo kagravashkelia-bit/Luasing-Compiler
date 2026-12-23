@@ -151,6 +151,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeclKind {
     Function,
+    Exported,
     Foreign,
     Const,
     Global,
@@ -164,6 +165,7 @@ impl DeclKind {
     fn describe(self) -> &'static str {
         match self {
             DeclKind::Function => "task",
+            DeclKind::Exported => "exported task",
             DeclKind::Foreign => "foreign task",
             DeclKind::Const => "constant",
             DeclKind::Global => "global",
@@ -173,6 +175,47 @@ impl DeclKind {
             DeclKind::Enum => "enum",
         }
     }
+}
+
+/// Why a type cannot cross the C ABI v1 boundary in a signature, if it
+/// cannot. Records and arrays are passed as `pointer` + length; callbacks
+/// need a generated trampoline.
+fn c_boundary_type_error(ty: &Type) -> Option<&'static str> {
+    match ty {
+        Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_) => {
+            Some("a record or array cannot cross the C ABI boundary by value (ABI C v1)")
+        }
+        Type::Fn(_, _) => {
+            Some("task-pointer callbacks across the C ABI boundary are not supported yet")
+        }
+        _ => None,
+    }
+}
+
+/// Boundary declarations (`export task`, `foreign task` without a DLL) live
+/// in a relocatable object where an external linker resolves symbols. The
+/// direct mode writes a self-contained executable, so it rejects them with a
+/// diagnostic instead of silently ignoring the boundary markers.
+pub fn check_direct_mode(program: &Program, source: &str) -> Result<(), String> {
+    for f in &program.functions {
+        if f.exported {
+            return Err(crate::diag::format_error(
+                source,
+                f.span,
+                "`export task` is only valid in object mode; the direct mode writes a self-contained executable",
+            ));
+        }
+    }
+    for f in &program.foreigns {
+        if f.dll.is_none() {
+            return Err(crate::diag::format_error(
+                source,
+                f.span,
+                "`foreign task` without a DLL resolves through the system linker; it is only valid in object mode",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// An `alias Name = type` definition plus the metrics of its expansion, so
@@ -790,6 +833,18 @@ impl<'a> Parser<'a> {
                 std::rc::Rc::make_mut(&mut self.enums).insert(def.0, def.1);
                 continue;
             }
+            if self.is(&TokenKind::Export) {
+                let estart = self.advance().span;
+                if !self.is(&TokenKind::Fn) {
+                    return Err(self.err(self.peek().span, "'export' must be followed by 'task'"));
+                }
+                let mut f = self.function()?;
+                f.exported = true;
+                self.check_c_boundary(&f, estart)?;
+                self.register_top_name(&mut top_names, &f.name, DeclKind::Exported, f.span)?;
+                functions.push(f);
+                continue;
+            }
             if self.is(&TokenKind::Foreign) {
                 let f = self.foreign_item()?;
                 self.register_top_name(&mut top_names, &f.name, DeclKind::Foreign, f.span)?;
@@ -1273,21 +1328,52 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `foreign "dll" task name(params) -> type`: external C-ABI function.
+    /// Reject signature shapes the C ABI v1 boundary does not allow
+    /// (`docs/abi-c-v1.md`): records and arrays by value, and callbacks
+    /// (task-pointer parameters or returns), which need the trampoline of a
+    /// later phase.
+    fn check_c_boundary(&self, f: &Function, decl_span: Span) -> Result<(), String> {
+        for p in &f.params {
+            if let Some(msg) = c_boundary_type_error(&p.ty) {
+                return Err(self.err(p.span, msg));
+            }
+        }
+        if let Some(msg) = c_boundary_type_error(&f.ret) {
+            return Err(self.err(decl_span, msg));
+        }
+        Ok(())
+    }
+
+    /// `foreign "dll" task name(params) -> type` (Windows DLL import) or
+    /// `foreign task name(params) -> type` (external symbol resolved by the
+    /// linker, object mode only): external C-ABI function.
     fn foreign_item(&mut self) -> Result<ForeignItem, String> {
         let start = self.expect(TokenKind::Foreign, "'foreign'")?.span;
         let dll_tok = self.peek().clone();
-        let dll = match dll_tok.kind {
-            TokenKind::Str(ref s) => {
+        let dll = match &dll_tok.kind {
+            TokenKind::Str(s) => {
                 self.advance();
-                s.clone()
+                if s.is_empty() {
+                    return Err(self.err(
+                        dll_tok.span,
+                        "the DLL name after 'foreign' cannot be empty",
+                    ));
+                }
+                Some(s.clone())
             }
-            _ => return Err(self.err(dll_tok.span, "expected a quoted DLL name after 'foreign'")),
+            TokenKind::Fn => None,
+            _ => {
+                return Err(self.err(
+                    dll_tok.span,
+                    "expected a quoted DLL name or 'task' after 'foreign'",
+                ))
+            }
         };
-        if dll.is_empty() {
-            return Err(self.err(dll_tok.span, "the DLL name after 'foreign' cannot be empty"));
+        if dll.is_some() {
+            self.expect(TokenKind::Fn, "'task' after the DLL name")?;
+        } else {
+            self.advance();
         }
-        self.expect(TokenKind::Fn, "'task' after the DLL name")?;
         let (name, nspan) = self.take_ident("a foreign task name")?;
         if RESERVED_BUILTINS.contains(&name.as_str()) {
             return Err(self.err(nspan, &format!("'{}' is a reserved builtin name", name)));
@@ -1316,6 +1402,12 @@ impl<'a> Parser<'a> {
                 if ty == Type::Void {
                     return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
                 }
+                if matches!(ty, Type::Fn(_, _)) {
+                    return Err(self.err(
+                        pspan,
+                        "task-pointer callbacks across the C ABI boundary are not supported yet",
+                    ));
+                }
                 params.push(Param { name: pname, ty, mutable: false, span: pspan });
                 if params.len() > MAX_PARAMS {
                     return Err(self.err(
@@ -1339,6 +1431,12 @@ impl<'a> Parser<'a> {
                 return Err(self.err(
                     start,
                     "foreign return types support integer, boolean, text, pointer/task-pointer or nothing",
+                ));
+            }
+            if matches!(ret, Type::Fn(_, _)) {
+                return Err(self.err(
+                    start,
+                    "task-pointer callbacks across the C ABI boundary are not supported yet",
                 ));
             }
         }
@@ -1616,6 +1714,7 @@ impl<'a> Parser<'a> {
             body,
             span: start.join(end),
             from_prelude: self.prelude,
+            exported: false,
         })
     }
 
@@ -3339,6 +3438,7 @@ fn describe(kind: &TokenKind) -> String {
         return format!("'{name}'");
     }
     match kind {
+        TokenKind::Export => "'export'".into(),
         TokenKind::Ident(name) => format!("'{name}'"),
         TokenKind::Int(_) | TokenKind::IntMin => "a number".into(),
         TokenKind::RealLit(_) => "a real number".into(),

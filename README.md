@@ -44,11 +44,11 @@ Verified for Luasing 0.4.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **569 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **576 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **516 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **523 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 514 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 521 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -792,6 +792,21 @@ end
 ```
 - `foreign` is rejected at compile time on `linux-x64` and `uefi-x64` because
   those outputs are static images without a system dynamic loader.
+
+### C ABI v1 boundary (`foreign task`, `export task`)
+
+The next boundary is written in [docs/abi-c-v1.md](docs/abi-c-v1.md): a
+platform C ABI (`int64_t`, `double`, `uint8_t` for `boolean`, borrowed
+`const char *` for `text`, `mut` scalars as out-pointers) with
+`foreign task name(...) -> type` (no DLL: an external symbol resolved by the
+system linker) and `export task name(...) ... end` (a global symbol visible
+to C, C++ and assembly; C++ only through `extern "C"`). Both declarations
+belong to the relocatable object mode: the direct executable mode keeps its
+self-contained output and rejects them with a diagnostic and a help line.
+The parser already accepts both forms and rejects, with a diagnostic in both
+suites, direct-mode use, records/arrays by value, `mut` on foreign
+parameters, duplicate symbols and callback (task-pointer) parameters until
+the trampoline phase. Emitting the object and its symbols is the next phase.
 
 ## Runtime traps
 

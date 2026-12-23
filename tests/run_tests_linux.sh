@@ -413,6 +413,13 @@ declare -A rejects=(
     [sec_read_line_text]='must be a bytes[N] buffer, not text'
     [sec_abs_args]='abs expects 1 argument, got 0'
     [sec_call_many_args]='say accepts at most 4 arguments per call'
+    [sec_export_direct]='`export task` is only valid in object mode'
+    [sec_foreign_nodll]='`foreign task` without a DLL resolves through the system linker'
+    [sec_export_record]='a record or array cannot cross the C ABI boundary by value'
+    [sec_export_callback]='task-pointer callbacks across the C ABI boundary are not supported yet'
+    [sec_foreign_callback]='task-pointer callbacks across the C ABI boundary are not supported yet'
+    [sec_boundary_dup]="duplicate exported task 'c_add': already declared as a foreign task"
+    [sec_export_mut_array]='a record or array cannot cross the C ABI boundary by value'
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"

@@ -606,6 +606,29 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         }
         return Some("rename it; keywords and built-in names cannot be reused".to_string());
     }
+    if lower.contains("object mode") {
+        if lower.contains("export task") {
+            return Some(
+                "remove `export` for the direct mode, or compile with `--emit-object` to emit a relocatable object file"
+                    .to_string(),
+            );
+        }
+        return Some(
+            "compile with `--emit-object` to emit a relocatable object file that the system linker resolves (on win-x64 you can also name the DLL: `foreign \"dll\" task ...`)"
+                .to_string(),
+        );
+    }
+    if lower.contains("cannot cross the c abi boundary by value") {
+        return Some(
+            "pass a `pointer` plus an explicit length (or `pointer[Record]`) instead".to_string(),
+        );
+    }
+    if lower.contains("task-pointer callbacks across the c abi boundary") {
+        return Some(
+            "pass an opaque `pointer` and call back from C; callbacks need the generated trampoline of a later phase"
+                .to_string(),
+        );
+    }
     if lower.contains("source file exceeds") {
         return Some("split the program into smaller source files".to_string());
     }

@@ -1,0 +1,7 @@
+# Z01: A `mut` array by value cannot cross the C boundary; pass a pointer.
+export task bad(mut a: integer[4]) -> integer
+    give a[0]
+end
+
+task main()
+end

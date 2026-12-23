@@ -222,9 +222,16 @@ fn compile_inner(
                 "foreign tasks are only available on the win-x64 target",
             ));
         }
+        let Some(dll) = f.dll.as_ref() else {
+            return Err(format_error(
+                source,
+                f.span,
+                "`foreign task` without a DLL resolves through the system linker; it is only valid in object mode",
+            ));
+        };
         foreigns.insert(f.name.clone(), f.clone());
         foreign_imports
-            .entry(f.dll.clone())
+            .entry(dll.clone())
             .or_default()
             .insert(f.name.clone());
     }

@@ -1,0 +1,12 @@
+# Z01: ABI C v1 forbids records by value on the C boundary.
+record P
+    x: integer
+    y: integer
+end
+
+export task bad(p: P) -> integer
+    give p.x
+end
+
+task main()
+end

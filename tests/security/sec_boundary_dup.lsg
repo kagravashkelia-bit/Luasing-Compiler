@@ -1,0 +1,9 @@
+# Z01: An exported task and a foreign task cannot share one symbol name.
+foreign task c_add(a: integer) -> integer
+
+export task c_add(a: integer) -> integer
+    give a
+end
+
+task main()
+end

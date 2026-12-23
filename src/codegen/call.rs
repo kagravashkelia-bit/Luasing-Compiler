@@ -329,7 +329,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.store_arg(i);
             }
             self.load_arg_regs(args.len());
-            let dll = f.dll.clone();
+            let dll = match f.dll.as_ref() {
+                Some(d) => d.clone(),
+                None => {
+                    return Err(self.c.err(
+                        f.span,
+                        "`foreign task` without a DLL resolves through the system linker; it is only valid in object mode",
+                    ))
+                }
+            };
             let fname = f.name.clone();
             let iat = crate::pe::iat_label(&dll, &fname);
             self.c.asm.call_import(&iat);

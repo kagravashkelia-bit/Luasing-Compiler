@@ -1,0 +1,9 @@
+# Z01: `export task` requires object mode; the direct mode writes a
+# self-contained executable and rejects the exported boundary marker.
+export task luasing_add(a: integer, b: integer) -> integer
+    give a + b
+end
+
+task main()
+    say(luasing_add(1, 2))
+end

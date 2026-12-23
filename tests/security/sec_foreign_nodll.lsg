@@ -1,0 +1,8 @@
+# Z01: `foreign task` without a DLL is an external symbol the linker
+# resolves; only object mode can emit one.
+foreign task c_add(a: integer, b: integer) -> integer
+
+task main()
+    make r: integer = c_add(1, 2)
+    say(r)
+end

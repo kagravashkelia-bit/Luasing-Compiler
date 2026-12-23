@@ -1,0 +1,8 @@
+# Z01: callback (task-pointer) parameters on a foreign task are rejected
+# until the trampoline phase.
+foreign task call_me(f: task(integer) -> integer) -> integer
+
+task main()
+    make r: integer = call_me(null)
+    say(r)
+end

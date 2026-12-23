@@ -138,7 +138,10 @@ pub struct Program {
 /// An external DLL function declaration (win-x64).
 #[derive(Clone, Debug)]
 pub struct ForeignItem {
-    pub dll: String,
+    /// `Some("user32.dll")` for `foreign "dll" task ...` (Windows DLL
+    /// import). `None` for `foreign task ...`: an external symbol resolved
+    /// by the linker, valid only in object mode.
+    pub dll: Option<String>,
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Type,
@@ -218,6 +221,9 @@ pub struct Function {
     /// True for a standard-library helper injected by the parser. Unused
     /// prelude helpers are not emitted, so small programs stay small.
     pub from_prelude: bool,
+    /// True for `export task ...`: a global C-ABI symbol visible to C, C++
+    /// and assembly. Valid only in object mode.
+    pub exported: bool,
 }
 
 #[derive(Clone, Debug)]
