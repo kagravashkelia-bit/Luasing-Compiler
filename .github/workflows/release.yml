@@ -291,10 +291,10 @@ jobs:
 
           | Asset | Platform | Requirements |
           |---|---|---|
-          | \`lsgc-$version-windows-x86_64.exe\` | Windows x86-64 | Windows 10+ (Windows 7/8 need UCRT update KB2999226); imports only system/UCRT DLLs |
-          | \`lsgc-$version-windows-arm64.exe\` | Windows ARM64 | Windows 10+ (Windows 7/8 need UCRT update KB2999226); imports only system/UCRT DLLs |
-          | \`lsgc-$version-linux-x86_64\` | Linux x86-64 | static musl binary, no runtime dependencies |
-          | \`lsgc-$version-linux-arm64\` | Linux ARM64 | static musl binary, no runtime dependencies |
+          | \`lsgc-$version-windows-x86_64.exe\` | Windows x86-64 | Windows 10 or newer; static CRT, imports only \`KERNEL32.dll\`, \`ntdll.dll\`, \`bcryptprimitives.dll\` and \`api-ms-win-core-synch-l1-2-0.dll\` (no VCRUNTIME140, no UCRT) |
+          | \`lsgc-$version-windows-arm64.exe\` | Windows 11 on ARM64 | same static CRT and same four imports as the x86-64 asset |
+          | \`lsgc-$version-linux-x86_64\` | Linux x86-64 | static musl binary, no runtime dependencies; run \`chmod +x\` after downloading |
+          | \`lsgc-$version-linux-arm64\` | Linux ARM64 | static musl binary, no runtime dependencies; run \`chmod +x\` after downloading |
 
           Every asset is the \`lsgc\` compiler. It runs natively on the platform named in
           the table and targets \`win-x64\`, \`linux-x64\` and \`uefi-x64\` (x86-64 code);

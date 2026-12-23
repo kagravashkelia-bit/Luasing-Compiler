@@ -307,3 +307,50 @@ inside the 32 KiB Windows command-line limit.
 **Verified.** Linux suite 513 passed / 0 failed; Windows suite 466 passed /
 0 failed; `cargo test --release` 25 + 1 passed. All probes re-run on Linux
 x86-64 (WSL, release build).
+
+---
+
+## W07 [E] Docs and runners stale after the static CRT switch
+
+**Symptom.** The README Download table and the release-notes template still
+told Windows 7/8 users to install UCRT update KB2999226 and said the assets
+import `api-ms-win-crt-*` "when used"; the published `.exe` files import no
+UCRT at all (checked: `KERNEL32.dll`, `ntdll.dll`, `bcryptprimitives.dll`,
+`api-ms-win-core-synch-l1-2-0.dll`), and the "same as above" row for
+`windows-arm64.exe` implied a Windows 7/8 ARM64 that does not exist. The
+Linux download instructions lacked `chmod +x`. `tests/run_tests.ps1`
+resolved a relative `LSGC` against the repository root (after
+`Set-Location $root`) instead of the invocation directory, and a missing
+`LSGC` silently fell back to the next candidate, so the suite could test a
+different compiler than requested. Both runner headers described the old
+behaviour, and the README placed the Go/Python benchmark references in
+`tests/bench` while they live in `eval/<bench>/{lsg,c,go,py}`.
+
+**Fix.**
+
+- README Download table: the two `.exe` rows now say Windows 10+ (Windows 11
+  on ARM64 for the arm64 asset), static CRT, the exact four imports, no
+  VCRUNTIME140 and no UCRT; the Linux rows say `chmod +x`; the verify
+  snippet and the Quick start show the Linux `chmod +x` and a Linux compile
+  example.
+- `release.yml` notes template: same corrections (no KB2999226, no UCRT,
+  `chmod +x` for Linux assets, no fictional Windows 7/8 ARM64).
+- `tests/run_tests.ps1`: captures the invocation directory before
+  `Set-Location`, resolves a relative `LSGC` against it, and exits with code
+  2 with `LSGC=<value> was not found (resolved to <path>)` when the given
+  file does not exist — no silent fallback. The Linux runner already resolved
+  relative `LSGC` against the invocation directory and now prints
+  `LSGC=<value> is not an executable file` instead of the generic message.
+- Both runner header comments rewritten to describe the current selection
+  and coverage (including the orphan guard and the QEMU/UEFI behaviour).
+- README: orphan-guard description updated to the relative-path rule from
+  W05; benchmark references moved to `eval/`.
+
+**Verified.** `LSGC=nope/nothere.exe` from the repo root: prints
+`LSGC=nope/nothere.exe was not found (resolved to
+C:\Users\tonyq\OneDrive\Escritorio\Luasing\nope\nothere.exe)` and exits 2.
+From `tests/` with `LSGC=..\target\release\lsgc.exe`: resolves to
+`C:\Users\tonyq\OneDrive\Escritorio\Luasing\target\release\lsgc.exe` and the
+full Windows suite passes 466 / 0. `grep -n "UCRT\|KB2999226\|api-ms-win-crt"` over README.md and release.yml
+matches only the new text that says no UCRT is needed (no KB2999226 mention
+remains).

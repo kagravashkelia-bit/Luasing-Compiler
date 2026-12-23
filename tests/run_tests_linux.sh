@@ -4,9 +4,17 @@
 # Usage (from anywhere):
 #   bash tests/run_tests_linux.sh
 #
-# Pass the compiler with LSGC=/path/to/lsgc; otherwise ./lsgc, then the
-# release binary under target/, then debug. Generated programs are executed
-# natively (run this script on Linux or WSL).
+# Compiler selection: LSGC (if set and executable, resolved against the
+# directory the script is invoked from and required to exist), then
+# target/release/lsgc(.exe), target/x86_64-pc-windows-gnu/release/lsgc.exe,
+# target/debug/lsgc(.exe), ./lsgc(.exe) under the repository root.
+#
+# Covers the language, trap, rejection and syntax tables, stdin/CRLF pipes,
+# triton parity, compiler-limit and long-argument CLI checks, uefi-x64
+# compiles and the orphan-test guard. Generated programs are executed
+# natively, so run this on Linux or in WSL; a Windows lsgc.exe can drive it
+# (paths go through wslpath), but the symlink and long-argument checks need
+# a native binary.
 set -u
 # Resolve the script to an absolute path before changing directory so the
 # orphan guard and relative invocations from another cwd work.
@@ -28,7 +36,11 @@ if [ -z "${LSGC:-}" ]; then
     done
 fi
 if [ -z "${LSGC:-}" ] || [ ! -x "$LSGC" ]; then
-    echo "lsgc not found; build it (cargo build --release) or set LSGC=..." >&2
+    if [ -n "${LSGC:-}" ]; then
+        echo "LSGC=$LSGC is not an executable file" >&2
+    else
+        echo "lsgc not found; build it (cargo build --release) or set LSGC=..." >&2
+    fi
     exit 2
 fi
 # Resolve a relative LSGC before changing to the repository root, so the

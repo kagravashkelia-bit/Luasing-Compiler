@@ -1,16 +1,24 @@
-# run_tests.ps1 - Luasing (lsgc) test suite.
+# run_tests.ps1 - Luasing (lsgc) test suite for the win-x64 target.
 #
-# Usage:
+# Usage (from anywhere):
 #   powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
 #
-# Requires lsgc.exe in the repo root (or the release binary) and, for the
-# bare-metal test, QEMU with edk2 firmware in C:\Program Files\qemu.
-# Generated programs and temporary data go in tests/out (cleared at startup).
+# Compiler selection: LSGC (if set, resolved against the directory the script
+# is invoked from and required to exist), then target\release\lsgc.exe,
+# target\x86_64-pc-windows-gnu\release\lsgc.exe, target\debug\lsgc.exe and
+# .\lsgc.exe under the repository root.
+#
+# Covers the language, syntax, security and rejection tables, stdin/CRLF
+# pipes, vault, FFI, the attack audit, uefi-x64 compiles and, when QEMU with
+# edk2 firmware is installed in C:\Program Files\qemu, the bare-metal UEFI
+# boot. Generated programs and temporary data go in tests/out (cleared at
+# startup). The run ends with the orphan-test guard.
 $ErrorActionPreference = 'Continue'
 $lf = [string][char]10
+$invokeDir = (Get-Location).Path
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $scriptDir
-if (-not [System.IO.Path]::IsPathRooted($root)) { $root = Join-Path (Get-Location).Path $root }
+if (-not [System.IO.Path]::IsPathRooted($root)) { $root = Join-Path $invokeDir $root }
 $root = [System.IO.Path]::GetFullPath($root)
 $tests = Join-Path $root 'tests'
 $out = Join-Path $tests 'out'
@@ -21,8 +29,21 @@ $candidates = @(
     (Join-Path $root 'target\debug\lsgc.exe'),
     (Join-Path $root 'lsgc.exe')
 )
-if ($env:LSGC) { $candidates = @($env:LSGC) + $candidates }
-$lsgc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($env:LSGC) {
+    # Resolve a relative LSGC against the invocation directory (not the repo
+    # root we just changed into) and fail loudly when it does not exist:
+    # silently trying another compiler would test the wrong binary.
+    $given = $env:LSGC
+    if (-not [System.IO.Path]::IsPathRooted($given)) { $given = Join-Path $invokeDir $given }
+    $given = [System.IO.Path]::GetFullPath($given)
+    if (-not (Test-Path -LiteralPath $given -PathType Leaf)) {
+        Write-Host "LSGC=$($env:LSGC) was not found (resolved to $given)" -ForegroundColor Red
+        exit 2
+    }
+    $lsgc = $given
+} else {
+    $lsgc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
 if (-not $lsgc) { Write-Host 'lsgc.exe not found; build with cargo build --release' -ForegroundColor Red; exit 2 }
 Write-Host "compiler: $lsgc"
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue

@@ -78,10 +78,10 @@ stripped), after the Linux and Windows suites passed on the same commit.
 
 | Asset (`lsgc-<version>-...`) | Runs on | Dependencies |
 |---|---|---|
-| `windows-x86_64.exe` | Windows x86-64 | Windows 10 or newer (Windows 7/8 need the UCRT update KB2999226). Static CRT: imports only Windows system DLLs such as `KERNEL32`, `ntdll`, `bcryptprimitives` and `api-ms-win-core-synch-*` (plus UCRT API sets `api-ms-win-crt-*` when used); no `VCRUNTIME140.dll` or other redistributable DLLs to ship. |
-| `windows-arm64.exe` | Windows on ARM64 | Same as above. |
-| `linux-x86_64` | Linux x86-64 | Static musl binary: no shared libraries and no glibc version requirement. |
-| `linux-arm64` | Linux ARM64 | Static musl binary: no shared libraries. |
+| `windows-x86_64.exe` | Windows x86-64 | Windows 10 or newer. No runtime to install: built with a static CRT, it imports only `KERNEL32.dll`, `ntdll.dll`, `bcryptprimitives.dll` and `api-ms-win-core-synch-l1-2-0.dll`. No `VCRUNTIME140.dll`, no UCRT (`api-ms-win-crt-*` / `ucrtbase`), no redistributable. |
+| `windows-arm64.exe` | Windows 11 on ARM64 | Same static CRT and the same four imports as the x86-64 asset. (Windows on ARM64 exists only from Windows 10 1709 / Windows 11; there is no Windows 7/8 ARM64.) |
+| `linux-x86_64` | Linux x86-64 | Static musl binary: no shared libraries and no glibc version requirement. Run `chmod +x lsgc-<version>-linux-x86_64` after downloading. |
+| `linux-arm64` | Linux ARM64 | Static musl binary: no shared libraries. Run `chmod +x lsgc-<version>-linux-arm64` after downloading. |
 
 Every asset is the `lsgc` compiler. It runs natively on the platform named in
 the table and emits x86-64 output for the `win-x64`, `linux-x64` and
@@ -94,6 +94,8 @@ running it:
 ```bash
 # Linux (in the directory with the downloaded assets)
 sha256sum -c SHA256SUMS.txt --ignore-missing
+chmod +x lsgc-*-linux-*
+./lsgc-0.3.1-linux-x86_64 --version
 ```
 
 ```powershell
@@ -117,6 +119,12 @@ With a downloaded release asset (Windows):
 ```powershell
 .\lsgc-0.3.1-windows-x86_64.exe hello.lsg -o hello.exe
 .\hello.exe
+```
+
+Or on Linux (after `chmod +x lsgc-0.3.1-linux-x86_64`):
+
+```bash
+./lsgc-0.3.1-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
 ```
 
 Or build from source (Rust 1.100.1, the toolchain CI and releases use):
@@ -863,15 +871,21 @@ compiler rejections, syntax tests, `--triton` parity against the golden
   compiles. A Windows `lsgc.exe` can drive it (paths are converted with
   `wslpath`), but the symlink and long-argument CLI checks need a native
   binary.
-- Both suites end with an orphan guard that compares each
-  `tests/lang|security|syntax/*.lsg` file against the actual keys of the test
-  tables plus an explicit list of directly-compiled tests (and, on Linux, an
-  exclusion list with the reason for each test that cannot run there). A test
-  file that no runner executes fails the suite; a mention in a comment does
-  not count.
+- Both suites end with an orphan guard that walks every `.lsg` under
+  `tests/` (except `tests/out/`) and matches it by its full path relative to
+  `tests/` against the referenced set: `lang/<key>` from the expected table,
+  `security/<key>` from the trap/rejection tables, `syntax/<key>` from the
+  syntax table, plus the explicit paths each runner compiles directly and an
+  exclusion list with the reason for every file that platform does not run
+  (on Linux `vault/*` and `attack/*` because the vault is win-x64 only, and
+  `bench/*` on both). A basename match in another directory never counts, and
+  a mention in a comment never counts: a test file no runner executes fails
+  the suite.
 - Test sources live under `tests/lang`, `tests/security`, `tests/syntax`,
-  `tests/uefi`, `tests/vault`, `tests/attack` and `tests/bench` (C, Go and
-  Python reference programs for benchmarks).
+  `tests/uefi`, `tests/vault`, `tests/attack` and `tests/bench` (the `.lsg`
+  benchmarks with their C baselines). The C, Go and Python reference programs
+  for the `collatz`, `sieve`, `wc` and `hello` benchmarks live under `eval/`
+  (`eval/<bench>/{lsg,c,go,py}`).
 
 ### Choosing the compiler
 
@@ -880,14 +894,18 @@ set. Otherwise they search, in this order:
 
 - `tests/run_tests.ps1`: `%LSGC%` (if set), `target\release\lsgc.exe`,
   `target\x86_64-pc-windows-gnu\release\lsgc.exe`, `target\debug\lsgc.exe`,
-  `lsgc.exe` in the repository root.
+  `lsgc.exe` in the repository root. When `%LSGC%` is set it must name an
+  existing file: a missing path fails the run with exit code 2 instead of
+  falling back to another compiler.
 - `tests/run_tests_linux.sh`: `$LSGC` (if set and executable), then
   `target/release/lsgc`, `target/release/lsgc.exe`,
   `target/x86_64-pc-windows-gnu/release/lsgc.exe`, `target/debug/lsgc`,
   `target/debug/lsgc.exe`, `lsgc`, `lsgc.exe`, all under the repository root.
 
 A relative `LSGC` is resolved against the directory the script is invoked
-from, before the script changes to the repository root. Run
+from, before the script changes to the repository root (both runners). If
+`LSGC` is set but does not name an existing file, both scripts fail with exit
+code 2 rather than silently trying another candidate. Run
 `cargo build --release` first (or set `LSGC=/path/to/lsgc`).
 
 ## Limitations
