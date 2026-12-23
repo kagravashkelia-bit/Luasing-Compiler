@@ -409,3 +409,105 @@ the new Stop-Tree helper and stable counts; the Linux suite passes 516 / 0
 with the added uefi-x64 FFI rejection checks. Neither workflow was executed
 on GitHub Actions in this environment — that is verified by the run linked in
 W09 once pushed.
+
+---
+
+## W09 Closing the pass
+
+Everything below was executed; nothing here is taken from a compile-only or
+static-only check unless it says so.
+
+### CI on the final HEAD
+
+- CI run `51233226176` on `main` (`2d6333e`, the final HEAD of this pass):
+  **success** — `linux` success, `windows` success.
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51233226176>
+- Earlier run on the version-bump commit `df148d1`: CI run `51231891461`
+  success (linux + windows),
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51231891461>.
+
+### Local suites (final HEAD)
+
+- `RUSTFLAGS="-D warnings" cargo build --release`: clean.
+- `cargo test --release`: 25 library + 1 binary test passed, 0 failed.
+- `bash tests/run_tests_linux.sh` (native `linux-x64` release compiler, WSL
+  Ubuntu, 6.18 kernel): **516 checks passed, 0 failed**.
+- `powershell -File tests/run_tests.ps1` (Windows, release `lsgc.exe`, QEMU
+  and EDK2 installed locally): **470 checks passed, 0 failed, 0 skipped**.
+  On the `windows-latest` runner (no QEMU) the two UEFI boot checks are
+  reported as SKIP: 468 passed, 0 failed, 2 skipped — that is the number the
+  Release run below reports.
+- README Status section carries these counts and says "checks".
+
+### Version and release
+
+- `Cargo.toml` version `0.3.2`; `lsgc --version` prints `lsgc 0.3.2`
+  (`cargo test` asserts it, and both runners now read the expected string
+  from `Cargo.toml` instead of hardcoding it).
+- Tag `v0.3.2` pushed; Release workflow run `51233239200`:
+  **success** — `version`, `linux-test`, `windows-test`, the four `build`
+  matrix jobs and `release` all succeeded.
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51233239200>
+- Published release: <https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.3.2>
+  with `lsgc-0.3.2-linux-x86_64`, `lsgc-0.3.2-linux-arm64`,
+  `lsgc-0.3.2-windows-x86_64.exe`, `lsgc-0.3.2-windows-arm64.exe` and
+  `SHA256SUMS.txt`.
+- The first attempt (run `51232516320`, commit `df148d1`) failed in the
+  Linux x86_64 smoke step: `smoke_linux.sh` was passed the bare file name
+  `lsgc-0.3.2-linux-x86_64`, which bash looked up in `PATH` instead of the
+  working directory (the arm64 job passed because `qemu-aarch64` takes a
+  file argument). Fixed in `2d6333e` (prefix `./` for bare names, fail early
+  when the file is not executable), the tag was moved to that commit and the
+  re-run above is green. The tag had published nothing before, so no release
+  was left half-written.
+
+### Verification of the published v0.3.2 assets (done locally, after download)
+
+- `sha256sum -c SHA256SUMS.txt` (WSL): all four assets OK.
+- `python scripts/verify_asset.py`:
+  - `linux-x86_64`: ELF64 ET_DYN static PIE, no `PT_INTERP`, no `DT_NEEDED`
+    (1 012 320 bytes).
+  - `linux-arm64`: ELF64 ET_EXEC, no `PT_INTERP`, no `DT_NEEDED` (856 240
+    bytes).
+  - `windows-x86_64.exe`: imports `KERNEL32.dll`, `bcryptprimitives.dll`,
+    `ntdll.dll`, `api-ms-win-core-synch-l1-2-0.dll` (774 144 bytes).
+  - `windows-arm64.exe`: same four imports (704 000 bytes).
+- `bash scripts/smoke_linux.sh <asset> x86_64 0.3.2`: `--version` prints
+  `lsgc 0.3.2`, compiles a hello and it prints `hola` / `5`. The arm64 asset
+  reports an explicit SKIP locally (no `qemu-aarch64` in this WSL); on the
+  runner it was executed under `qemu-aarch64-static` in its build job.
+- The Windows x86_64 asset was smoke-tested by the workflow on
+  `windows-latest` (`smoke: OK windows-x86_64`).
+
+### What ran where
+
+| Check | Windows (local) | Linux (WSL local) | GitHub Actions |
+|---|---|---|---|
+| `cargo build --release` / `-D warnings` | run | run | run (both) |
+| `cargo test --release` | run | run | run (both) |
+| `tests/run_tests.ps1` | run, 470/0 (QEMU installed) | — | run on windows-latest, 468/0 + 2 UEFI SKIP |
+| `tests/run_tests_linux.sh` | — | run, 516/0 | run on ubuntu-latest, 516/0 |
+| `verify_asset.py` on v0.3.2 assets | run | run | run per asset in the build job |
+| `smoke_windows.ps1` | run (on v0.3.1 asset) | — | run on both Windows assets (arm64 SKIP) |
+| `smoke_linux.sh` | — | run (x86_64; arm64 SKIP) | run on x86_64; arm64 under qemu-aarch64 |
+| UEFI QEMU boot (`uefi_input`) | run, passed | not applicable | skipped on the runner (no QEMU) |
+| Windows arm64 asset executed | no | no | no (inspected only) |
+
+### Task summary
+
+| Task | State | Notes |
+|---|---|---|
+| W01 free-block capacity | done | trap 77 on all forged-capacity variants |
+| W02 free-list cycle | done | `next > current` in both walks, trap 77 |
+| W03 global arrays in `require_mut_array` | done | `read_line`, `to_file`, `split_into`, `to_text`, task args |
+| W04 release workflow verification | done | version gate, verify + smoke per asset, 4-asset assertion, idempotent publish |
+| W05 orphan guard | done | relative paths, all `tests/` folders, exclusions with reasons |
+| W06 diagnostics | done | bounded stderr, keyword/type help, `bytes[1]` hint, `say()`, enum member, `abs` trap site |
+| W07 docs/runner drift | done | CRT/UCRT wording, `chmod +x`, `LSGC` resolution, headers, `eval/` |
+| W08 CI hardening | done | minimal permissions, SHA-pinned actions, log artifacts, tree kill, stable counts, tag trigger |
+| W09 closing | done | CI green, release 0.3.2 published and verified |
+
+Known limits left documented as such: Windows arm64 asset is inspected but
+never executed (no runner can run it); the UEFI boot test needs QEMU/EDK2
+and is skipped on `windows-latest`; a forged header with a plausible
+in-arena capacity remains undetectable without a side table (README).
