@@ -48,8 +48,10 @@ Verified for Luasing 0.3.3:
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
   Release workflow only, so a tag does not run the suites twice), builds
-  with `RUSTFLAGS=-D warnings` and verifies the exact commit SHA; both jobs
-  are green on the current HEAD. The workflow has `contents: read` only,
+  with `RUSTFLAGS=-D warnings` and verifies the exact commit SHA. The two
+  jobs are green on `aef26e8` (v0.3.3, run
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250035581>).
+  The workflow has `contents: read` only,
   installs the exact toolchain with `rustup` directly (no third-party
   actions: the only `uses:` steps are GitHub's own `actions/upload-artifact`
   and `actions/download-artifact`, pinned by commit SHA, v7.0.2 and v8.0.2
@@ -80,9 +82,15 @@ Verified for Luasing 0.3.3:
   group serialises re-runs of the same tag without cancelling one in flight.
   The workflow itself is read-only; only the `release` job gets
   `contents: write`, and its test jobs upload their suite logs as artifacts
-  on every outcome. The re-run (`--clobber`) path has not been exercised by a
-  CI run yet: it is verified by reading the script until the next tag is
-  re-run.
+  on every outcome. The first run for v0.3.3
+  (<https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250699221>)
+  went through `gh release create`; the re-run (`--clobber`) path has not
+  been exercised by a CI run yet and is verified by reading the script until
+  the workflow is re-run for a published tag.
+- The published v0.3.3 release
+  (<https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.3.3>)
+  holds the four assets and `SHA256SUMS.txt`; they were downloaded and
+  checked locally (see [X pass fixes](#x-pass-fixes-033)).
 - Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
   Windows suite on real Windows, both locally and on CI. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
@@ -1237,6 +1245,51 @@ Verified: new rejections `tests/security/sec_field_array.lsg`,
 `sec_abs_args.lsg`, `sec_call_many_args.lsg`, the updated
 `sec_record_mutual_value.lsg` and a control-character `--target=` check in
 both runners. Linux suite 551 checks, Windows suite 502 checks, all passing.
+
+### X08 — closing the pass
+
+- Version `0.3.3` in `Cargo.toml` / `Cargo.lock`; `lsgc --version` prints
+  `lsgc 0.3.3`; `cargo test --release` 25 + 1 passed; `cargo build --release`
+  clean with `RUSTFLAGS=-D warnings`.
+- Local suites: Linux 551 checks, 0 failed (WSL, native `linux-x64` build);
+  Windows 502 checks, 0 failed, 0 skipped (QEMU/EDK2 installed locally).
+- CI on `aef26e8`: run
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250035581>
+  — `linux` and `windows` jobs both success.
+- Release on tag `v0.3.3` (`aef26e8`): run
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250699221>
+  — `version`, `linux-test`, `windows-test`, all four `build` jobs and
+  `release` succeeded. Published release:
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.3.3>
+  with `lsgc-0.3.3-linux-x86_64`, `lsgc-0.3.3-linux-arm64`,
+  `lsgc-0.3.3-windows-x86_64.exe`, `lsgc-0.3.3-windows-arm64.exe` and
+  `SHA256SUMS.txt`.
+- The linux-arm64 build job carries no `qemu-user-static unavailable…`
+  annotation any more (0 annotations), and `scripts/smoke_linux.sh` fails
+  instead of skipping when no qemu is present, so its success means the
+  arm64 asset was executed under qemu in that run. The job log itself was not
+  readable without repository admin rights from this session, so the exact
+  `smoke: OK arm64 (under qemu-…)` line was not quoted here.
+- Downloaded the v0.3.3 assets and verified locally: `sha256sum -c
+  SHA256SUMS.txt` 4/4 OK; `scripts/verify_asset.py` OK on all four (Windows
+  x86-64 and arm64 import only `KERNEL32.dll`, `bcryptprimitives.dll`,
+  `ntdll.dll`, `api-ms-win-core-synch-l1-2-0.dll`, no delay-imports; Linux
+  x86-64 `ET_DYN` static PIE and arm64 `ET_EXEC`, both without `PT_INTERP` or
+  `DT_NEEDED`); `scripts/smoke_linux.sh` on the x86-64 asset prints `smoke: OK
+  x86_64 (native)` with `lsgc 0.3.3`; `scripts/smoke_windows.ps1` on the
+  x86-64 asset prints `smoke: OK windows-x86_64`.
+- Task summary: X01–X08 done. What ran where: Linux suite ran locally (WSL)
+  and in CI; Windows suite ran locally and in CI; the Release workflow built
+  and smoke-tested the Linux x86-64 asset natively and the Linux arm64 asset
+  under qemu on the runner; **not executed anywhere**: the windows-arm64 asset
+  (inspected statically only, in CI and locally) and the linux-arm64 asset on
+  real arm64 hardware; UEFI QEMU boot ran locally only (the runner has no
+  QEMU/EDK2, so those two checks are SKIPs there); the release re-run with
+  `--clobber` was not exercised by a CI run.
+- SonarQube Cloud workflow (`.github/workflows/sonar.yml`, added in a separate
+  commit `4001f8b`): run 51250035567 on `aef26e8` failed in the scan step —
+  the `SONAR_TOKEN` secret and the GitHub-Actions analysis switch in
+  SonarCloud are set up by hand in GitHub/SonarCloud, outside this pass.
 
 ## Limitations
 
