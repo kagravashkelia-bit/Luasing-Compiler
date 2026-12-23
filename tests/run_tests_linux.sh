@@ -8,7 +8,11 @@
 # release binary under target/, then debug. Generated programs are executed
 # natively (run this script on Linux or WSL).
 set -u
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# Resolve the script to an absolute path before changing directory so the
+# orphan guard and relative invocations from another cwd work.
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+script_path="$script_dir/$(basename "$0")"
+root="$(cd "$script_dir/.." && pwd)"
 tests="$root/tests"
 out="$tests/out/linux"
 pass=0
@@ -162,6 +166,7 @@ declare -A expected=(
     [stack_align]='3|v=3|532'
     [features_doc]='7|a=3|5|two'
     [records_extra]='9|true|258|1|2|1'
+    [record_mutual]='10|20|10|16|16|4|20|3'
     [record_local_frame]='7|42'
     [enum_extra]='20|blue'
     [heap_more]='true|0|true|true|true|55|true|55|true|1'
@@ -245,6 +250,7 @@ declare -A traps=(
     [sec_free_only]=77 [sec_bad_capacity]=77
     [sec_zero_capacity]=77 [sec_zero_capacity_realloc]=77
     [sec_forged_free]=77
+    [sec_forged_alloc]=77 [sec_forged_alloc_small]=77 [sec_forged_realloc]=77
 )
 for name in "${!traps[@]}"; do
     if ! compile "$tests/security/$name.lsg" "$out/$name"; then
@@ -349,6 +355,13 @@ declare -A rejects=(
     [sec_real_underflow]='real literal underflows (out of range)'
     [sec_temp_assign]='cannot assign to a field of a temporary value'
     [sec_unicode_ident]='identifiers are ASCII only'
+    [sec_record_mutual_value]="type 'B' is defined later; move its declaration above"
+    [sec_record_forward_value]="type 'B' is defined later; move its declaration above"
+    [sec_local_builtin_name]="a local name cannot be the builtin 'say'"
+    [sec_param_builtin_name]="a local name cannot be the builtin 'upper'"
+    [sec_read_line_buffer]='read_line needs a buffer of at least bytes[2]'
+    [sec_global_union_init]="initialize a union through its first field 'i'"
+    [sec_compound_bool_ptr]='compound assignment is not supported for this type'
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"
@@ -601,6 +614,17 @@ printf '())\nend\n' >>"$out/huge_name.lsg"
 lsgc_cli "$(hostpath "$out/huge_name.lsg")" --target linux-x64 -o "$(hostpath "$out/huge_name")" >"$out/.run.out" 2>"$out/.run.err"
 check "cli huge identifier exit 1" 1 "$?"
 check "cli huge identifier diagnostic under 2 KiB" ok "$([ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ] && echo ok || echo big)"
+# Linux caps one argv entry at 128 KiB (MAX_ARG_STRLEN), so the largest
+# option a process can actually receive is just under that. Without the
+# diagnostic cap this would print ~100 KiB to stderr.
+head -c 100000 /dev/zero | tr '\0' 'a' >"$out/big_option.txt"
+big_option="$(cat "$out/big_option.txt")"
+lsgc_cli "--target=$big_option" >"$out/.run.out" 2>"$out/.run.err"
+check "cli huge target value exit 2" 2 "$?"
+check "cli huge target value stderr under 2 KiB" ok "$([ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ] && echo ok || echo big)"
+lsgc_cli "--$big_option" >"$out/.run.out" 2>"$out/.run.err"
+check "cli huge unknown option exit 2" 2 "$?"
+check "cli huge unknown option stderr under 2 KiB" ok "$([ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ] && echo ok || echo big)"
 lsgc_cli "$(hostpath "$out/cli_hello.lsg")" --target=win-x64 "--output=$(hostpath "$out/cli_hello.exe")" >"$out/.run.out" 2>"$out/.run.err"
 check "cli --output= compiles" 0 "$?"
 cp examples/hola.lsg "$out/ext_win.lsg"
@@ -699,15 +723,26 @@ declare -A excluded_linux=(
     [lang/readpwd]='reads stdin; covered by the read_password pipe check'
     [lang/sleep_clamp]='Windows Sleep DWORD clamp test (Linux sleeps in real time)'
 )
+# Tests that are compiled by an explicit path instead of a table key.
+direct_linux=(
+    lang/constfold lang/fsenv lang/ptr_format lang/read_line lang/read_line_full
+    lang/triton_div security/fuzz_big_string security/fuzz_deep_call
+    security/fuzz_many_funcs syntax/a4_text_index_trap
+)
 orphans=0
 for f in "$tests"/lang/*.lsg "$tests"/security/*.lsg "$tests"/syntax/*.lsg; do
     rel="${f#"$tests"/}"
     name="${rel%.lsg}"
     base="$(basename "$name")"
-    if grep -qF "$rel" "$0" || grep -qF "[$base]=" "$0"; then
+    if [ -n "${expected[$base]:-}" ] || [ -n "${traps[$base]:-}" ] \
+        || [ -n "${rejects[$base]:-}" ] || [ -n "${syn[$base]:-}" ]; then
         continue
     fi
-    if [ -z "${excluded_linux[$name]:-}" ]; then
+    direct=0
+    for d in "${direct_linux[@]}"; do
+        if [ "$d" = "$name" ]; then direct=1; break; fi
+    done
+    if [ "$direct" = 0 ] && [ -z "${excluded_linux[$name]:-}" ]; then
         echo "  ORPHAN $rel is not run by any table and has no exclusion reason"
         orphans=$((orphans + 1))
     fi

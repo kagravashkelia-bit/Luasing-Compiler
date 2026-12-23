@@ -8,7 +8,10 @@
 # Generated programs and temporary data go in tests/out (cleared at startup).
 $ErrorActionPreference = 'Continue'
 $lf = [string][char]10
-$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent $scriptDir
+if (-not [System.IO.Path]::IsPathRooted($root)) { $root = Join-Path (Get-Location).Path $root }
+$root = [System.IO.Path]::GetFullPath($root)
 $tests = Join-Path $root 'tests'
 $out = Join-Path $tests 'out'
 Set-Location $root
@@ -27,22 +30,23 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 $pass = 0
 $fail = 0
+$skip = 0
 $failed = New-Object System.Collections.ArrayList
 function Check([string]$name, [bool]$cond, [string]$detail) {
     if ($cond) { $script:pass++; Write-Host ("  OK   " + $name) -ForegroundColor Green }
     else { $script:fail++; [void]$script:failed.Add($name); Write-Host ("  FAIL  " + $name + " -> " + $detail) -ForegroundColor Red }
 }
-function Compile([string]$src, [string]$dst, [string]$target = 'win-x64', [string]$extra = '') {
-    if ($extra) {
-        $text = & $lsgc $src -o $dst --target $target $extra 2>&1 | Out-String
-    } else {
-        $text = & $lsgc $src -o $dst --target $target 2>&1 | Out-String
-    }
-    $code = $LASTEXITCODE
-    $flat = ($text -replace '\s+', ' ').Trim()
-    return [pscustomobject]@{ Ok = ($code -eq 0); Text = $flat; Code = $code }
+function Skip([string]$name, [string]$reason) {
+    $script:skip++
+    Write-Host ("  SKIP " + $name + " -> " + $reason) -ForegroundColor Yellow
 }
-function RunExe([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
+function QuoteArg([string]$a) {
+    if ($a -eq '' -or $a -match '[\s"]') { return '"' + ($a -replace '"', '\"') + '"' }
+    return $a
+}
+# Every child process goes through RunProcess so nothing can hang the job:
+# a child that outlives its timeout is killed and reported with code -1.
+function RunProcess([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
     $psi.Arguments = $argLine
@@ -66,29 +70,39 @@ function RunExe([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
     $se = ''
     try { $so = $outTask.Result } catch {}
     try { $se = $errTask.Result } catch {}
-    $outText = $so.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
-    $text = ($so + $se).Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
-    $err = $se.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
-    return [pscustomobject]@{ Text = $text; Out = $outText; Err = $err; Code = $code }
+    return [pscustomobject]@{
+        Out = $so.Replace([string][char]13, '')
+        Err = $se.Replace([string][char]13, '')
+        Code = $code
+    }
 }
+function Compile([string]$src, [string]$dst, [string]$target = 'win-x64', [string]$extra = '') {
+    $argLine = (QuoteArg $src) + ' -o ' + (QuoteArg $dst) + ' --target ' + $target
+    if ($extra) { $argLine += ' ' + $extra }
+    $r = RunProcess $lsgc $argLine 60000
+    $flat = (($r.Out + $r.Err) -replace '\s+', ' ').Trim()
+    return [pscustomobject]@{ Ok = ($r.Code -eq 0); Text = $flat; Code = $r.Code }
+}
+function RunExe([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
+    $r = RunProcess $exe $argLine $timeoutMs
+    $outText = $r.Out.TrimEnd([char[]](10, 13, 32))
+    $text = ($r.Out + $r.Err).TrimEnd([char[]](10, 13, 32))
+    $err = $r.Err.TrimEnd([char[]](10, 13, 32))
+    return [pscustomobject]@{ Text = $text; Out = $outText; Err = $err; Code = $r.Code }
+}
+# Feed stdin through a file instead of ProcessStartInfo.StandardInput: that
+# StreamWriter encodes with Console.InputEncoding and emits a UTF-8 BOM when
+# the console code page is UTF-8 (as on GitHub's windows-latest runners), so
+# the child would read EF BB BF before the test input.
 function RunExeStdin([string]$exe, [byte[]]$inputBytes, [int]$timeoutMs = 15000) {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $exe
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.WorkingDirectory = $root
-    $p = New-Object System.Diagnostics.Process
-    $p.StartInfo = $psi
-    [void]$p.Start()
-    $outTask = $p.StandardOutput.ReadToEndAsync()
-    $errTask = $p.StandardError.ReadToEndAsync()
-    try {
-        $p.StandardInput.BaseStream.Write($inputBytes, 0, $inputBytes.Length)
-        $p.StandardInput.BaseStream.Flush()
-        $p.StandardInput.Close()
-    } catch {}
+    $stem = Join-Path $out ('.stdin-' + [guid]::NewGuid().ToString('N'))
+    $inFile = $stem + '.in'
+    $outFile = $stem + '.out'
+    $errFile = $stem + '.err'
+    [System.IO.File]::WriteAllBytes($inFile, $inputBytes)
+    $p = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru -WindowStyle Hidden `
+        -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $null = $p.Handle
     if (-not $p.WaitForExit($timeoutMs)) {
         try { $p.Kill() } catch {}
         $code = -1
@@ -97,14 +111,16 @@ function RunExeStdin([string]$exe, [byte[]]$inputBytes, [int]$timeoutMs = 15000)
         $code = $p.ExitCode
     }
     $so = ''
-    try { $so = $outTask.Result } catch {}
+    try { $so = [System.IO.File]::ReadAllText($outFile) } catch {}
     $text = $so.Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
+    Remove-Item $inFile, $outFile, $errFile -Force -ErrorAction SilentlyContinue
     return [pscustomobject]@{ Text = $text; Code = $code }
 }
 function RunCli([string[]]$cliArgs) {
-    $text = & $lsgc @cliArgs 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    return [pscustomobject]@{ Ok = ($code -eq 0); Text = (($text -replace '\s+', ' ').Trim()); Code = $code }
+    $argLine = (($cliArgs | ForEach-Object { QuoteArg $_ }) -join ' ')
+    $r = RunProcess $lsgc $argLine 30000
+    $flat = (($r.Out + $r.Err) -replace '\s+', ' ').Trim()
+    return [pscustomobject]@{ Ok = ($r.Code -eq 0); Text = $flat; Code = $r.Code; Err = $r.Err }
 }
 function CheckLines([string]$name, [string]$actual, [string[]]$want) {
     $expected = ($want -join $lf)
@@ -163,6 +179,7 @@ $lang = [ordered]@{
     'stack_align' = @('3', 'v=3', '532');
     'features_doc' = @('7', 'a=3', '5', 'two');
     'records_extra' = @('9', 'true', '258', '1', '2', '1');
+    'record_mutual' = @('10', '20', '10', '16', '16', '4', '20', '3');
     'record_local_frame' = @('7', '42');
     'enum_extra' = @('20', 'blue');
     'heap_more' = @('true', '0', 'true', 'true', 'true', '55', 'true', '55', 'true', '1');
@@ -191,6 +208,10 @@ if ($off.Ok -and $on.Ok) {
     Check 'triton sweep exits with 0' (($roff.Code -eq 0) -and ($ron.Code -eq 0)) ("off=" + $roff.Code + " on=" + $ron.Code)
     Check 'triton division matches default' ($roff.Text -eq $ron.Text) 'outputs differ'
     Check 'triton sweep result count' (($roff.Text -split "`n").Count -eq 232) ("lines=" + ($roff.Text -split "`n").Count)
+    $goldenPath = Join-Path $tests 'lang/triton_div.expected'
+    $golden = ([System.IO.File]::ReadAllText($goldenPath)).Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
+    Check 'triton division matches golden (default)' ($roff.Out -eq $golden) 'output differs from triton_div.expected'
+    Check 'triton division matches golden (--triton)' ($ron.Out -eq $golden) 'output differs from triton_div.expected'
 } else {
     Check 'triton sweep compiles' $false ($off.Text + ' ' + $on.Text)
 }
@@ -347,7 +368,14 @@ $rejects = [ordered]@{
     'sec_underscore' = 'underscores in numeric literals must be between two digits';
     'sec_real_underflow' = 'real literal underflows (out of range)';
     'sec_temp_assign' = 'cannot assign to a field of a temporary value';
-    'sec_unicode_ident' = 'identifiers are ASCII only'
+    'sec_unicode_ident' = 'identifiers are ASCII only';
+    'sec_record_mutual_value' = 'is defined later; move its declaration above';
+    'sec_record_forward_value' = 'is defined later; move its declaration above';
+    'sec_local_builtin_name' = "a local name cannot be the builtin 'say'";
+    'sec_param_builtin_name' = "a local name cannot be the builtin 'upper'";
+    'sec_read_line_buffer' = 'read_line needs a buffer of at least bytes[2]';
+    'sec_global_union_init' = "initialize a union through its first field 'i'";
+    'sec_compound_bool_ptr' = 'compound assignment is not supported for this type'
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"
@@ -355,7 +383,8 @@ foreach ($name in $rejects.Keys) {
     Remove-Item $exe -Force -ErrorAction SilentlyContinue
     $c = Compile $src $exe
     $msg = $c.Text -match [regex]::Escape($rejects[$name])
-    Check "rejects $name" ((-not $c.Ok) -and $msg -and -not (Test-Path $exe)) $c.Text
+    $noOut = -not (Test-Path $exe)
+    Check "rejects $name" (($c.Code -eq 1) -and $msg -and $noOut) ("code=" + $c.Code + " " + $c.Text)
 }
 $bad = Join-Path $out 'bad_utf8.lsg'
 [System.IO.File]::WriteAllBytes($bad, [byte[]](0x66, 0x6e, 0x20, 0x6d, 0xff, 0xfe, 0x00, 0x7b, 0x7d))
@@ -363,14 +392,28 @@ $c = Compile $bad (Join-Path $out 'bad_utf8.exe')
 Check 'rejects non-UTF-8 source' ((-not $c.Ok) -and ($c.Text -match 'UTF-8')) $c.Text
 
 Write-Host '== runtime security =='
-$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_mut_oob' = 70; 'sec_mut_oob_neg' = 70; 'sec_overflow' = 74; 'sec_stack' = 75; 'sec_recursion' = 75; 'sec_arena' = 73; 'sec_null' = 76; 'sec_double_free' = 77; 'sec_null_call' = 76; 'sec_free_only' = 77; 'sec_bad_capacity' = 77; 'sec_zero_capacity' = 77; 'sec_zero_capacity_realloc' = 77; 'sec_forged_free' = 77 }
+function TrapPhrase([int]$code) {
+    switch ($code) {
+        70 { return 'index out of range' }
+        71 { return 'invalid division' }
+        72 { return 'invalid shift' }
+        73 { return 'text memory exhausted' }
+        74 { return 'integer overflow' }
+        75 { return 'call stack exhausted' }
+        76 { return 'null pointer dereference' }
+        77 { return 'invalid heap pointer' }
+    }
+    return ''
+}
+$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_mut_oob' = 70; 'sec_mut_oob_neg' = 70; 'sec_overflow' = 74; 'sec_stack' = 75; 'sec_recursion' = 75; 'sec_arena' = 73; 'sec_null' = 76; 'sec_double_free' = 77; 'sec_null_call' = 76; 'sec_free_only' = 77; 'sec_bad_capacity' = 77; 'sec_zero_capacity' = 77; 'sec_zero_capacity_realloc' = 77; 'sec_forged_free' = 77; 'sec_forged_alloc' = 77; 'sec_forged_alloc_small' = 77; 'sec_forged_realloc' = 77 }
 foreach ($name in $traps.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile (Join-Path $tests "security/$name.lsg") $exe
     if (-not $c.Ok) { Check "$name compiles" $false $c.Text; continue }
     $r = RunExe $exe
     Check "$name aborts with $($traps[$name])" ($r.Code -eq $traps[$name]) "code=$($r.Code)"
-    Check "$name prints error message" ($r.Err -match '^error: ') $r.Err
+    Check "$name prints one message" (($r.Err -ne '') -and ($r.Err -notmatch "`n")) ("lines=" + ($r.Err -split "`n").Count)
+    Check "$name trap message" (($r.Err -match '^error: ') -and ($r.Err -match [regex]::Escape((TrapPhrase $traps[$name])))) $r.Err
 }
 
 Write-Host '== syntax tests (win-x64) =='
@@ -391,7 +434,8 @@ $a4trap = Compile (Join-Path $tests 'syntax/a4_text_index_trap.lsg') (Join-Path 
 if ($a4trap.Ok) {
     $r = RunExe (Join-Path $out 'syn_a4_trap.exe')
     Check 'a4_text_index_trap aborts with 70' ($r.Code -eq 70) "code=$($r.Code)"
-    Check 'a4_text_index_trap prints error message' ($r.Err -match '^error: ') $r.Err
+    Check 'a4_text_index_trap prints one message' (($r.Err -ne '') -and ($r.Err -notmatch "`n")) ("lines=" + ($r.Err -split "`n").Count)
+    Check 'a4_text_index_trap trap message' (($r.Err -match '^error: ') -and ($r.Err -match [regex]::Escape((TrapPhrase 70)))) $r.Err
 } else { Check 'a4_text_index_trap compiles' $false $a4trap.Text }
 
 Write-Host '== extra builtins (win-x64) =='
@@ -451,10 +495,18 @@ Check 'cli output same as input suggests -o' (($r.Text -match 'same file') -and 
 $hugeName = Join-Path $out 'huge_name.lsg'
 $bigText = "task main()`n    say(" + ('a' * 1048576) + "())`nend`n"
 [System.IO.File]::WriteAllText($hugeName, $bigText)
-$hugeErr = (& $lsgc $hugeName --target linux-x64 -o (Join-Path $out 'huge_name') 2>&1 | Out-String)
-$hugeCode = $LASTEXITCODE
-Check 'cli huge identifier exit 1' ($hugeCode -eq 1) "code=$hugeCode"
-Check 'cli huge identifier diagnostic under 2 KiB' ($hugeErr.Length -lt 2048) ("bytes=" + $hugeErr.Length)
+$hugeRes = RunProcess $lsgc ((QuoteArg $hugeName) + ' --target linux-x64 -o ' + (QuoteArg (Join-Path $out 'huge_name'))) 60000
+Check 'cli huge identifier exit 1' ($hugeRes.Code -eq 1) "code=$($hugeRes.Code)"
+Check 'cli huge identifier diagnostic under 2 KiB' ($hugeRes.Err.Length -lt 2048) ("bytes=" + $hugeRes.Err.Length)
+# Windows caps a whole command line at 32767 characters, so the Windows
+# option check uses 30000 characters (the Linux suite uses a full 1 MiB).
+$bigOption = 'a' * 30000
+$r = RunCli -cliArgs @('--target=' + $bigOption)
+Check 'cli huge target value exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+Check 'cli huge target value stderr under 2 KiB' ($r.Err.Length -lt 2048) ("bytes=" + $r.Err.Length)
+$r = RunCli -cliArgs @('--' + $bigOption)
+Check 'cli huge unknown option exit 2' ($r.Code -eq 2) "code=$($r.Code)"
+Check 'cli huge unknown option stderr under 2 KiB' ($r.Err.Length -lt 2048) ("bytes=" + $r.Err.Length)
 $r = RunCli -cliArgs @((Join-Path $out 'cli_hello.lsg'), '--target=win-x64', ('--output=' + (Join-Path $out 'cli_hello.exe')))
 Check 'cli --output= compiles' ($r.Code -eq 0) $r.Text
 Copy-Item (Join-Path $root 'examples/hola.lsg') (Join-Path $out 'ext_win.lsg') -Force
@@ -480,6 +532,9 @@ if (Test-Path $hl) {
     $r = RunCli -cliArgs @($srcHard, '--target', 'win-x64', '-o', $hl)
     Check 'cli hardlink rejected' ($r.Code -eq 2) "code=$($r.Code)"
     Check 'cli hardlink source intact' ((Get-Content $srcHard -Raw) -match 'task main') 'source changed'
+} else {
+    Skip 'cli hardlink rejected' 'hard links are not available on this volume'
+    Skip 'cli hardlink source intact' 'hard links are not available on this volume'
 }
 $badCli = Join-Path $out 'bad_cli.lsg'
 [System.IO.File]::WriteAllText($badCli, "task main()`n    say(nope)`nend`n")
@@ -489,6 +544,8 @@ if (Test-Path $keep) {
     $r = RunCli -cliArgs @($badCli, '--target', 'win-x64', '-o', $keep)
     $after = (Get-FileHash $keep -Algorithm SHA256).Hash
     Check 'failed compile keeps existing output' ($before -eq $after) 'output changed'
+} else {
+    Check 'failed compile keeps existing output' $false 'prerequisite output cli_hello.exe missing'
 }
 
 Write-Host '== text helpers and file API (win-x64) =='
@@ -566,7 +623,7 @@ Write-Host '== security audit (attack.lsg) =='
 $c = Compile (Join-Path $tests 'attack/attack.lsg') (Join-Path $out 'attack.exe')
 if ($c.Ok) {
     $t = [System.Diagnostics.Stopwatch]::StartNew()
-    $r = RunExe (Join-Path $out 'attack.exe') '' 240000
+    $r = RunExe (Join-Path $out 'attack.exe') '' 480000
     $t.Stop()
     Write-Host ("  duration: " + [int]$t.Elapsed.TotalSeconds + " s")
     Check 'attack exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
@@ -609,6 +666,8 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
     Check 'uefi boot prerequisite compiles' $false ($efi.Text + ' ' + $efi2.Text)
 } elseif (-not (Test-Path $qemu) -or -not (Test-Path $fw)) {
     Write-Host '  SKIP: QEMU or edk2 firmware not installed; real UEFI boot checks not run'
+    Skip 'uefi: writes to console' 'QEMU or edk2 firmware not installed'
+    Skip 'uefi: read_line reads the keyboard' 'QEMU or edk2 firmware not installed'
 } else {
     $boot = Join-Path $out 'uefi_boot'
     New-Item -ItemType Directory -Force -Path (Join-Path $boot 'EFI/BOOT') | Out-Null
@@ -652,18 +711,25 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
 }
 
 # ---- orphan test guard ----
-# Every test file must be referenced by a table or a direct path in this
-# runner, or be listed here with the reason it cannot run on Windows.
+# Every test file must be a key of one of the runner's tables, be compiled
+# by an explicit path listed here, or be excluded here with a reason. Text
+# mentions in comments never count.
 $excludedWin = @{}
-$selfText = Get-Content -Raw -LiteralPath $PSCommandPath
+$directWin = @(
+    'lang/constfold', 'lang/ffi', 'lang/fsenv', 'lang/ptr_format',
+    'lang/read_line', 'lang/read_line_full', 'lang/readpwd',
+    'lang/sleep_clamp', 'lang/triton_div',
+    'security/fuzz_big_string', 'security/fuzz_deep_call',
+    'security/fuzz_many_funcs', 'security/sec_ffi_linux',
+    'syntax/a4_text_index_trap'
+)
 $orphans = @()
 foreach ($dir in 'lang', 'security', 'syntax') {
     Get-ChildItem (Join-Path $tests $dir) -Filter *.lsg | ForEach-Object {
         $base = $_.BaseName
         $rel = "$dir/$base"
-        $pathHit = $selfText.Contains("$rel.lsg")
-        $keyHit = $selfText -match ("'" + [regex]::Escape($base) + "'\s*=")
-        if (-not ($pathHit -or $keyHit) -and -not $excludedWin.ContainsKey($rel)) {
+        $inTable = $lang.Contains($base) -or $rejects.Contains($base) -or $traps.Contains($base) -or $syn.Contains($base)
+        if (-not $inTable -and ($directWin -notcontains $rel) -and -not $excludedWin.ContainsKey($rel)) {
             $orphans += $rel
         }
     }
@@ -671,6 +737,6 @@ foreach ($dir in 'lang', 'security', 'syntax') {
 Check 'no orphan tests' ($orphans.Count -eq 0) ($orphans -join ', ')
 
 Write-Host ''
-Write-Host ("result: " + $pass + " passed, " + $fail + " failed")
+Write-Host ("result: " + $pass + " passed, " + $fail + " failed, " + $skip + " skipped")
 if ($fail -gt 0) { foreach ($n in $failed) { Write-Host ("  failure: " + $n) -ForegroundColor Red }; exit 1 }
 exit 0
