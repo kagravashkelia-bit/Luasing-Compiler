@@ -1,0 +1,11 @@
+# A task with a 'mut' parameter only fits a task pointer that spells 'mut'.
+task inc(mut x: integer)
+    x = x + 1
+end
+
+task main()
+    make f: task(integer) = inc
+    make v: integer = 41
+    f(v)
+    say(v)
+end

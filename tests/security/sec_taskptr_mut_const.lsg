@@ -1,0 +1,13 @@
+# A top-level 'const' array cannot reach a 'mut' array parameter through a
+# task pointer.
+task bump(mut a: integer[3])
+    a[1] = a[1] + 1
+end
+
+const TABLE: integer[3] = [10, 20, 30]
+
+task main()
+    make f: task(mut integer[3]) = bump
+    f(TABLE)
+    say(TABLE[1])
+end

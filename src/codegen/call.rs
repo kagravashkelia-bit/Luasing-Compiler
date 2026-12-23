@@ -288,7 +288,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             for (i, a) in args.iter().enumerate() {
                 let t = self.compile_expr(a)?;
-                if !Self::assignable(&t, &f.params[i].ty) {
+                if !Self::assignable_value(&t, &f.params[i].ty, a) {
                     return Err(self.c.err(
                         a.span(),
                         &format!(
@@ -373,7 +373,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             let t = self.compile_expr(a)?;
             let t = self.coerce_int_to_real(t, &sig.params[i]);
-            if !Self::assignable(&t, &sig.params[i]) {
+            if !Self::assignable_value(&t, &sig.params[i], a) {
                 return Err(self.c.err(
                     a.span(),
                     &format!(
@@ -439,7 +439,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     pub(crate) fn compile_indirect_call(
         &mut self,
         var: &VarInfo,
-        params: &[Type],
+        params: &[(Type, bool)],
         ret: &Type,
         args: &[Expr],
         span: Span,
@@ -460,15 +460,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.emit_null_check(Reg::Rax);
         self.push_reg(Reg::Rax, span)?;
         for (i, a) in args.iter().enumerate() {
-            if let Type::Struct(_, _) = params[i] {
+            let (pty, pmut) = &params[i];
+            if let Type::Struct(_, _) = pty {
                 let ty = self.record_source_addr(a)?;
-                if ty != params[i] {
+                if ty != *pty {
                     return Err(self.c.err(
                         a.span(),
                         &format!(
                             "argument {}: expected {} but got {}",
                             i + 1,
-                            params[i].name(),
+                            pty.name(),
                             ty.name()
                         ),
                     ));
@@ -476,18 +477,30 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.push_rax(a.span())?;
                 continue;
             }
+            // The `mut` flag of the signature decides how the argument
+            // travels, exactly as in a direct call: a `mut` scalar receives
+            // the address of a variable (the callee writes back through it)
+            // and a `mut` array must be a writable array.
+            if *pmut && !pty.is_array() {
+                self.compile_out_arg(a, pty, i)?;
+                self.push_rax(a.span())?;
+                continue;
+            }
             let t = self.compile_expr(a)?;
-            let t = self.coerce_int_to_real(t, &params[i]);
-            if !Self::assignable(&t, &params[i]) {
+            let t = self.coerce_int_to_real(t, pty);
+            if !Self::assignable_value(&t, pty, a) {
                 return Err(self.c.err(
                     a.span(),
                     &format!(
                         "argument {}: expected {} but got {}",
                         i + 1,
-                        params[i].name(),
+                        pty.name(),
                         t.name()
                     ),
                 ));
+            }
+            if t.is_array() {
+                self.require_array(a, "passing an array to a function", *pmut)?;
             }
             if t == Type::Real {
                 self.c.asm.movq_r_xmm(Reg::Rax, 0);
@@ -509,6 +522,23 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             None
         };
         self.call_reg_direct(Reg::Rax);
+        // Same write-back rule as a direct call: a pinned variable holds its
+        // live value in a register, so reload it from the slot the callee
+        // just wrote through the address we passed.
+        for i in 0..args.len() {
+            let (pty, pmut) = &params[i];
+            if !(*pmut && !pty.is_array()) {
+                continue;
+            }
+            if let Expr::Var(name, _) = &args[i] {
+                if let Some(var) = self.lookup(name) {
+                    if let (Some(r), false) = (var.reg, var.param_out) {
+                        let off = -(var.offset as i32);
+                        self.c.asm.mov_rm(r, Mem::base(Reg::Rbp, off));
+                    }
+                }
+            }
+        }
         if let Some(off) = ret_off {
             self.c
                 .asm
@@ -652,7 +682,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
-    pub(crate) fn require_mut_array(&mut self, arg: &Expr, what: &str) -> Result<(), String> {
+    /// Check that `arg` names an array (local, global or top-level `const`).
+    /// With `needs_mut` the array must also be writable: a `mut` parameter
+    /// or a builtin that stores into the buffer rejects a read-only
+    /// parameter and a `const` array. A read-only destination accepts any
+    /// array, so the read-only mode composes (a read-only parameter can be
+    /// passed on to another read-only parameter).
+    pub(crate) fn require_array(
+        &mut self,
+        arg: &Expr,
+        what: &str,
+        needs_mut: bool,
+    ) -> Result<(), String> {
         let name = match arg {
             Expr::Var(n, _) => n,
             _ => return Err(self.c.err(arg.span(), "an array variable is required")),
@@ -677,11 +718,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if !var.ty.is_array() {
             return Err(self.c.err(arg.span(), "an array is required"));
         }
-        if !var.mutable {
+        if needs_mut && !var.mutable {
             return Err(self
                 .c
                 .err(arg.span(), &format!("{} requires a mutable array", what)));
         }
         Ok(())
+    }
+
+    pub(crate) fn require_mut_array(&mut self, arg: &Expr, what: &str) -> Result<(), String> {
+        self.require_array(arg, what, true)
     }
 }

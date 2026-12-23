@@ -1,0 +1,13 @@
+# A task that writes through its parameter is not accepted where a
+# read-only task pointer is expected.
+task inc(mut x: integer)
+    x = x + 1
+end
+
+task apply(f: task(integer), v: integer) -> integer
+    give v
+end
+
+task main()
+    say(apply(inc, 5))
+end

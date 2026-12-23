@@ -347,6 +347,21 @@ struct FnSig {
     span: Span,
 }
 
+impl FnSig {
+    /// The task-pointer type of this task, with the `mut` flag of every
+    /// parameter folded into the parameter type.
+    fn fn_ty(&self) -> Type {
+        Type::Fn(
+            self.params
+                .iter()
+                .cloned()
+                .zip(self.mut_params.iter().copied())
+                .collect(),
+            Box::new(self.ret.clone()),
+        )
+    }
+}
+
 #[derive(Clone)]
 struct GlobalVar {
     ty: Type,

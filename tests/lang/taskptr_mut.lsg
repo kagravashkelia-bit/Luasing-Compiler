@@ -1,0 +1,23 @@
+# A task pointer carries the 'mut' flags of its parameters, so a 'mut'
+# scalar receives the caller's address and writes back, and a 'mut' array
+# is written in place -- exactly like a direct call.
+task inc(mut x: integer)
+    x = x + 1
+end
+
+task bump(mut a: integer[3])
+    a[1] = a[1] + 1
+end
+
+task main()
+    make f: task(mut integer) = inc
+    make v: integer = 41
+    f(v)
+    say(v)
+    make g: task(mut integer[3]) = bump
+    make t: integer[3] = [1, 2, 3]
+    g(t)
+    say(t[1])
+    make empty: task(mut integer) = null
+    say(empty == null)
+end

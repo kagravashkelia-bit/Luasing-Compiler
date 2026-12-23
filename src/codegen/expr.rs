@@ -35,9 +35,20 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
 
     /// Pointer types are mutually compatible (like C's `void *` conversions),
     /// so any pointer expression can initialize or be returned as any pointer
-    /// type. All other types must match exactly.
+    /// type. Task pointers are not: the `mut` flags of their parameters are
+    /// part of the type, because a `mut` scalar parameter receives an address
+    /// and writes back through it. A task pointer only matches the exact same
+    /// signature; converting to or from `pointer` needs an explicit cast. All
+    /// other types must match exactly.
     pub(crate) fn assignable(actual: &Type, expected: &Type) -> bool {
-        actual == expected || (actual.is_pointer_like() && expected.is_pointer_like())
+        actual == expected || matches!((actual, expected), (Type::Ptr(_), Type::Ptr(_)))
+    }
+
+    /// `assignable` plus the `null` literal: it is typed as a raw `pointer`,
+    /// and it initializes, returns or is passed as any task-pointer type.
+    pub(crate) fn assignable_value(actual: &Type, expected: &Type, value: &Expr) -> bool {
+        Self::assignable(actual, expected)
+            || (matches!(value, Expr::Null(..)) && expected.is_pointer_like())
     }
 
     pub(crate) fn expect_assignable(
@@ -46,8 +57,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         expected: &Type,
         span: Span,
         what: &str,
+        value: &Expr,
     ) -> Result<(), String> {
-        if Self::assignable(actual, expected) {
+        if Self::assignable_value(actual, expected, value) {
             return Ok(());
         }
         self.expect_type(actual, expected, span, what)
@@ -194,7 +206,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         }
                         let label = sig.label.clone();
                         self.c.asm.lea(Reg::Rax, Mem::rip(&label));
-                        return Ok(Type::Fn(sig.params.clone(), Box::new(sig.ret.clone())));
+                        return Ok(sig.fn_ty());
                     }
                     return self.compile_const_value(name, *span);
                 };
@@ -612,7 +624,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         Some(g.ty.clone())
                     }
                 } else if let Some(sig) = self.c.funcs.get(name) {
-                    Some(Type::Fn(sig.params.clone(), Box::new(sig.ret.clone())))
+                    Some(sig.fn_ty())
                 } else {
                     self.c.consts.get(name).and_then(|c| match c.ty {
                         Type::IntArray(_) => None,

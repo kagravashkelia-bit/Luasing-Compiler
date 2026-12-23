@@ -197,7 +197,7 @@ fn patch_record_size(t: &mut Type, name: &str, size: usize) {
     match t {
         Type::Ptr(inner) => patch_record_size(inner, name, size),
         Type::Fn(params, ret) => {
-            for p in params {
+            for (p, _) in params {
                 patch_record_size(p, name, size);
             }
             patch_record_size(ret, name, size);
@@ -222,7 +222,7 @@ fn resolve_type_sizes(
     match t {
         Type::Ptr(inner) => resolve_type_sizes(inner, records),
         Type::Fn(params, ret) => {
-            for p in params {
+            for (p, _) in params {
                 resolve_type_sizes(p, records);
             }
             resolve_type_sizes(ret, records);
@@ -394,7 +394,11 @@ fn type_tree_depth(t: &Type) -> usize {
     match t {
         Type::Ptr(inner) => 1 + type_tree_depth(inner),
         Type::Fn(params, ret) => {
-            let params = params.iter().map(type_tree_depth).max().unwrap_or(0);
+            let params = params
+                .iter()
+                .map(|(p, _)| type_tree_depth(p))
+                .max()
+                .unwrap_or(0);
             1 + params.max(type_tree_depth(ret))
         }
         _ => 1,
@@ -406,7 +410,11 @@ fn type_tree_size(t: &Type) -> usize {
     match t {
         Type::Ptr(inner) => 1 + type_tree_size(inner),
         Type::Fn(params, ret) => {
-            1 + params.iter().map(type_tree_size).sum::<usize>() + type_tree_size(ret)
+            1 + params
+                .iter()
+                .map(|(p, _)| type_tree_size(p))
+                .sum::<usize>()
+                + type_tree_size(ret)
         }
         _ => 1,
     }
@@ -1835,15 +1843,22 @@ impl<'a> Parser<'a> {
             let was_pointer_target = self.pointer_target;
             self.pointer_target = false;
             self.expect(TokenKind::LParen, "'(' after 'task' in a function type")?;
+            // `task(mut integer)` is the type of a task whose parameter is
+            // passed by address and written back to; `task(integer)` is the
+            // value-passing one. The flag is part of the type.
             let mut params = Vec::new();
             if !self.is(&TokenKind::RParen) {
                 loop {
                     let pspan = self.peek().span;
+                    let is_mut = self.eat(TokenKind::Mut);
                     let pty = self.ty()?;
                     if pty == Type::Void {
                         return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
                     }
-                    params.push(pty);
+                    if is_mut && matches!(pty, Type::Struct(_, _)) {
+                        return Err(self.err(pspan, "'mut' records are not supported"));
+                    }
+                    params.push((pty, is_mut));
                     if params.len() > MAX_PARAMS {
                         return Err(self.err(pspan, "at most 4 parameters per task type"));
                     }

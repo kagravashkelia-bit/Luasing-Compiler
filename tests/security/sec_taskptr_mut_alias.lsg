@@ -1,0 +1,14 @@
+# The 'mut' flag survives an alias: an alias of the read-only signature does
+# not accept a task that writes through its parameter.
+task bump(mut a: integer[3])
+    a[1] = a[1] + 1
+end
+
+alias F = task(integer[3])
+
+task main()
+    make f: F = bump
+    make t: integer[3] = [1, 2, 3]
+    f(t)
+    say(t[1])
+end

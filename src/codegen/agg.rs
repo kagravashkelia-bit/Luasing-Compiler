@@ -373,7 +373,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 vt
             };
             let want = elem.ptr_value_type();
-            self.expect_assignable(&vt, &want, value.span(), "assignment")?;
+            self.expect_assignable(&vt, &want, value.span(), "assignment", value)?;
             match elem {
                 Type::Byte | Type::Bool => {
                     self.pop_reg(Reg::Rdx, span)?;
@@ -652,7 +652,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         vt
                     };
                     let want = fd.ty.ptr_value_type();
-                    if expected.is_union && !Self::assignable(&vt, &want) {
+                    if expected.is_union && !Self::assignable_value(&vt, &want, arg) {
                         let first = &expected.fields[0];
                         return Err(self.c.err(
                             arg.span(),
@@ -663,7 +663,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                             ),
                         ));
                     }
-                    self.expect_assignable(&vt, &want, arg.span(), "record field")?;
+                    self.expect_assignable(&vt, &want, arg.span(), "record field", arg)?;
                     match fd.ty {
                         Type::Byte | Type::Bool => {
                             self.c
@@ -788,7 +788,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if op == AssignOp::Set {
             let t = self.compile_expr(value)?;
             let t = self.coerce_int_to_real(t, &g.ty);
-            self.expect_assignable(&t, &g.ty, value.span(), "assignment")?;
+            self.expect_assignable(&t, &g.ty, value.span(), "assignment", value)?;
             let label = g.label.clone();
             match g.ty {
                 Type::Real => {

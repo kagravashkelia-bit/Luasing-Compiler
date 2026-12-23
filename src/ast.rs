@@ -20,7 +20,12 @@ pub enum Type {
     /// `sizeof` work without a separate lookup table in every helper.
     Struct(String, usize),
     /// A function pointer type: `task(integer, text) -> boolean`.
-    Fn(Vec<Type>, Box<Type>),
+    /// Each parameter carries its `mut` flag, so `task(mut integer)` and
+    /// `task(integer)` are different types: the first passes the address of
+    /// a variable and writes back to it, the second passes the value. A
+    /// task with a `mut` parameter can only be stored in a pointer type that
+    /// spells the same `mut`.
+    Fn(Vec<(Type, bool)>, Box<Type>),
     /// A single raw byte (0..255), used as the element type of `pointer`.
     /// User declarations spell it `pointer` / `pointer[bytes]`; reading a
     /// byte pointer yields `integer`.
@@ -39,7 +44,16 @@ impl Type {
             Type::IntArray(n) => format!("integer[{n}]"),
             Type::Struct(name, _) => name.clone(),
             Type::Fn(params, ret) => {
-                let ps: Vec<String> = params.iter().map(|p| p.name()).collect();
+                let ps: Vec<String> = params
+                    .iter()
+                    .map(|(p, is_mut)| {
+                        if *is_mut {
+                            format!("mut {}", p.name())
+                        } else {
+                            p.name()
+                        }
+                    })
+                    .collect();
                 if **ret == Type::Void {
                     format!("task({})", ps.join(", "))
                 } else {

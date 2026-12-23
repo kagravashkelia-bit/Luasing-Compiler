@@ -1,0 +1,12 @@
+# A local 'const' array cannot reach a 'mut' array parameter through a task
+# pointer either.
+task bump(mut a: integer[3])
+    a[1] = a[1] + 1
+end
+
+task main()
+    const t: integer[3] = [1, 2, 3]
+    make f: task(mut integer[3]) = bump
+    f(t)
+    say(t[1])
+end

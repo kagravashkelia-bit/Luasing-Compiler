@@ -27,6 +27,7 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 - [Runtime traps](#runtime-traps)
 - [Builtins](#builtins)
 - [Tests](#tests)
+- [X pass fixes (0.3.3)](#x-pass-fixes-033)
 - [Limitations](#limitations)
 - [License](#license)
 
@@ -568,8 +569,12 @@ arrays cannot be assigned as a whole (assign element by element).
   `pointer[Record]`, nested pointer types like `pointer[pointer[integer]]`, and
   pointers to task-pointer types.
 - `null` is the null pointer.
-- All pointer and task-pointer types are mutually assignable, like `void *`.
-  Integers are not implicitly pointers; use casts or `integer_to_pointer`.
+- Pointer types (`pointer[T]`) are mutually assignable, like `void *`, and
+  `null` initializes any pointer or task-pointer. Task-pointer types are not
+  interchangeable: the `mut` flags are part of the signature (see
+  [Task pointers](#task-pointers)), so converting between a task pointer and
+  `pointer` needs an explicit cast. Integers are not implicitly pointers; use
+  casts or `integer_to_pointer`.
 - `&x` takes the address of a variable, array element, field, global, or `*p`.
   Taking the address of a scalar forces it out of registers/fold caches so
   later pointer stores are visible.
@@ -633,6 +638,34 @@ pointers can be assigned, passed, returned, compared with `null`, cast, and
 called with `f(args)`. Task-pointer parameters/returns follow the same 4-arg
 calling convention; record parameters/returns are copied/materialized like
 normal task calls.
+
+The `mut` flags of the parameters are part of the task-pointer type:
+`task(integer)` passes a value, while `task(mut integer)` passes the address
+of a variable and writes back through it, exactly like a direct call. A task
+with a `mut` parameter only fits a task pointer that spells the same `mut`;
+`null` fits any task-pointer type, and a task pointer is converted to or
+from `pointer` with an explicit cast (`inc as pointer`).
+
+```lsg
+task inc(mut x: integer)
+    x = x + 1
+end
+
+task main()
+    make f: task(mut integer) = inc
+    make v: integer = 41
+    f(v)
+    say(v)                       # 42
+    make bad: task(integer) = inc
+    # error: initializer: expected task(integer) but got task(mut integer)
+end
+```
+
+A call through a task pointer follows the same rules as a direct call: a
+`mut` scalar argument must be a variable or an array element (a literal is
+rejected), a `mut` array argument must be a writable array (`const` arrays
+and read-only parameters are rejected), and a read-only array parameter
+accepts any array.
 
 ## Heap and memory
 
@@ -917,6 +950,39 @@ from, before the script changes to the repository root (both runners). If
 `LSGC` is set but does not name an existing file, both scripts fail with exit
 code 2 rather than silently trying another candidate. Run
 `cargo build --release` first (or set `LSGC=/path/to/lsgc`).
+
+## X pass fixes (0.3.3)
+
+The X pass closed the tasks from the fifth audit of `e1174fe` (v0.3.2). Each
+entry says what was wrong, what changed, and how it was verified.
+
+### X01 — task-pointer types carry the `mut` flags of their parameters
+
+Before: `task(...)` did not encode the `mut` flag of a parameter. A task with
+a `mut` scalar parameter (`task inc(mut x: integer)`) could be stored in a
+`task(integer)` pointer, which is the read-only signature; calling it passed
+the value `41` where the callee expected an address and wrote through it, so
+a program with no casts and no raw pointers crashed with SIGSEGV (exit 139).
+The same hole let a `const` array or a read-only array parameter reach a
+`mut` array parameter through a task pointer, bypassing the check a direct
+call applies.
+
+Changed: `Type::Fn` stores `(type, mut?)` per parameter, so `task(mut
+integer)`, `task(mut integer[3])` and `task(mut bytes[64])` are distinct
+types; the task-type parser accepts `mut` before a parameter type; a task
+name used as a value produces the type with its `mut` flags; task-pointer
+assignment and arguments require the exact same signature (only pointers stay
+interchangeable, and `null` still fits any task pointer); a call through a
+task pointer applies the direct-call discipline (`mut` scalars go through the
+address-of path and write back, `mut` arrays must be writable, read-only
+arrays are not required to be). Converting a task pointer to or from
+`pointer` is an explicit cast.
+
+Verified: `tests/lang/taskptr_mut.lsg` (write-back through a `task(mut
+integer)` and a `task(mut integer[3])` pointer) and seven rejections
+`tests/security/sec_taskptr_mut_{scalar,const,readonly,localconst,alias,param,call}.lsg`,
+wired into both runners. Linux suite 526 checks, Windows suite 479 checks,
+`cargo test --release` 25+1, all passing.
 
 ## Limitations
 

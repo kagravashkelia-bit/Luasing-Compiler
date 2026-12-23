@@ -1,0 +1,10 @@
+# Calling a 'mut' task pointer with a literal has nowhere to write back to.
+task inc(mut x: integer)
+    x = x + 1
+end
+
+task main()
+    make f: task(mut integer) = inc
+    f(41)
+    say(0)
+end

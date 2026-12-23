@@ -1,0 +1,17 @@
+# A read-only array parameter cannot be re-passed through a task pointer to
+# a 'mut' array parameter.
+task bump(mut a: bytes[64])
+    a[0] = 66
+end
+
+task mid(y: bytes[64]) -> integer
+    make f: task(mut bytes[64]) = bump
+    f(y)
+    give y[0]
+end
+
+task main()
+    make b: bytes[64] = zero
+    b[0] = 65
+    say(mid(b))
+end

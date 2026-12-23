@@ -249,7 +249,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     let t = self.compile_expr(expr)?;
                     let ret = self.sig.ret.clone();
                     let t = self.coerce_int_to_real(t, &ret);
-                    self.expect_assignable(&t, &ret, expr.span(), "return value")?;
+                    self.expect_assignable(&t, &ret, expr.span(), "return value", expr)?;
                 }
                 let ep = self.epilogue.clone();
                 self.c.asm.jmp_label(&ep);
@@ -364,7 +364,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let final_ty = match ty {
             Some(expected) => {
                 let t = self.coerce_int_to_real(t, expected);
-                self.expect_assignable(&t, expected, value.span(), "initializer")?;
+                self.expect_assignable(&t, expected, value.span(), "initializer", value)?;
                 (*expected).clone()
             }
             None => t,
@@ -877,7 +877,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if op == AssignOp::Set {
             let t = self.compile_expr(value)?;
             let t = self.coerce_int_to_real(t, &var.ty);
-            self.expect_assignable(&t, &var.ty, value.span(), "assignment")?;
+            self.expect_assignable(&t, &var.ty, value.span(), "assignment", value)?;
             if var.ty == Type::Real {
                 self.store_real_var(&var, 0);
                 return Ok(());
