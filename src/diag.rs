@@ -208,17 +208,41 @@ pub const MAX_DIAGNOSTIC_BYTES: usize = 1024;
 /// words separated by spaces or newlines) cannot dump a megabyte to stderr.
 pub fn truncate_message(message: &str) -> String {
     let capped = truncate_long_words(message);
-    if capped.len() <= MAX_DIAGNOSTIC_BYTES {
-        return capped;
+    let sanitized = escape_control_chars(&capped);
+    if sanitized.len() <= MAX_DIAGNOSTIC_BYTES {
+        return sanitized;
     }
     let mut out = String::with_capacity(MAX_DIAGNOSTIC_BYTES);
-    for ch in capped.chars() {
+    for ch in sanitized.chars() {
         if out.len() + ch.len_utf8() + 3 > MAX_DIAGNOSTIC_BYTES {
             break;
         }
         out.push(ch);
     }
     out.push_str("...");
+    out
+}
+
+/// Escape every control character except the newline that multi-line
+/// diagnostics use. Option values, paths and OS error text echoed in a
+/// message must never reach the terminal raw: `--target=<ESC>[2J` would
+/// otherwise clear the screen (or worse) from a compiler argument. The
+/// source renderer already shows control characters as `\xNN`; this extends
+/// the same rule to everything else the CLI prints.
+fn escape_control_chars(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for c in message.chars() {
+        if c != '\n' && c.is_control() {
+            let cp = c as u32;
+            if cp <= 0xff {
+                out.push_str(&format!("\\x{:02x}", cp));
+            } else {
+                out.push_str(&format!("\\u{{{:x}}}", cp));
+            }
+        } else {
+            out.push(c);
+        }
+    }
     out
 }
 

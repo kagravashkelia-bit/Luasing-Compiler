@@ -1,0 +1,4 @@
+# Too many arguments names the callable.
+task main()
+    say(1, 2, 3, 4, 5)
+end

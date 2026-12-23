@@ -109,7 +109,7 @@ stripped), after the Linux and Windows suites passed on the same commit.
 | Asset (`lsgc-<version>-...`) | Runs on | Dependencies |
 |---|---|---|
 | `windows-x86_64.exe` | Windows x86-64 | Windows 10 or newer. No runtime to install: built with a static CRT, it imports only `KERNEL32.dll`, `ntdll.dll`, `bcryptprimitives.dll` and `api-ms-win-core-synch-l1-2-0.dll`. No `VCRUNTIME140.dll`, no UCRT (`api-ms-win-crt-*` / `ucrtbase`), no redistributable. |
-| `windows-arm64.exe` | Windows 11 on ARM64 | Same static CRT and the same four imports as the x86-64 asset. (Windows on ARM64 exists only from Windows 10 1709 / Windows 11; there is no Windows 7/8 ARM64.) |
+| `windows-arm64.exe` | Windows 11 on ARM64 | Same static CRT and the same four imports as the x86-64 asset. It has only been inspected statically, never executed: Windows 10 on ARM64 (1709+) is not claimed as tested. |
 | `linux-x86_64` | Linux x86-64 | Static musl binary: no shared libraries and no glibc version requirement. Run `chmod +x lsgc-<version>-linux-x86_64` after downloading. |
 | `linux-arm64` | Linux ARM64 | Static musl binary: no shared libraries. Run `chmod +x lsgc-<version>-linux-arm64` after downloading. |
 
@@ -1193,6 +1193,50 @@ a 3-block one (3 lines, no summary). Linux suite 542 checks, Windows suite
   and names the forged header inside a live payload as a third exit-0 case;
   the hard guarantee (never outside the arena, never a signal or a hang)
   still holds.
+
+### X07 — grouped cosmetics: diagnostics and wording
+
+- **Field access on a non-record.** `b.x` with a `bytes[64]` global and
+  `Nope.b` both said `unknown field base type`. The message now names the
+  base and the field: `cannot access `.x`: `b` is `bytes[64]`, which has no
+  fields`, `unknown name `Nope` in `Nope.b``, and the same for a task name,
+  a non-record pointer (`pointer[integer]` is not a pointer to a record) and
+  any other typed expression.
+- **`say` on an array** suggests `index the array or use
+  'len_bytes'/'to_text'` (`len` does not accept `bytes[N]`).
+- **Buffer builtins** (`read_line`, `read_password`, `read_file`,
+  `split_into`, `to_text`, ...) given a non-buffer argument now say
+  `argument 1 of read_line must be a bytes[N] buffer, not text` instead of a
+  generic "incompatible type".
+- **Singular/plural and names.** `abs()` says `abs expects 1 argument, got
+  0` (not "1 arguments"); `say(1,2,3,4,5)` says `say accepts at most 4
+  arguments per call` instead of a nameless message.
+- **Control characters in CLI arguments** are escaped as `\xNN` in every
+  message `truncate_message` touches, so `--target=<ESC>[2J<BEL>x` prints
+  `\x1b[2J\x07x` and never sends raw escapes to the terminal.
+- **Record value cycles.** `A` holding a `B` by value while `B` holds an `A`
+  by value (directly or through more records) reported `type 'B' is defined
+  later; move its declaration above`, advice that only moves the error to the
+  other record. A value cycle now reports the same message as a direct self
+  reference, `a record cannot contain itself by value; use pointer[A]`; a
+  plain forward reference with no cycle (`A` holds `B`, `B` holds an
+  `integer`) still reports "defined later".
+- **Docs.** The W-pass notes no longer say a mismatched tag stops the workflow
+  "before anything is built" (the `version` job gates `build`/`release`; the
+  two test jobs start in parallel); the Download table says the
+  windows-arm64 asset has only been inspected statically and claims nothing
+  for Windows 10 on ARM64; the log artifact names are the same in `ci.yml`
+  and `release.yml` (`linux-test-suite-log`, `windows-test-suite-log`).
+- Not changed on purpose: the success line `compiled ... -> ...` is not
+  truncated (it is stdout, not a diagnostic), and `dbghelp.dll` appearing as a
+  string in both `.exe` files is a dynamic load by the Rust runtime, not an
+  import.
+
+Verified: new rejections `tests/security/sec_field_array.lsg`,
+`sec_field_unknown.lsg`, `sec_say_array_hint.lsg`, `sec_read_line_text.lsg`,
+`sec_abs_args.lsg`, `sec_call_many_args.lsg`, the updated
+`sec_record_mutual_value.lsg` and a control-character `--target=` check in
+both runners. Linux suite 551 checks, Windows suite 502 checks, all passing.
 
 ## Limitations
 

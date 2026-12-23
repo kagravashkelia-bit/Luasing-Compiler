@@ -1,0 +1,4 @@
+# One argument is singular.
+task main()
+    say(abs())
+end

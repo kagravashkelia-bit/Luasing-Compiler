@@ -1,0 +1,4 @@
+# A field access on an unknown name says the name is unknown.
+task main()
+    say(Nope.b)
+end

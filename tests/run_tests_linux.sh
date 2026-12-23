@@ -381,7 +381,7 @@ declare -A rejects=(
     [sec_real_underflow]='real literal underflows (out of range)'
     [sec_temp_assign]='cannot assign to a field of a temporary value'
     [sec_unicode_ident]='identifiers are ASCII only'
-    [sec_record_mutual_value]="type 'B' is defined later; move its declaration above"
+    [sec_record_mutual_value]='a record cannot contain itself by value; use pointer[A]'
     [sec_record_forward_value]="type 'B' is defined later; move its declaration above"
     [sec_local_builtin_name]="a local name cannot be the builtin 'say'"
     [sec_param_builtin_name]="a local name cannot be the builtin 'upper'"
@@ -401,6 +401,12 @@ declare -A rejects=(
     [sec_readonly_to_mut]='passing an array to a function requires a mutable array'
     [sec_readonly_readline]='read_line requires a mutable array'
     [sec_const_array_to_mut]='passing an array to a function requires a mutable array'
+    [sec_field_array]='`b` is `bytes[64]`, which has no fields'
+    [sec_field_unknown]='unknown name `Nope` in `Nope.b`'
+    [sec_say_array_hint]="index the array or use 'len_bytes'/'to_text'"
+    [sec_read_line_text]='must be a bytes[N] buffer, not text'
+    [sec_abs_args]='abs expects 1 argument, got 0'
+    [sec_call_many_args]='say accepts at most 4 arguments per call'
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"
@@ -482,6 +488,13 @@ code=$?
 check 'three warnings exit 0' 0 "$code"
 check 'three warnings shown individually' 3 "$(grep -c '^warning: ' "$out/.run.err")"
 check 'three warnings no summary line' ok "$(grep -q 'more warnings' "$out/.run.err" && echo bad || echo ok)"
+# Control characters in a CLI argument are escaped, never written raw to
+# stderr (a terminal-escape injection through `--target=`).
+esc_target="$(printf '\033[2J\007x')"
+timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$esc_target" >"$out/.run.out" 2>"$out/.run.err"
+code=$?
+check 'control chars in --target= exit 2' 2 "$code"
+check 'control chars in --target= are escaped' ok "$(grep -qF '\x1b[2J\x07x' "$out/.run.err" && [ "$(tr -cd '\033\007' <"$out/.run.err" | wc -c | tr -d ' ')" = 0 ] && echo ok || echo bad)"
 # Giant CLI option values and paths must keep stderr under 2 KiB.
 long_target="$(printf 'x %.0s' $(seq 1 40000))"
 timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$long_target" >"$out/.run.out" 2>"$out/.run.err"

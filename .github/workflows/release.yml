@@ -108,7 +108,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: log-linux-test-suite
+          name: linux-test-suite-log
           path: linux-suite.log
           # Best effort: this step runs `if: always()`, so when the
           # suite died before writing its log the upload reports a
@@ -154,7 +154,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: log-windows-test-suite
+          name: windows-test-suite-log
           path: windows-suite.log
           # Best effort: this step runs `if: always()`, so when the
           # suite died before writing its log the upload reports a

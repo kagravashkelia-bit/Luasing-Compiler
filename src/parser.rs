@@ -1616,6 +1616,81 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// True when the record `target` (a record name predeclared in this file
+    /// that has not been parsed yet) reaches `current` through by-value
+    /// fields, directly or through other not-yet-defined records. Only the
+    /// tokens from the current position on are scanned: a record that is
+    /// already fully parsed cannot hold a by-value field of a record that is
+    /// still incomplete, because that reference was rejected when it was
+    /// parsed.
+    fn forward_value_cycle(&self, target: &str, current: &str) -> bool {
+        let toks = &self.tokens;
+        let token_text = |idx: usize| -> &'a str {
+            let sp = toks[idx].span;
+            let start = sp.start.min(self.source.len());
+            let end = sp.end.min(self.source.len());
+            &self.source[start..end]
+        };
+        // record name -> names it contains by value
+        let mut deps: std::collections::HashMap<String, std::collections::HashSet<String>> =
+            std::collections::HashMap::new();
+        let mut i = self.pos;
+        while i + 1 < toks.len() {
+            let kw = describe(&toks[i].kind);
+            if kw != "'record'" && kw != "'union'" {
+                i += 1;
+                continue;
+            }
+            let name = token_text(i + 1).to_string();
+            let mut set = std::collections::HashSet::new();
+            let mut depth = 0usize;
+            let mut j = i + 2;
+            while j < toks.len() {
+                let kind = &toks[j].kind;
+                if matches!(kind, TokenKind::End) && depth == 0 {
+                    break;
+                }
+                if matches!(kind, TokenKind::LParen | TokenKind::LBracket) {
+                    depth += 1;
+                } else if matches!(kind, TokenKind::RParen | TokenKind::RBracket) {
+                    depth = depth.saturating_sub(1);
+                } else if depth == 0 {
+                    // The field name is followed by ':' and is not a type.
+                    let field_name = matches!(
+                        toks.get(j + 1).map(|t| &t.kind),
+                        Some(TokenKind::Colon)
+                    );
+                    if !field_name {
+                        let txt = token_text(j);
+                        if self.predeclared_records.contains(txt) || txt == current {
+                            set.insert(txt.to_string());
+                        }
+                    }
+                }
+                j += 1;
+            }
+            deps.insert(name, set);
+            i = j + 1;
+        }
+        // Walk the by-value graph from `target`.
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut stack: Vec<&str> = vec![target];
+        while let Some(name) = stack.pop() {
+            if name == current {
+                return true;
+            }
+            if !seen.insert(name) {
+                continue;
+            }
+            if let Some(next) = deps.get(name) {
+                for dep in next {
+                    stack.push(dep.as_str());
+                }
+            }
+        }
+        false
+    }
+
     fn ty(&mut self) -> Result<Type, String> {
         if self.type_depth >= MAX_TYPE_DEPTH {
             return Err(self.err(
@@ -1947,6 +2022,21 @@ impl<'a> Parser<'a> {
                     // The final layout size is filled in when the whole
                     // program has been parsed (resolve_program_sizes).
                     return Ok(Type::Struct(name, 0));
+                }
+                // A value cycle (A holds a B, B holds an A) cannot be fixed
+                // by moving a declaration: whichever record is parsed first
+                // would still contain itself by value. Report it the same way
+                // as a direct self reference instead of giving advice that
+                // just moves the error to the other record.
+                if let Some(current) = self.incomplete_records.iter().next() {
+                    if *current == name || self.forward_value_cycle(&name, current) {
+                        return Err(self.err(
+                            span,
+                            &format!(
+                                "a record cannot contain itself by value; use pointer[{current}]"
+                            ),
+                        ));
+                    }
                 }
                 return Err(self.err(
                     span,
@@ -3049,7 +3139,12 @@ impl<'a> Parser<'a> {
                                         ),
                                     ));
                                 }
-                                return Err(self.err(tok.span, "at most 4 arguments per call"));
+                                return Err(self.err(
+                                    tok.span,
+                                    &format!(
+                                        "{name} accepts at most {max_args} arguments per call"
+                                    ),
+                                ));
                             }
                             if !self.eat(TokenKind::Comma) {
                                 break;

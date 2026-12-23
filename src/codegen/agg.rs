@@ -102,7 +102,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
             }
             Expr::Field { base, field, span } => {
-                let rec = self.field_base_addr(base)?;
+                let rec = self.field_base_addr(base, field)?;
                 let def = self
                     .c
                     .records
@@ -274,10 +274,44 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
 
     /// Leave the address of the record behind `base` in RAX and return the
     /// record type name. A pointer to a record is auto-dereferenced.
-    pub(crate) fn field_base_addr(&mut self, base: &Expr) -> Result<String, String> {
-        let bt = self
-            .static_ty(base)
-            .ok_or_else(|| self.c.err(base.span(), "unknown field base type"))?;
+    ///
+    /// Every failure names the base and the field: `b.x` with an array `b`
+    /// says that `b` is `bytes[64]` and has no fields, and `Nope.b` says that
+    /// `Nope` is unknown, instead of a bare "unknown field base type".
+    pub(crate) fn field_base_addr(&mut self, base: &Expr, field: &str) -> Result<String, String> {
+        let Some(bt) = self.static_ty(base) else {
+            if let Expr::Var(name, _) = base {
+                let known = self
+                    .lookup(name)
+                    .map(|v| v.ty.clone())
+                    .or_else(|| self.c.globals.get(name).map(|g| g.ty.clone()))
+                    .or_else(|| self.const_ty(name));
+                if let Some(ty) = known {
+                    return Err(self.c.err(
+                        base.span(),
+                        &format!(
+                            "cannot access `.{field}`: `{name}` is `{}`, which has no fields",
+                            ty.name()
+                        ),
+                    ));
+                }
+                if self.c.funcs.contains_key(name) {
+                    return Err(self.c.err(
+                        base.span(),
+                        &format!("cannot access `.{field}`: `{name}` is a task, not a record"),
+                    ));
+                }
+                return Err(self
+                    .c
+                    .err(base.span(), &format!("unknown name `{name}` in `{name}.{field}`")));
+            }
+            return Err(self.c.err(
+                base.span(),
+                &format!(
+                    "cannot access `.{field}`: field access needs a record or a pointer to a record"
+                ),
+            ));
+        };
         match bt {
             Type::Struct(name, _) => {
                 self.record_source_addr(base)?;
@@ -289,14 +323,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.emit_null_check(Reg::Rax);
                     Ok(name)
                 } else {
-                    Err(self
-                        .c
-                        .err(base.span(), "field access needs a record or a pointer to a record"))
+                    Err(self.c.err(
+                        base.span(),
+                        &format!(
+                            "cannot access `.{field}`: `pointer[{}]` is not a pointer to a record",
+                            inner.name()
+                        ),
+                    ))
                 }
             }
-            _ => Err(self
-                .c
-                .err(base.span(), "field access needs a record or a pointer to a record")),
+            other => Err(self.c.err(
+                base.span(),
+                &format!(
+                    "cannot access `.{field}`: `{}` has no fields (field access needs a record or a pointer to a record)",
+                    other.name()
+                ),
+            )),
         }
     }
 
@@ -323,7 +365,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         field: &str,
         span: Span,
     ) -> Result<Type, String> {
-        let rec = self.field_base_addr(base)?;
+        let rec = self.field_base_addr(base, field)?;
         let fd = self.field_def(&rec, field, span)?;
         if matches!(fd.ty, Type::Struct(_, _)) {
             return Err(self.c.err(
@@ -487,7 +529,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         value: &Expr,
         span: Span,
     ) -> Result<(), String> {
-        let rec = self.field_base_addr(base)?;
+        let rec = self.field_base_addr(base, field)?;
         let fd = self.field_def(&rec, field, span)?;
         if fd.offset != 0 {
             self.c.asm.add_ri(Reg::Rax, fd.offset as i64);

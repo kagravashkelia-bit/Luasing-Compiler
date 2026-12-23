@@ -441,7 +441,7 @@ $rejects = [ordered]@{
     'sec_real_underflow' = 'real literal underflows (out of range)';
     'sec_temp_assign' = 'cannot assign to a field of a temporary value';
     'sec_unicode_ident' = 'identifiers are ASCII only';
-    'sec_record_mutual_value' = 'is defined later; move its declaration above';
+    'sec_record_mutual_value' = 'a record cannot contain itself by value; use pointer[A]';
     'sec_record_forward_value' = 'is defined later; move its declaration above';
     'sec_local_builtin_name' = "a local name cannot be the builtin 'say'";
     'sec_param_builtin_name' = "a local name cannot be the builtin 'upper'";
@@ -460,7 +460,13 @@ $rejects = [ordered]@{
     'sec_taskptr_mut_call' = "a 'mut' parameter needs somewhere to write back to";
     'sec_readonly_to_mut' = 'passing an array to a function requires a mutable array';
     'sec_readonly_readline' = 'read_line requires a mutable array';
-    'sec_const_array_to_mut' = 'passing an array to a function requires a mutable array'
+    'sec_const_array_to_mut' = 'passing an array to a function requires a mutable array';
+    'sec_field_array' = '`b` is `bytes[64]`, which has no fields';
+    'sec_field_unknown' = 'unknown name `Nope` in `Nope.b`';
+    'sec_say_array_hint' = "index the array or use 'len_bytes'/'to_text'";
+    'sec_read_line_text' = 'must be a bytes[N] buffer, not text';
+    'sec_abs_args' = 'abs expects 1 argument, got 0';
+    'sec_call_many_args' = 'say accepts at most 4 arguments per call'
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"
@@ -567,6 +573,12 @@ $warnCount = ([regex]::Matches($r.Err, '(?m)^warning: ')).Count
 Check 'three warnings exit 0' ($r.Code -eq 0) ("code=" + $r.Code)
 Check 'three warnings shown individually' ($warnCount -eq 3) ("count=" + $warnCount)
 Check 'three warnings no summary line' ($r.Err -notmatch 'more warnings') $r.Err
+# Control characters in a CLI argument are escaped, never written raw to
+# stderr (a terminal-escape injection through `--target=`).
+$esc = [string][char]27 + '[2J' + [string][char]7 + 'x'
+$r = RunProcess $lsgc ((QuoteArg $kwProg) + ' --target=' + $esc) 30000
+Check 'control chars in --target= exit 2' ($r.Code -eq 2) ("code=" + $r.Code)
+Check 'control chars in --target= are escaped' (($r.Err.Contains('\x1b[2J\x07x')) -and ($r.Err.IndexOf([char]27) -lt 0)) $r.Err
 # Giant CLI option values and paths must keep stderr under 2 KiB. Kept
 # shorter than on Linux to stay well inside the 32 KiB Windows command line.
 $kwArg = QuoteArg $kwProg

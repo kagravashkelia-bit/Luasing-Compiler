@@ -1,0 +1,5 @@
+# A field access on an array names the base and its type.
+make b: bytes[64] = zero
+task main()
+    say(b.x)
+end

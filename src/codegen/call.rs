@@ -111,7 +111,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     return Err(self.c.err(
                         arg.span(),
                         &format!(
-                            "{name} expects integer, boolean or text; index the array or use 'len'/'to_text'"
+                            "{name} expects integer, boolean or text; index the array or use 'len_bytes'/'to_text'"
                         ),
                     ));
                 }
@@ -151,9 +151,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 return Err(self.c.err(
                     span,
                     &format!(
-                        "{} expects {} arguments, got {}",
+                        "{} expects {} {}, got {}",
                         name,
                         spec.params.len(),
+                        arguments_word(spec.params.len()),
                         args.len()
                     ),
                 ));
@@ -165,10 +166,21 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     return Err(self.c.err(a.span(), "an argument cannot be 'nothing'"));
                 }
                 if !builtin_param_ok(&t, spec.params[i]) {
-                    return Err(self.c.err(
-                        a.span(),
-                        &format!("argument {} of {} has an incompatible type", i + 1, name),
-                    ));
+                    // The buffer builtins (read_line, read_password, read_file,
+                    // split_into, to_text, ...) take a bytes[N] buffer: say so
+                    // instead of a generic conversion hint that never tells
+                    // the user what to declare.
+                    let msg = if spec.params[i] == ParamTy::Bytes {
+                        format!(
+                            "argument {} of {} must be a bytes[N] buffer, not {}",
+                            i + 1,
+                            name,
+                            t.name()
+                        )
+                    } else {
+                        format!("argument {} of {} has an incompatible type", i + 1, name)
+                    };
+                    return Err(self.c.err(a.span(), &msg));
                 }
                 if t == Type::Real {
                     // Real arguments travel as their bit pattern in the
@@ -287,7 +299,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if args.len() != f.params.len() {
                 return Err(self.c.err(
                     span,
-                    &format!("{} expects {} arguments, got {}", name, f.params.len(), args.len()),
+                    &format!(
+                        "{} expects {} {}, got {}",
+                        name,
+                        f.params.len(),
+                        arguments_word(f.params.len()),
+                        args.len()
+                    ),
                 ));
             }
             for (i, a) in args.iter().enumerate() {
@@ -345,9 +363,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Err(self.c.err(
                 span,
                 &format!(
-                    "{} expects {} arguments, got {}",
+                    "{} expects {} {}, got {}",
                     name,
                     sig.params.len(),
+                    arguments_word(sig.params.len()),
                     args.len()
                 ),
             ));
@@ -459,8 +478,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Err(self.c.err(
                 span,
                 &format!(
-                    "this task pointer expects {} arguments, got {}",
+                    "this task pointer expects {} {}, got {}",
                     params.len(),
+                    arguments_word(params.len()),
                     args.len()
                 ),
             ));
@@ -739,5 +759,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
 
     pub(crate) fn require_mut_array(&mut self, arg: &Expr, what: &str) -> Result<(), String> {
         self.require_array(arg, what, true)
+    }
+}
+
+/// "argument" for one, "arguments" for any other count, so a message never
+/// says "abs expects 1 arguments".
+fn arguments_word(n: usize) -> &'static str {
+    if n == 1 {
+        "argument"
+    } else {
+        "arguments"
     }
 }

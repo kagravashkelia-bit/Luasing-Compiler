@@ -159,7 +159,10 @@ for an already published tag died on `gh release create`.
 - New `version` job: checks out the tagged commit and fails when
   `${GITHUB_REF_NAME#v}` differs from the `[package] version` in
   `Cargo.toml`. `build` (and through it `release`) needs it, so a mismatched
-  tag stops before anything is built or published.
+  tag stops before any asset is built or published. (The `linux-test` and
+  `windows-test` jobs do not depend on it and start in parallel, so they may
+  still compile and run the suites for a mismatched tag; the gate is on
+  `build`/`release`, not on the whole workflow.)
 - `scripts/verify_asset.py` (Python stdlib only): Windows assets must be
   PE32+ for the matrix machine (`x86_64` 0x8664 / `arm64` 0xAA64) whose
   import table names only `kernel32.dll`, `ntdll.dll`,

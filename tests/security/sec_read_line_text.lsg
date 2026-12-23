@@ -1,0 +1,5 @@
+# A read_line buffer must be a bytes[N] array, not text.
+task main()
+    make s: text = "hi"
+    say(read_line(s))
+end

@@ -1,0 +1,5 @@
+# Printing an array suggests the builtins that accept one: len_bytes/to_text.
+task main()
+    make b: bytes[16] = zero
+    say(b)
+end
