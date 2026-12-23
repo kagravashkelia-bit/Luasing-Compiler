@@ -946,6 +946,52 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
     Check 'uefi: read_line reads the keyboard' ($text -match 'Hi hi len=2') ($text -replace $lf, ' | ')
 }
 
+# ---- object mode COFF (Z05) ----
+Write-Host '== object mode COFF (win-x64) =='
+$coffdir = Join-Path $out 'coff'
+New-Item -ItemType Directory -Force -Path $coffdir | Out-Null
+$coffobj = Join-Path $coffdir 'win_obj.obj'
+$coffc = Compile (Join-Path $tests 'interop/win_obj.lsg') $coffobj 'win-x64' '--emit-object'
+Check 'emit-object win-x64 compiles' $coffc.Ok $coffc.Text
+if ($coffc.Ok) {
+    $ci = (& python (Join-Path $root 'scripts/coff_info.py') $coffobj 2>&1 | Out-String)
+    Check 'COFF machine is AMD64' ($ci -match 'machine=8664') $ci
+    Check 'COFF sections text rdata data bss' ($ci -match 'sections=\.text,\.rdata,\.data,\.bss') $ci
+    Check 'COFF has REL32 relocations' ($ci -match 'relocs=[1-9][0-9]*') $ci
+    Check 'COFF exports win_add' ($ci -match 'externals=[^\r\n]*win_add') $ci
+    Check 'COFF exports luasing_init' ($ci -match 'externals=[^\r\n]*luasing_init') $ci
+    Check 'COFF keeps internal task static' ($ci -match 'statics=[^\r\n]*__fn_0') $ci
+    Check 'COFF leaves foreign ext_add undefined' ($ci -match 'undefined=[^\r\n]*ext_add') $ci
+    $cc = $null
+    foreach ($cand in @('gcc', 'clang')) {
+        $g = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($g) { $cc = $g.Source; break }
+    }
+    if (-not $cc) {
+        foreach ($p in @('C:\msys64\mingw64\bin\gcc.exe', 'C:\msys64\ucrt64\bin\gcc.exe',
+                         'C:\mingw64\bin\gcc.exe', 'C:\ProgramData\mingw64\mingw64\bin\gcc.exe',
+                         'C:\Program Files\LLVM\bin\clang.exe')) {
+            if (Test-Path $p) { $cc = $p; break }
+        }
+    }
+    if ($cc) {
+        $exe = Join-Path $coffdir 'win_obj_test.exe'
+        Remove-Item $exe -Force -ErrorAction SilentlyContinue
+        & $cc (Join-Path $tests 'interop/win_obj_main.c') $coffobj -o $exe 2>&1 | Out-Null
+        Check 'COFF links with a C main' ($LASTEXITCODE -eq 0) ("compiler=" + $cc + " exit=" + $LASTEXITCODE)
+        if (Test-Path $exe) {
+            $cr = RunExe $exe
+            Check 'COFF linked program exits 0' ($cr.Code -eq 0) ("code=" + $cr.Code + " " + $cr.Text)
+            CheckLines 'COFF linked program output' $cr.Out @('win_add=103', 'win_helper=42')
+        } else {
+            Check 'COFF linked program exits 0' $false 'executable not created'
+            CheckLines 'COFF linked program output' '' @('win_add=103', 'win_helper=42')
+        }
+    } else {
+        Skip 'COFF link with C main' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
+    }
+}
+
 # ---- orphan test guard ----
 # Every .lsg file under tests/ (tests/out excluded) must be run by this
 # runner: as a key of one of the tables, through an explicit path listed in
@@ -970,7 +1016,7 @@ $directWin = @(
     'security/fuzz_big_string', 'security/fuzz_deep_call',
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',
     'syntax/a4_text_index_trap',
-    'attack/attack', 'uefi/uefi_input', 'uefi/uefi_pointers',
+    'attack/attack', 'uefi/uefi_input', 'uefi/uefi_pointers', 'interop/win_obj',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}

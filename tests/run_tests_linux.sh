@@ -1015,6 +1015,7 @@ declare -A excluded_linux=(
     [bench/bench_fib]='benchmark input, not a correctness test (see eval/)'
     [bench/bench_intarray]='benchmark input, not a correctness test (see eval/)'
     [bench/bench_loop]='benchmark input, not a correctness test (see eval/)'
+    [interop/win_obj]='COFF object mode is win-x64 only; run by the Windows suite'
 )
 # Tests that are compiled by an explicit path instead of a table key.
 direct_linux=(

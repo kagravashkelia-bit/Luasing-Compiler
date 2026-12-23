@@ -1,0 +1,16 @@
+# Z05: COFF object target for win-x64 (no main required). An exported task
+# that calls a foreign symbol (resolved by the linker from C) and one that
+# calls an internal helper task.
+foreign task ext_add(a: integer, b: integer) -> integer
+
+task helper(x: integer) -> integer
+    give x * 2
+end
+
+export task win_add(a: integer, b: integer) -> integer
+    give ext_add(a, b)
+end
+
+export task win_helper(x: integer) -> integer
+    give helper(x)
+end

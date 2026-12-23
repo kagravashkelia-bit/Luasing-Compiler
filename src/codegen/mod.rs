@@ -154,11 +154,11 @@ pub fn compile_object(
     target: Target,
     triton: bool,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
-    if target != Target::LinuxX64 {
+    if target == Target::UefiX64 {
         return Err(format_error(
             source,
             Span::new(0, 0),
-            "--emit-object supports only the linux-x64 target (ELF .o) in this phase",
+            "--emit-object supports the linux-x64 (ELF .o) and win-x64 (COFF .obj) targets, not uefi-x64",
         ));
     }
     compile_inner(program, source, target, triton, true)
@@ -276,7 +276,7 @@ fn compile_inner(
     let mut exported: Vec<(String, String)> = Vec::new();
     for (i, f) in program.functions.iter().enumerate() {
         if f.exported {
-            if object {
+            if object && target == Target::LinuxX64 {
                 exported.push((f.name.clone(), format!("__exp_{i}")));
             } else {
                 exported.push((f.name.clone(), order[i].label.clone()));
@@ -364,7 +364,7 @@ fn compile_inner(
         compile_function(&mut c, f, &sig, is_main)?;
     }
     if object {
-        emit_object_boundary_wrappers(&mut c, &program, &order)?;
+        emit_object_init_and_main(&mut c, &program, &order, target == Target::LinuxX64)?;
         exported.push(("luasing_init".to_string(), "__exp_init".to_string()));
         if let Some(m) = &main_sig {
             let _ = m;
@@ -396,7 +396,23 @@ fn compile_inner(
         }
     }
     if object {
-        let object_bytes = crate::elf_obj::build_object(c.asm, c.data, &exported, &foreign_undef)?;
+        let object_bytes = if target == Target::LinuxX64 {
+            crate::elf_obj::build_object(c.asm, c.data, &exported, &foreign_undef)?
+        } else {
+            // Map every IAT label the runtime/foreign code references to the
+            // real import-library symbol (`__imp_<Func>`), which the Windows
+            // linker resolves from kernel32.lib and friends.
+            let mut iat_map: Vec<(String, String)> = Vec::new();
+            for (dll, funcs) in &imports {
+                for func in funcs {
+                    iat_map.push((
+                        crate::pe::iat_label(dll, func),
+                        format!("__imp_{func}"),
+                    ));
+                }
+            }
+            crate::coff_obj::build_object(c.asm, c.data, &exported, &foreign_undef, &iat_map)?
+        };
         return Ok((object_bytes, c.warnings));
     }
     let entry = c
@@ -1517,10 +1533,11 @@ enum BoundarySrc {
 /// has a Luasing `main`. The wrappers read the platform C ABI arguments,
 /// translate them into the internal calling convention, call the internal
 /// task and translate the return value back.
-fn emit_object_boundary_wrappers(
+fn emit_object_init_and_main(
     c: &mut Compiler,
     program: &Program,
     order: &[FnSig],
+    sysv_wrappers: bool,
 ) -> Result<(), String> {
     // luasing_init: idempotent globals, stack budget.
     c.asm.label("__exp_init");
@@ -1533,9 +1550,11 @@ fn emit_object_boundary_wrappers(
     c.asm.leave();
     c.asm.ret();
 
-    for (i, f) in program.functions.iter().enumerate() {
-        if f.exported {
-            emit_export_wrapper(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?;
+    if sysv_wrappers {
+        for (i, f) in program.functions.iter().enumerate() {
+            if f.exported {
+                emit_export_wrapper(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?;
+            }
         }
     }
 

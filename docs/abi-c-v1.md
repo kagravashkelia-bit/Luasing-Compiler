@@ -93,9 +93,11 @@ platform C ABI.
 - `linux-x64` object mode: implemented (System V AMD64): `foreign task` calls,
   exported SysV wrappers, `luasing_init()`, C-compatible `main` and
   `--emit-header`.
-- `win-x64` object mode: COFF objects and the Microsoft x64 boundary arrive in
-  later phases; `foreign "dll" task` keeps its existing behaviour (and still
-  rejects `real` until then).
+- `win-x64` object mode: COFF objects are emitted (symbols and `REL32`
+  relocations, linkable with a C main); the Microsoft x64 boundary wrappers
+  for `export task` and `real` parameters arrive in the next phase, and
+  `foreign "dll" task` keeps its existing behaviour (and still rejects
+  `real` until then).
 
 ## Rejections (all with a diagnostic that names the fix)
 

@@ -344,18 +344,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.store_arg(i);
             }
             self.load_arg_regs(args.len());
-            let dll = match f.dll.as_ref() {
-                Some(d) => d.clone(),
-                None => {
-                    return Err(self.c.err(
-                        f.span,
-                        "`foreign task` without a DLL resolves through the system linker; it is only valid in object mode",
-                    ))
-                }
-            };
             let fname = f.name.clone();
-            let iat = crate::pe::iat_label(&dll, &fname);
-            self.c.asm.call_import(&iat);
+            if let Some(dll) = f.dll.as_ref() {
+                let iat = crate::pe::iat_label(dll, &fname);
+                self.c.asm.call_import(&iat);
+            } else {
+                // Object mode: the linker resolves the symbol directly; the
+                // argument placement above is already the Microsoft x64 ABI.
+                self.c.asm.call_label(&fname);
+            }
             self.release_outgoing(total);
             if f.ret == Type::Bool {
                 self.c.asm.movzx_eax_al();

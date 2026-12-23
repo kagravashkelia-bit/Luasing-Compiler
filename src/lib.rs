@@ -8,6 +8,7 @@
 pub mod asm;
 pub mod ast;
 pub mod codegen;
+pub mod coff_obj;
 pub mod diag;
 pub mod elf;
 pub mod elf_obj;

@@ -46,9 +46,9 @@ Verified for Luasing 0.4.0:
   1 binary version test).
 - Linux suite (`tests/run_tests_linux.sh`): **621 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **523 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **534 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 521 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 532 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -201,10 +201,10 @@ Options:
   (defaults to the host).
 - `--triton`: enables extra optimizations (magic-number signed division and
   remainder by constants); bounds checks are still preserved.
-- `--emit-object`: emit a relocatable object (`linux-x64` ELF `.o`) instead of
-  a self-contained executable. No `main` is required and `export task` /
-  `foreign task` (no DLL) are allowed; the system linker resolves the symbols.
-  `win-x64` COFF objects are a later phase and are rejected for now.
+- `--emit-object`: emit a relocatable object (`linux-x64` ELF `.o`, `win-x64`
+  COFF `.obj`) instead of a self-contained executable. No `main` is required
+  and `export task` / `foreign task` (no DLL) are allowed; the system linker
+  resolves the symbols. `uefi-x64` is rejected.
 - `-h` / `--help`, `-V` / `--version`.
 
 If `-o` is omitted, the extension follows the target: `.exe` for Windows,
@@ -819,6 +819,14 @@ undefined) and `.rela.text` relocations (`R_X86_64_PLT32` for calls,
 `R_X86_64_PC32` for RIP-relative data). No `main` is required in object mode,
 and an object without exports links with `ld -r` and `cc -shared`; the Linux
 suite checks all of this with `readelf`, `nm`, `ld` and `cc`.
+
+On `win-x64`, `--emit-object` writes a COFF object with `.text`, `.rdata`,
+`.data` and `.bss`, a symbol table (exported tasks external, internal tasks
+and data labels static, foreign tasks undefined, runtime DLL imports mapped
+to `__imp_<Func>` so the linker resolves them from `kernel32.lib` and
+friends) and `IMAGE_REL_AMD64_REL32` relocations (`ADDR64` is supported by
+the writer for absolute references). The Windows suite inspects the object
+with `scripts/coff_info.py`, links it with a C `main` and runs it.
 
 In object mode on `linux-x64` the boundary is live with the System V AMD64
 C ABI: integer/pointer arguments in `rdi/rsi/rdx/rcx/r8/r9`, `real` in
