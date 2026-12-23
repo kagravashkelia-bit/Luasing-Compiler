@@ -1,5 +1,5 @@
-# Z01: callback (task-pointer) parameters on the C boundary are rejected
-# until the trampoline phase.
+# Z07: callbacks go from Luasing to C (foreign parameter); a task-pointer
+# cannot cross from C into an exported task.
 export task cb(f: task(integer) -> integer) -> integer
     give f(1)
 end

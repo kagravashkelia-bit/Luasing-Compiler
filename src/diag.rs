@@ -623,10 +623,26 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
             "pass a `pointer` plus an explicit length (or `pointer[Record]`) instead".to_string(),
         );
     }
-    if lower.contains("task-pointer callbacks across the c abi boundary") {
+    if lower.contains("task-pointer cannot cross from c into an exported task") {
         return Some(
-            "pass an opaque `pointer` and call back from C; callbacks need the generated trampoline of a later phase"
+            "declare the callback as a parameter of a `foreign task` instead (Luasing passes a task to C through a generated trampoline)"
                 .to_string(),
+        );
+    }
+    if lower.contains("foreign task cannot return a task-pointer") {
+        return Some(
+            "callbacks are passed from Luasing to C as `foreign task` parameters; a foreign task returns plain data".to_string(),
+        );
+    }
+    if lower.contains("callback parameters support") {
+        return Some(
+            "a callback parameter can be integer, real, boolean, text or pointer (records and arrays go as pointer + length)"
+                .to_string(),
+        );
+    }
+    if lower.contains("callback return types support") {
+        return Some(
+            "a callback returns integer, real, boolean, text, pointer or nothing".to_string(),
         );
     }
     if lower.contains("source file exceeds") {

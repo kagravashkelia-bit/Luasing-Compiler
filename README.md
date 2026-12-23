@@ -44,11 +44,11 @@ Verified for Luasing 0.4.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **621 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **625 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **540 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **544 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 538 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 542 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -851,6 +851,16 @@ helpers, a C `main` and an exported-main object with `gcc` and runs them.
 [`examples/interop/`](examples/interop/README.md) has a complete C + GNU
 assembly (`asm_popcount`) + C++ (`main.cpp` with `extern "C"`) walkthrough
 with the exact commands, also compiled, linked and run by the Linux suite.
+
+Callbacks (Z07) work from Luasing to C: a `foreign task` parameter of type
+`task(integer, real, mut integer) -> integer` accepts a task name (or `null`)
+and the compiler generates a trampoline (`__cb_N`) that translates the
+platform C ABI into the internal convention, including `mut` out-pointers
+as declared by the task-pointer type. A task pointer held in a variable
+cannot cross, and C cannot hand a function pointer into an exported task;
+both are rejected with a diagnostic. The suites link a C helper that calls
+the trampoline back into a Luasing task (integers, a `double` and a `mut`)
+on Linux and Windows.
 
 ## Runtime traps
 

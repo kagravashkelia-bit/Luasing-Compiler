@@ -1,8 +1,6 @@
-# Z01: callback (task-pointer) parameters on a foreign task are rejected
-# until the trampoline phase.
-foreign task call_me(f: task(integer) -> integer) -> integer
+# Z07: a callback parameter must use boundary-legal types; an array by value
+# inside the callback signature is rejected.
+foreign task call_me(f: task(integer[4]) -> integer) -> integer
 
 task main()
-    make r: integer = call_me(null)
-    say(r)
 end

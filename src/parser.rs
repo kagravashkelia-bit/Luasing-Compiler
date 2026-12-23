@@ -185,9 +185,9 @@ fn c_boundary_type_error(ty: &Type) -> Option<&'static str> {
         Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_) => {
             Some("a record or array cannot cross the C ABI boundary by value (ABI C v1)")
         }
-        Type::Fn(_, _) => {
-            Some("task-pointer callbacks across the C ABI boundary are not supported yet")
-        }
+        Type::Fn(_, _) => Some(
+            "a task-pointer cannot cross from C into an exported task; callbacks go from Luasing to C (foreign parameter)",
+        ),
         _ => None,
     }
 }
@@ -1408,11 +1408,40 @@ impl<'a> Parser<'a> {
                 if ty == Type::Void {
                     return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
                 }
-                if matches!(ty, Type::Fn(_, _)) {
-                    return Err(self.err(
-                        pspan,
-                        "task-pointer callbacks across the C ABI boundary are not supported yet",
-                    ));
+                if let Type::Fn(cb_params, cb_ret) = &ty {
+                    for (ct, is_mut) in cb_params {
+                        if matches!(
+                            ct,
+                            Type::Struct(_, _)
+                                | Type::Array(_)
+                                | Type::IntArray(_)
+                                | Type::Fn(_, _)
+                                | Type::Void
+                        ) {
+                            return Err(self.err(
+                                pspan,
+                                "callback parameters support integer, real, boolean, text and pointer types",
+                            ));
+                        }
+                        if *is_mut && *ct == Type::Bool {
+                            return Err(self.err(
+                                pspan,
+                                "a `mut` boolean cannot cross the C ABI boundary; use a `pointer` or an `integer` out-parameter",
+                            ));
+                        }
+                    }
+                    if matches!(
+                        **cb_ret,
+                        Type::Struct(_, _)
+                            | Type::Array(_)
+                            | Type::IntArray(_)
+                            | Type::Fn(_, _)
+                    ) {
+                        return Err(self.err(
+                            pspan,
+                            "callback return types support integer, real, boolean, text, pointer or nothing",
+                        ));
+                    }
                 }
                 params.push(Param { name: pname, ty, mutable: false, span: pspan });
                 if params.len() > MAX_PARAMS {
@@ -1442,7 +1471,7 @@ impl<'a> Parser<'a> {
             if matches!(ret, Type::Fn(_, _)) {
                 return Err(self.err(
                     start,
-                    "task-pointer callbacks across the C ABI boundary are not supported yet",
+                    "a foreign task cannot return a task-pointer; callbacks go from Luasing to C as foreign parameters",
                 ));
             }
         }

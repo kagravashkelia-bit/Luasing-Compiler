@@ -1,0 +1,20 @@
+# Z07: a Luasing task crosses the C boundary as a function pointer. The
+# generated trampoline translates the platform C ABI into the internal
+# convention; `mut out: integer` crosses as an out-pointer, as the callback
+# type `task(integer, real, mut integer) -> integer` declares.
+foreign task c_apply(f: task(integer, real, mut integer) -> integer, a: integer, x: real, out: pointer[integer]) -> integer
+
+task cb(a: integer, x: real, mut out: integer) -> integer
+    out = a + 100
+    make bonus: integer = 0
+    when x == 1.5
+        bonus = 1
+    end
+    give a + a + bonus
+end
+
+export task run_callback() -> integer
+    make out: integer = 0
+    make r: integer = c_apply(cb, 5, 1.5, &out)
+    give r * 1000 + out
+end

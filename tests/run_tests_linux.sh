@@ -415,8 +415,8 @@ declare -A rejects=(
     [sec_export_direct]='`export task` is only valid in object mode'
     [sec_foreign_nodll]='`foreign task` without a DLL resolves through the system linker'
     [sec_export_record]='a record or array cannot cross the C ABI boundary by value'
-    [sec_export_callback]='task-pointer callbacks across the C ABI boundary are not supported yet'
-    [sec_foreign_callback]='task-pointer callbacks across the C ABI boundary are not supported yet'
+    [sec_export_callback]='a task-pointer cannot cross from C into an exported task'
+    [sec_foreign_callback]='callback parameters support integer, real, boolean, text and pointer types'
     [sec_boundary_dup]="duplicate exported task 'c_add': already declared as a foreign task"
     [sec_export_mut_array]='a record or array cannot cross the C ABI boundary by value'
 )
@@ -932,6 +932,13 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         timeout 15s "$obj/c_boundary" >"$obj/c_boundary.out" 2>"$obj/c_boundary.err"
         check "Z03 C/Luasing program exits 0" 0 "$?"
         check_file "Z03 C/Luasing output" "$obj/c_boundary.out" 'add=42|scale=4.5|bool=0|out=105|check=117'
+        timeout 60s "$LSGC" "$(hostpath "$tests/interop/callback.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/callback.o")" >"$obj/callback.log" 2>&1
+        check "Z07 callback object compiles" 0 "$?"
+        gcc -o "$obj/callback" "$tests/interop/callback_main.c" "$obj/callback.o" 2>"$obj/callback_link.log"
+        check "Z07 callback C links with the trampoline" 0 "$?"
+        timeout 15s "$obj/callback" >"$obj/callback.out" 2>"$obj/callback.err"
+        check "Z07 callback program exits 0" 0 "$?"
+        check_file "Z07 callback output" "$obj/callback.out" 'cb=11105'
         timeout 60s "$LSGC" "$(hostpath "$tests/interop/luasing_main.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/luasing_main.o")" >"$obj/luasing_main.log" 2>&1
         check "Z03 object with Luasing main compiles" 0 "$?"
         check "Z03 object exports C main" ok "$(nm "$obj/luasing_main.o" | grep -q ' T main$' && echo ok || echo missing)"
@@ -1025,7 +1032,7 @@ direct_linux=(
     security/fuzz_deep_call security/fuzz_many_funcs
     syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
     interop/obj_exports interop/obj_empty interop/obj_foreign
-    interop/c_boundary interop/luasing_main
+    interop/c_boundary interop/luasing_main interop/callback
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done

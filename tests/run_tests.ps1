@@ -488,8 +488,8 @@ $rejects = [ordered]@{
     'sec_export_direct' = '`export task` is only valid in object mode'
     'sec_foreign_nodll' = '`foreign task` without a DLL resolves through the system linker'
     'sec_export_record' = 'a record or array cannot cross the C ABI boundary by value'
-    'sec_export_callback' = 'task-pointer callbacks across the C ABI boundary are not supported yet'
-    'sec_foreign_callback' = 'task-pointer callbacks across the C ABI boundary are not supported yet'
+    'sec_export_callback' = 'a task-pointer cannot cross from C into an exported task'
+    'sec_foreign_callback' = 'callback parameters support integer, real, boolean, text and pointer types'
     'sec_boundary_dup' = "duplicate exported task 'c_add': already declared as a foreign task"
     'sec_export_mut_array' = 'a record or array cannot cross the C ABI boundary by value'
 }
@@ -991,6 +991,39 @@ if ($coffc.Ok) {
     }
 }
 
+# ---- callbacks with a trampoline (Z07) ----
+Write-Host '== callbacks (win-x64) =='
+$cbobj = Join-Path $out 'callback.obj'
+$cbc = Compile (Join-Path $tests 'interop/callback.lsg') $cbobj 'win-x64' '--emit-object'
+Check 'Z07 callback object compiles (win-x64)' $cbc.Ok $cbc.Text
+$cbcc = $null
+foreach ($cand in @('gcc', 'clang')) {
+    $g = Get-Command $cand -ErrorAction SilentlyContinue
+    if ($g) { $cbcc = $g.Source; break }
+}
+if (-not $cbcc) {
+    foreach ($p in @('C:\msys64\mingw64\bin\gcc.exe', 'C:\msys64\ucrt64\bin\gcc.exe',
+                     'C:\mingw64\bin\gcc.exe', 'C:\ProgramData\mingw64\mingw64\bin\gcc.exe')) {
+        if (Test-Path $p) { $cbcc = $p; break }
+    }
+}
+if ($cbcc -and $cbc.Ok) {
+    $cbexe = Join-Path $out 'callback.exe'
+    Remove-Item $cbexe -Force -ErrorAction SilentlyContinue
+    & $cbcc (Join-Path $tests 'interop/callback_main.c') $cbobj -o $cbexe 2>&1 | Out-Null
+    Check 'Z07 callback C links with the trampoline (win-x64)' ($LASTEXITCODE -eq 0) ("gcc exit=" + $LASTEXITCODE)
+    if (Test-Path $cbexe) {
+        $cbr = RunExe $cbexe
+        Check 'Z07 callback program exits 0 (win-x64)' ($cbr.Code -eq 0) ("code=" + $cbr.Code + " " + $cbr.Text)
+        CheckLines 'Z07 callback output (win-x64)' $cbr.Out @('cb=11105')
+    } else {
+        Check 'Z07 callback program exits 0 (win-x64)' $false 'executable not created'
+        CheckLines 'Z07 callback output (win-x64)' '' @('cb=11105')
+    }
+} else {
+    Skip 'Z07 callback link and run (win-x64)' 'no C compiler (gcc/clang) found on this machine'
+}
+
 # ---- Windows interop example: C, NASM assembly and C++ (Z06) ----
 Write-Host '== interop example (win-x64) =='
 $wixe = Join-Path $out 'interop_win'
@@ -1079,7 +1112,7 @@ $directWin = @(
     'security/fuzz_big_string', 'security/fuzz_deep_call',
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',
     'syntax/a4_text_index_trap',
-    'attack/attack', 'uefi/uefi_input', 'uefi/uefi_pointers', 'interop/win_obj',
+    'attack/attack', 'uefi/uefi_input', 'uefi/uefi_pointers', 'interop/win_obj', 'interop/callback',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}

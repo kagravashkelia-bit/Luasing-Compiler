@@ -318,9 +318,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             // [rsp+48]).
             let total = self.reserve_outgoing(args.len(), 0);
             for (i, a) in args.iter().enumerate() {
-                let t = self.compile_expr(a)?;
-                let t = self.coerce_int_to_real(t, &f.params[i].ty);
-                if !Self::assignable_value(&t, &f.params[i].ty, a) {
+                let declared = &f.params[i].ty;
+                let t = if matches!(declared, Type::Fn(_, _)) {
+                    self.compile_boundary_callback(declared, a)?
+                } else {
+                    let t = self.compile_expr(a)?;
+                    self.coerce_int_to_real(t, declared)
+                };
+                if !Self::assignable_value(&t, declared, a) {
                     return Err(self.c.err(
                         a.span(),
                         &format!(
@@ -502,6 +507,88 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         Ok(sig.ret.clone())
     }
 
+    /// Compile a callback argument for a foreign task (ABI C v1, Z07).
+    ///
+    /// A task name becomes a generated C-ABI trampoline that translates the
+    /// platform arguments into the internal convention and calls the task;
+    /// `null` is a null function pointer. A task pointer held in a variable
+    /// cannot cross: the trampoline is bound to one task at compile time.
+    fn compile_boundary_callback(
+        &mut self,
+        expected: &Type,
+        arg: &Expr,
+    ) -> Result<Type, String> {
+        match arg {
+            Expr::Var(name, span) => {
+                if self.lookup(name).is_none() {
+                    if let Some(sig) = self.c.funcs.get(name).cloned() {
+                        if name == "main" {
+                            return Err(
+                                self.c.err(*span, "main cannot be used as a callback value")
+                            );
+                        }
+                        let actual = sig.fn_ty();
+                        if !Self::assignable(&actual, expected) {
+                            return Err(self.c.err(
+                                *span,
+                                &format!(
+                                    "callback: expected {} but got {}",
+                                    expected.name(),
+                                    actual.name()
+                                ),
+                            ));
+                        }
+                        let (params, ret) = match expected {
+                            Type::Fn(p, r) => (p.clone(), (**r).clone()),
+                            _ => unreachable!(),
+                        };
+                        let label = if let Some(existing) = self
+                            .c
+                            .callback_thunks
+                            .iter()
+                            .find(|t| t.target == sig.label && t.params == params && t.ret == ret)
+                        {
+                            existing.label.clone()
+                        } else {
+                            let n = self.c.callback_count;
+                            self.c.callback_count += 1;
+                            let label = format!("__cb_{n}");
+                            self.c.callback_thunks.push(CallbackThunk {
+                                label: label.clone(),
+                                target: sig.label.clone(),
+                                params,
+                                ret,
+                            });
+                            label
+                        };
+                        self.c.asm.lea(Reg::Rax, Mem::rip(&label));
+                        return Ok(expected.clone());
+                    }
+                }
+                if let Some(var) = self.lookup(name) {
+                    if matches!(var.ty, Type::Fn(_, _)) {
+                        return Err(self.c.err(
+                            *span,
+                            "a task pointer held in a variable cannot cross the C boundary; pass a task name directly",
+                        ));
+                    }
+                }
+                Err(self.c.err(
+                    *span,
+                    "a callback argument must be a task name (or null)",
+                ))
+            }
+            Expr::Null(_) => {
+                self.c.asm.xor_eax_eax();
+                Ok(expected.clone())
+            }
+            _ => Err(self.c.err(
+                arg.span(),
+                "a callback argument must be a task name (or null)",
+            )),
+        }
+    }
+
     /// Call a foreign task with the System V AMD64 C ABI (linux-x64 object
     /// mode): integer class arguments in rdi/rsi/rdx/rcx/r8/r9, `real` in
     /// xmm0-7 with a separate counter, overflow arguments on the stack at
@@ -549,21 +636,26 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.c.asm.sub_rsp(total as i32);
         self.outgoing += total / 8;
         for (i, a) in args.iter().enumerate() {
-            let t = self.compile_expr(a)?;
-            let t = self.coerce_int_to_real(t, &f.params[i].ty);
-            if !Self::assignable_value(&t, &f.params[i].ty, a) {
+            let declared = &f.params[i].ty;
+            let t = if matches!(declared, Type::Fn(_, _)) {
+                self.compile_boundary_callback(declared, a)?
+            } else {
+                let t = self.compile_expr(a)?;
+                self.coerce_int_to_real(t, declared)
+            };
+            if !Self::assignable_value(&t, declared, a) {
                 return Err(self.c.err(
                     a.span(),
                     &format!(
                         "argument {}: expected {} but got {}",
                         i + 1,
-                        f.params[i].ty.name(),
+                        declared.name(),
                         t.name()
                     ),
                 ));
             }
             let off = (temp_base + 8 * i) as i32;
-            if f.params[i].ty == Type::Real {
+            if *declared == Type::Real {
                 self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rsp, off), 0);
             } else {
                 self.c.asm.mov_mr(Mem::base(Reg::Rsp, off), Reg::Rax);

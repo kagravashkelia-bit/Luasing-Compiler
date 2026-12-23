@@ -43,7 +43,7 @@ end
 | `nothing` | `void` | |
 | `mut x: T` (scalar) | `T *` | An explicit out-pointer at the boundary. |
 | record / array by value | forbidden in v1 | Compile error with help: pass a `pointer` plus its length. |
-| task-pointer / callback | trampoline phase | Before the trampoline exists, a compile error with help; a callback that takes `mut` is only accepted when its pointer type declares the same `mut`. |
+| task-pointer / callback | function pointer | A `foreign task` parameter of type `task(...) -> ...` accepts a task name (or `null`); the compiler generates a C-ABI trampoline that calls the task. `mut` in the callback type is part of the signature and crosses as `T *`. Pointers held in variables cannot cross, and C cannot pass a callback into an exported task (compile error). |
 | parameters | up to 32 | Stack according to the platform ABI; no varargs (`printf` is wrapped in C). |
 
 ## Calling convention
@@ -87,6 +87,17 @@ platform C ABI.
 - When the `.lsg` program has a `main` and is compiled to an object, the
   object exports a C-compatible `main` that calls `luasing_init()` and then
   the Luasing `main`.
+
+## Callbacks
+
+Since Z07 a task-pointer passed to C is a generated trampoline
+(`__cb_N`) bound to that task and signature: it reads the platform C ABI
+arguments (SysV or Microsoft x64), converts them to the internal convention,
+calls the task and converts the result back. `mut` scalars in the callback
+type are out-pointers, exactly as the Luasing type declares; passing a task
+whose `mut` flags differ is a type error. Callbacks are one-way (Luasing →
+C): a task pointer stored in a variable cannot cross, and an exported task
+cannot take or return a task-pointer.
 
 ## Status
 

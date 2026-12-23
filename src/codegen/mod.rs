@@ -326,6 +326,8 @@ fn compile_inner(
         warnings: Vec::new(),
         warnings_seen: HashSet::new(),
         extra_helpers: BTreeSet::new(),
+        callback_thunks: Vec::new(),
+        callback_count: 0,
     };
     // Emit only the prelude helpers that are reachable from user code.
     // User functions are always compiled (and type-checked) as before.
@@ -371,6 +373,7 @@ fn compile_inner(
             exported.push(("main".to_string(), "__exp_main".to_string()));
         }
     }
+    emit_callback_thunks(&mut c, target)?;
     let req = runtime::EmitRequest {
         target,
         used: c.used.clone(),
@@ -491,6 +494,20 @@ struct Compiler<'a> {
     /// Internal runtime helpers referenced directly by generated code
     /// (for example `__rt_text_index` or `__rt_f64_to_str`).
     extra_helpers: BTreeSet<String>,
+    /// Callback trampolines (Z07): C-ABI thunks that translate platform ABI
+    /// arguments into the internal convention and call a Luasing task.
+    callback_thunks: Vec<CallbackThunk>,
+    callback_count: usize,
+}
+
+/// One pending callback trampoline, emitted after every task is compiled so
+/// no thunk code lands inside a function body.
+#[derive(Clone)]
+struct CallbackThunk {
+    label: String,
+    target: String,
+    params: Vec<(Type, bool)>,
+    ret: Type,
 }
 
 impl<'a> Compiler<'a> {
@@ -1725,5 +1742,36 @@ fn emit_export_wrapper_win(
     }
     c.asm.leave();
     c.asm.ret();
+    Ok(())
+}
+
+/// Emit every recorded C-ABI callback trampoline (`__cb_N`): it reads the
+/// platform C ABI arguments, hands them to the internal task and returns.
+fn emit_callback_thunks(c: &mut Compiler, target: Target) -> Result<(), String> {
+    let thunks = c.callback_thunks.clone();
+    for th in &thunks {
+        let params: Vec<Param> = th
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (ty, is_mut))| Param {
+                name: format!("a{i}"),
+                ty: ty.clone(),
+                mutable: *is_mut,
+                span: Span::new(0, 0),
+            })
+            .collect();
+        match target {
+            Target::LinuxX64 => {
+                emit_export_wrapper(c, &th.label, &th.target, &params, &th.ret)?
+            }
+            Target::WinX64 => {
+                emit_export_wrapper_win(c, &th.label, &th.target, &params, &th.ret)?
+            }
+            Target::UefiX64 => {
+                return Err("task-pointer callbacks are not available on uefi-x64".to_string())
+            }
+        }
+    }
     Ok(())
 }
