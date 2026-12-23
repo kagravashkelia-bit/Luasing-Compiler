@@ -130,7 +130,7 @@ pub fn compile(
     target: Target,
     triton: bool,
 ) -> Result<Vec<u8>, String> {
-    compile_inner(program, source, target, triton).map(|(image, _)| image)
+    compile_inner(program, source, target, triton, false).map(|(image, _)| image)
 }
 
 /// Compile and also report the non-fatal diagnostics (deprecations), in
@@ -141,8 +141,27 @@ pub fn compile_with_warnings(
     target: Target,
     triton: bool,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
-    let (image, warnings) = compile_inner(program, source, target, triton)?;
+    let (image, warnings) = compile_inner(program, source, target, triton, false)?;
     Ok((image, warnings.into_iter().collect()))
+}
+
+/// Compile to a relocatable object (`--emit-object`) instead of a
+/// self-contained executable: no `main` is required, boundary declarations
+/// are allowed and the output is an ELF64 `ET_REL` object for linux-x64.
+pub fn compile_object(
+    program: Program,
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    if target != Target::LinuxX64 {
+        return Err(format_error(
+            source,
+            Span::new(0, 0),
+            "--emit-object supports only the linux-x64 target (ELF .o) in this phase",
+        ));
+    }
+    compile_inner(program, source, target, triton, true)
 }
 
 fn compile_inner(
@@ -150,6 +169,7 @@ fn compile_inner(
     source: &str,
     target: Target,
     triton: bool,
+    object: bool,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
     let mut funcs: HashMap<String, FnSig> = HashMap::new();
     let mut order: Vec<FnSig> = Vec::new();
@@ -190,23 +210,31 @@ fn compile_inner(
         }
         consts.insert(k.name.clone(), k.clone());
     }
-    let main_sig = funcs
-        .get("main")
-        .cloned()
-        .ok_or_else(|| format_error(source, Span::new(0, 0), "missing 'task main'"))?;
-    if !main_sig.params.is_empty() {
-        return Err(format_error(
-            source,
-            main_sig.span,
-            "main cannot take parameters; use 'argc()' and 'arg(i)'",
-        ));
-    }
-    if !matches!(main_sig.ret, Type::Int | Type::Void) {
-        return Err(format_error(
-            source,
-            main_sig.span,
-            "main must return 'integer' or 'nothing'",
-        ));
+    let main_sig = if object {
+        funcs.get("main").cloned()
+    } else {
+        Some(
+            funcs
+                .get("main")
+                .cloned()
+                .ok_or_else(|| format_error(source, Span::new(0, 0), "missing 'task main'"))?,
+        )
+    };
+    if let Some(main_sig) = &main_sig {
+        if !main_sig.params.is_empty() {
+            return Err(format_error(
+                source,
+                main_sig.span,
+                "main cannot take parameters; use 'argc()' and 'arg(i)'",
+            ));
+        }
+        if !matches!(main_sig.ret, Type::Int | Type::Void) {
+            return Err(format_error(
+                source,
+                main_sig.span,
+                "main must return 'integer' or 'nothing'",
+            ));
+        }
     }
     let mut records: HashMap<String, RecordDef> = HashMap::new();
     for r in program.records.iter() {
@@ -214,7 +242,14 @@ fn compile_inner(
     }
     let mut foreigns: HashMap<String, ForeignItem> = HashMap::new();
     let mut foreign_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut foreign_undef: Vec<String> = Vec::new();
     for f in program.foreigns.iter() {
+        if object && f.dll.is_none() {
+            // Object mode: an external symbol the system linker resolves.
+            foreigns.insert(f.name.clone(), f.clone());
+            foreign_undef.push(f.name.clone());
+            continue;
+        }
         if target != Target::WinX64 {
             return Err(format_error(
                 source,
@@ -234,6 +269,13 @@ fn compile_inner(
             .entry(dll.clone())
             .or_default()
             .insert(f.name.clone());
+    }
+    // Exported tasks: (public symbol name, internal label).
+    let mut exported: Vec<(String, String)> = Vec::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        if f.exported {
+            exported.push((f.name.clone(), order[i].label.clone()));
+        }
     }
     let mut globals: HashMap<String, GlobalVar> = HashMap::new();
     let mut data = DataSection::new();
@@ -319,8 +361,11 @@ fn compile_inner(
         target,
         used: c.used.clone(),
         traps: c.traps.clone(),
-        main_label: main_sig.label.clone(),
-        main_void: matches!(main_sig.ret, Type::Void),
+        main_label: main_sig.as_ref().map(|m| m.label.clone()),
+        main_void: main_sig
+            .as_ref()
+            .map(|m| matches!(m.ret, Type::Void))
+            .unwrap_or(false),
         extra_helpers: c.extra_helpers.clone(),
     };
     let mut imports = runtime::emit(&mut c.asm, &mut c.data, &req)?;
@@ -331,6 +376,10 @@ fn compile_inner(
                 .or_default()
                 .insert(func.clone());
         }
+    }
+    if object {
+        let object_bytes = crate::elf_obj::build_object(c.asm, c.data, &exported, &foreign_undef)?;
+        return Ok((object_bytes, c.warnings));
     }
     let entry = c
         .asm

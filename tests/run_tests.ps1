@@ -957,6 +957,9 @@ $excludedWin = @{
     'bench/bench_fib' = 'benchmark input, not a correctness test (see eval/)'
     'bench/bench_intarray' = 'benchmark input, not a correctness test (see eval/)'
     'bench/bench_loop' = 'benchmark input, not a correctness test (see eval/)'
+    'interop/obj_empty' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
+    'interop/obj_exports' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
+    'interop/obj_foreign' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
 }
 $directWin = @(
     'lang/constfold', 'lang/ffi', 'lang/ffi_createfile', 'lang/fsenv', 'lang/global_read_line',

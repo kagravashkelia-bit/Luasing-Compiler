@@ -1,0 +1,16 @@
+# Z02: exported tasks, a helper task, a global and a string literal force
+# symbol table entries and relocations (RIP-relative data and direct calls).
+make counter: integer = 7
+
+task double_it(x: integer) -> integer
+    give x * 2
+end
+
+export task luasing_add(a: integer, b: integer) -> integer
+    give double_it(a) + b
+end
+
+export task luasing_answer() -> integer
+    say("answer")
+    give counter + 42
+end

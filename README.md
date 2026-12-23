@@ -44,7 +44,7 @@ Verified for Luasing 0.4.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **576 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **594 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
 - Windows/UEFI suite (`tests/run_tests.ps1`): **523 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
@@ -201,11 +201,15 @@ Options:
   (defaults to the host).
 - `--triton`: enables extra optimizations (magic-number signed division and
   remainder by constants); bounds checks are still preserved.
+- `--emit-object`: emit a relocatable object (`linux-x64` ELF `.o`) instead of
+  a self-contained executable. No `main` is required and `export task` /
+  `foreign task` (no DLL) are allowed; the system linker resolves the symbols.
+  `win-x64` COFF objects are a later phase and are rejected for now.
 - `-h` / `--help`, `-V` / `--version`.
 
 If `-o` is omitted, the extension follows the target: `.exe` for Windows,
-`.efi` for UEFI, no suffix for Linux. Output is written only after successful
-compilation.
+`.efi` for UEFI, no suffix for Linux (`.o` with `--emit-object`). Output is
+written only after successful compilation.
 
 CLI details:
 
@@ -803,10 +807,18 @@ system linker) and `export task name(...) ... end` (a global symbol visible
 to C, C++ and assembly; C++ only through `extern "C"`). Both declarations
 belong to the relocatable object mode: the direct executable mode keeps its
 self-contained output and rejects them with a diagnostic and a help line.
-The parser already accepts both forms and rejects, with a diagnostic in both
-suites, direct-mode use, records/arrays by value, `mut` on foreign
-parameters, duplicate symbols and callback (task-pointer) parameters until
-the trampoline phase. Emitting the object and its symbols is the next phase.
+The parser accepts both forms and rejects, with a diagnostic in both suites,
+direct-mode use, records/arrays by value, `mut` on foreign parameters,
+duplicate symbols and callback (task-pointer) parameters until the trampoline
+phase.
+
+`--emit-object` writes a relocatable ELF64 (`ET_REL`) object for `linux-x64`
+with `.text`, `.rodata`, `.data` and `.bss`, a symbol table (exported tasks
+global, runtime helpers, internal tasks and data labels local, foreign tasks
+undefined) and `.rela.text` relocations (`R_X86_64_PLT32` for calls,
+`R_X86_64_PC32` for RIP-relative data). No `main` is required in object mode,
+and an object without exports links with `ld -r` and `cc -shared`; the Linux
+suite checks all of this with `readelf`, `nm`, `ld` and `cc`.
 
 ## Runtime traps
 

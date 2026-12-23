@@ -10,6 +10,7 @@ pub mod ast;
 pub mod codegen;
 pub mod diag;
 pub mod elf;
+pub mod elf_obj;
 pub mod lexer;
 pub mod parser;
 pub mod pe;
@@ -96,6 +97,51 @@ pub fn compile_source_with_warnings(
     let program = parser::parse(tokens, source)?;
     parser::check_direct_mode(&program, source)?;
     codegen::compile_with_warnings(program, source, target, triton)
+}
+
+/// Compile one source buffer into a relocatable object (`--emit-object`).
+/// Boundary declarations (`export task`, `foreign task`) are allowed here
+/// instead of being rejected as in direct mode.
+pub fn compile_object_source(
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<Vec<u8>, String> {
+    compile_object_source_with_warnings(source, target, triton).map(|(o, _)| o)
+}
+
+/// Compile one source buffer into a relocatable object and also return the
+/// non-fatal diagnostics.
+pub fn compile_object_source_with_warnings(
+    source: &str,
+    target: Target,
+    triton: bool,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    if source.len() > 8 * 1024 * 1024 {
+        return Err(crate::diag::format_error(
+            source,
+            crate::diag::Span::new(0, 0),
+            "source file exceeds the 8 MiB limit",
+        ));
+    }
+    let tokens = lexer::lex(source)?;
+    let program = parser::parse(tokens, source)?;
+    codegen::compile_object(program, source, target, triton)
+}
+
+/// Compile a file into a relocatable object at `output`. Like the
+/// executable path, the output is only written after a complete, successful
+/// compilation (written atomically through a temporary file).
+pub fn compile_object_file(
+    input: &Path,
+    output: &Path,
+    target: Target,
+    triton: bool,
+) -> Result<Vec<String>, String> {
+    let source = read_source_limited(input)?;
+    let (object, warnings) = compile_object_source_with_warnings(&source, target, triton)?;
+    write_output_atomic(output, &object, false)?;
+    Ok(warnings)
 }
 
 /// Compile a file into an output path. The output is only written after a
@@ -226,4 +272,115 @@ pub fn compile_file_with_warnings(
     }
 
     Ok(warnings)
+}
+
+/// Read a `.lsg` source file with the same limits as the executable path
+/// (8 MiB, must be regular UTF-8 content).
+fn read_source_limited(input: &Path) -> Result<String, String> {
+    let metadata = std::fs::metadata(input)
+        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
+    if metadata.is_dir() {
+        return Err(format!(
+            "{} is a directory, not a .lsg source file",
+            input.display()
+        ));
+    }
+    const MAX_SOURCE: u64 = 8 * 1024 * 1024;
+    if metadata.len() > MAX_SOURCE {
+        return Err(format!(
+            "{}: source file exceeds the 8 MiB limit",
+            input.display()
+        ));
+    }
+    let file = std::fs::File::open(input)
+        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(MAX_SOURCE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
+    if bytes.len() as u64 > MAX_SOURCE {
+        return Err(format!(
+            "{}: source file exceeds the 8 MiB limit",
+            input.display()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{} is not valid UTF-8", input.display()))
+}
+
+/// Write `image` next to `output` through a unique temporary file and rename
+/// it into place, so an existing output is never truncated on failure. When
+/// `executable` is true (linux-x64 executables) the file gets mode 0755.
+fn write_output_atomic(output: &Path, image: &[u8], executable: bool) -> Result<(), String> {
+    let _ = executable;
+    let file_name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "lsgc-out".to_string());
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ ((std::process::id() as u64) << 32)
+        ^ 0x9e37_79b9_7f4a_7c15;
+    let mut state = seed | 1;
+    let mut tmp = None;
+    let mut writer = None;
+    for _ in 0..100 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let candidate = output.with_file_name(format!(".{file_name}.tmp-{state:016x}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp = Some(candidate);
+                writer = Some(file);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not write {}: {e}", output.display())),
+        }
+    }
+    let (Some(tmp), Some(mut file)) = (tmp, writer) else {
+        return Err(format!(
+            "could not create a temporary file next to {}",
+            output.display()
+        ));
+    };
+    use std::io::Write;
+    if let Err(e) = file.write_all(image).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", output.display()));
+    }
+    drop(file);
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        let result = std::fs::metadata(&tmp)
+            .map_err(|e| format!("could not inspect {}: {e}", output.display()))
+            .and_then(|m| {
+                let mut permissions = m.permissions();
+                permissions.set_mode(0o755);
+                std::fs::set_permissions(&tmp, permissions).map_err(|e| {
+                    format!(
+                        "could not set executable permissions on {}: {e}",
+                        output.display()
+                    )
+                })
+            });
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, output) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", output.display()));
+    }
+    Ok(())
 }

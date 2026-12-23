@@ -296,6 +296,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
 
         if let Some(f) = self.c.foreigns.get(name).cloned() {
+            if self.c.target != crate::Target::WinX64 {
+                return Err(self.c.err(
+                    span,
+                    &format!(
+                        "calling foreign task '{}' on linux-x64 needs the SysV ABI call sequence, which is not emitted yet",
+                        f.name
+                    ),
+                ));
+            }
             if args.len() != f.params.len() {
                 return Err(self.c.err(
                     span,

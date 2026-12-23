@@ -3,7 +3,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use luasing::{compile_file_with_warnings, Target, MAX_WARNINGS, VERSION};
+use luasing::{
+    compile_file_with_warnings, compile_object_file, Target, MAX_WARNINGS, VERSION,
+};
 const HELP: &str = concat!(
     "Luasing compiler (lsgc) ",
     env!("CARGO_PKG_VERSION"),
@@ -15,6 +17,12 @@ const HELP: &str = concat!(
     "  -o, --output <path>    Output executable path (also --output=<path>).\n",
     "  --target <target>      win-x64, linux-x64, uefi-x64 or native.\n",
     "                         Default: the OS lsgc runs on (native).\n",
+    "  --emit-object          Emit a relocatable object file (linux-x64 ELF .o)
+",
+    "                         instead of a self-contained executable. No main is
+",
+    "                         required; export/foreign task are allowed.
+",
     "  --triton               Extra optimizations. Off by default: magic-number\n",
     "                         division/remainder by a constant. Bounds checks\n",
     "                         are always preserved.\n",
@@ -33,6 +41,7 @@ struct Options {
     output: Option<PathBuf>,
     target: Target,
     triton: bool,
+    emit_object: bool,
 }
 
 enum Action {
@@ -63,10 +72,13 @@ fn main() {
         }
         Action::Run(o) => o,
     };
-    let output = opts
-        .output
-        .clone()
-        .unwrap_or_else(|| default_output(&opts.input, opts.target));
+    let output = opts.output.clone().unwrap_or_else(|| {
+        if opts.emit_object {
+            default_object_output(&opts.input, opts.target)
+        } else {
+            default_output(&opts.input, opts.target)
+        }
+    });
     match std::fs::metadata(&opts.input) {
         Ok(m) if m.is_dir() => fail(
             &format!(
@@ -91,7 +103,12 @@ fn main() {
             2,
         );
     }
-    match compile_file_with_warnings(&opts.input, &output, opts.target, opts.triton) {
+    let compiled = if opts.emit_object {
+        compile_object_file(&opts.input, &output, opts.target, opts.triton)
+    } else {
+        compile_file_with_warnings(&opts.input, &output, opts.target, opts.triton)
+    };
+    match compiled {
         Ok(warnings) => {
             // Print at most MAX_WARNINGS distinct warnings, each one bounded
             // by truncate_message, then a single count of the ones omitted:
@@ -114,11 +131,12 @@ fn main() {
     let _ = opts.triton;
     let size = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
     println!(
-        "compiled {} -> {} ({} bytes, {})",
+        "compiled {} -> {} ({} bytes, {}{})",
         opts.input.display(),
         output.display(),
         size,
-        target_name(opts.target)
+        target_name(opts.target),
+        if opts.emit_object { " object" } else { "" }
     );
 }
 
@@ -130,6 +148,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     let mut output: Option<PathBuf> = None;
     let mut target: Option<Target> = None;
     let mut triton = false;
+    let mut emit_object = false;
     let mut help = false;
     let mut version = false;
     let mut end_of_options = false;
@@ -186,6 +205,12 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
                 }
                 triton = true;
             }
+            "--emit-object" => {
+                if emit_object {
+                    return Err("option --emit-object was specified twice".to_string());
+                }
+                emit_object = true;
+            }
             _ if text.starts_with("--target=") => {
                 set_target(&text["--target=".len()..], &mut target)?;
             }
@@ -225,6 +250,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
         output,
         target,
         triton,
+        emit_object,
     }))
 }
 
@@ -257,6 +283,11 @@ fn parse_target(value: &str) -> Result<Target, String> {
 
 fn default_output(input: &Path, target: Target) -> PathBuf {
     input.with_extension(target.default_output_extension())
+}
+
+fn default_object_output(input: &Path, target: Target) -> PathBuf {
+    let ext = if target == Target::WinX64 { "obj" } else { "o" };
+    input.with_extension(ext)
 }
 
 fn target_name(target: Target) -> &'static str {

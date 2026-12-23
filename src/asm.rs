@@ -84,12 +84,15 @@ impl Mem {
 }
 
 #[derive(Clone, Debug)]
-struct Fixup {
-    at: usize,
-    target: String,
-    size: u8, // displacement width in bytes (1 or 4)
+pub struct Fixup {
+    pub at: usize,
+    pub target: String,
+    pub size: u8, // displacement width in bytes (1 or 4)
     // Instruction bytes that follow the displacement (an immediate).
-    trailing: usize,
+    pub trailing: usize,
+    // True for a call/jmp/jcc displacement (R_X86_64_PLT32 in an object),
+    // false for a RIP-relative data reference (R_X86_64_PC32).
+    pub call: bool,
 }
 
 #[derive(Default)]
@@ -147,6 +150,25 @@ impl Asm {
 
     pub fn label_offset(&self, name: &str) -> Option<usize> {
         self.labels.get(name).copied()
+    }
+
+    /// Every label defined in the code section with its byte offset.
+    pub fn labels(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.labels.iter().map(|(k, v)| (k.as_str(), *v))
+    }
+
+    /// Unresolved references recorded while emitting, in emission order.
+    pub fn fixups(&self) -> &[Fixup] {
+        &self.fixups
+    }
+
+    /// Fail if an internal label was defined twice (the object writer patches
+    /// displacements itself and does not run `resolve`).
+    pub fn check_errors(&self) -> Result<(), String> {
+        if let Some(e) = self.errors.first() {
+            return Err(e.clone());
+        }
+        Ok(())
     }
 
     pub fn resolve(&mut self, text_va: u64, external: &HashMap<String, u64>) -> Result<(), String> {
@@ -265,6 +287,7 @@ impl Asm {
                     target: label,
                     size: 4,
                     trailing: 0,
+                    call: false,
                 });
                 self.code.extend_from_slice(&[0, 0, 0, 0]);
                 self.fixup_ends.push(at + 4);
@@ -630,6 +653,7 @@ impl Asm {
             target: target.to_string(),
             size: 4,
             trailing: 0,
+            call: true,
         });
         self.code.extend_from_slice(&[0, 0, 0, 0]);
         self.fixup_ends.push(at + 4);
@@ -652,6 +676,7 @@ impl Asm {
             target: target.to_string(),
             size: 1,
             trailing: 0,
+            call: false,
         });
         self.fixup_ends.push(at + 1);
         self.code.extend_from_slice(&[0]);

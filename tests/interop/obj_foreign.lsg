@@ -1,0 +1,8 @@
+# Z02: a foreign task declared without a DLL becomes an undefined symbol in
+# the object's symbol table (the linker resolves it). Calling it arrives with
+# the SysV call sequence of the next phase.
+foreign task c_add(a: integer, b: integer) -> integer
+
+export task luasing_add(a: integer, b: integer) -> integer
+    give a + b
+end

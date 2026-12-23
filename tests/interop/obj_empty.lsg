@@ -1,0 +1,5 @@
+# Z02: an object with no exported symbols must still be a valid relocatable
+# ELF that the system linker accepts.
+task helper(x: integer) -> integer
+    give x * 2
+end

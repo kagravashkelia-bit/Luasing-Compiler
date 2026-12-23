@@ -594,7 +594,9 @@ pub struct EmitRequest {
     pub target: Target,
     pub used: BTreeSet<Builtin>,
     pub traps: BTreeSet<TrapKind>,
-    pub main_label: String,
+    /// Entry code is emitted only when the program has a `main` and the
+    /// output is an executable; object files carry no entry point.
+    pub main_label: Option<String>,
     pub main_void: bool,
     /// Internal runtime helper labels requested directly by the code
     /// generator (for example `__rt_text_index` or `__rt_f64_to_str`).
@@ -640,7 +642,15 @@ pub fn emit(
     for b in &req.used {
         g.emit_builtin(*b)?;
     }
-    g.emit_entry(&req.main_label, req.main_void)?;
+    match &req.main_label {
+        Some(main) => g.emit_entry(main, req.main_void)?,
+        None => {
+            // No entry code: the loader or the linker's runtime entry owns
+            // the process. The stack-budget cell still has to exist because
+            // every prologue compares against it.
+            g.add_bss("__rt_stack_limit", 8, 8)?;
+        }
+    }
     Ok(g.imports)
 }
 

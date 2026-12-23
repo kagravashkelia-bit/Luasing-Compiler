@@ -854,6 +854,57 @@ else
     check "pointer format compiles" ok "error: $(head -1 "$out/ptr_format.log")"
 fi
 
+# ---- C ABI object mode (Z02) ----
+echo '== object mode ELF (linux-x64) =='
+obj="$out/obj"
+mkdir -p "$obj"
+obj_compile() { # src_rel out_path [extra flags...]
+    local src="$1" dst="$2"
+    shift 2
+    timeout 60s "$LSGC" "$(hostpath "$tests/$src")" --target linux-x64 --emit-object -o "$(hostpath "$dst")" "$@" >"$dst.log" 2>&1
+}
+if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
+    obj_compile interop/obj_exports.lsg "$obj/obj_exports.o"
+    check "emit-object compiles an exported task (no main)" 0 "$?"
+    check "emit-object produces an ELF relocatable" ok "$(readelf -h "$obj/obj_exports.o" 2>/dev/null | grep -q 'Type:.*REL' && echo ok || echo missing)"
+    check "emit-object has .text .rodata .data .bss" ok "$(readelf -S "$obj/obj_exports.o" 2>/dev/null | grep -q '\.bss' && readelf -S "$obj/obj_exports.o" | grep -q '\.data' && readelf -S "$obj/obj_exports.o" | grep -q '\.rodata' && echo ok || echo missing)"
+    check "emit-object exports luasing_add global" ok "$(nm "$obj/obj_exports.o" | grep -q ' T luasing_add$' && echo ok || echo missing)"
+    check "emit-object exports luasing_answer global" ok "$(nm "$obj/obj_exports.o" | grep -q ' T luasing_answer$' && echo ok || echo missing)"
+    check "emit-object keeps internal tasks local" ok "$(nm "$obj/obj_exports.o" | grep -q ' t __fn_0$' && echo ok || echo missing)"
+    check "emit-object keeps runtime helpers local" ok "$(nm "$obj/obj_exports.o" | grep -q ' t __rt_trap$' && echo ok || echo missing)"
+    check "emit-object puts globals in bss" ok "$(nm "$obj/obj_exports.o" | grep -q ' b __g_0_counter$' && echo ok || echo missing)"
+    check "emit-object emits RIP-relative PC32 relocs" ok "$(readelf -r "$obj/obj_exports.o" 2>/dev/null | grep -q 'R_X86_64_PC32' && echo ok || echo missing)"
+    check "emit-object emits call PLT32 relocs" ok "$(readelf -r "$obj/obj_exports.o" 2>/dev/null | grep -q 'R_X86_64_PLT32' && echo ok || echo missing)"
+
+    obj_compile interop/obj_empty.lsg "$obj/obj_empty.o"
+    check "emit-object compiles an object without exports" 0 "$?"
+    check "emit-object without exports defines no global symbol" "" "$(nm -g --defined-only "$obj/obj_empty.o" 2>/dev/null | tr -d '\r' | head -3)"
+
+    obj_compile interop/obj_foreign.lsg "$obj/obj_foreign.o"
+    check "emit-object compiles a foreign declaration" 0 "$?"
+    check "emit-object leaves foreign symbols undefined" ok "$(nm "$obj/obj_foreign.o" | grep -q ' U c_add$' && echo ok || echo missing)"
+
+    if command -v ld >/dev/null 2>&1; then
+        ld -r "$obj/obj_empty.o" -o "$obj/obj_empty_linked.o" 2>"$obj/ld.log"
+        check "ld -r links the empty-exports object" 0 "$?"
+        if command -v cc >/dev/null 2>&1; then
+            cc -nostdlib -shared -o "$obj/obj_empty.so" "$obj/obj_empty.o" 2>"$obj/cc.log"
+            check "cc links the empty-exports object" 0 "$?"
+        else
+            echo "  SKIP cc link check (C compiler not installed; CI runs it)"
+        fi
+    else
+        echo "  SKIP ld link check (binutils linker not installed; CI runs it)"
+        echo "  SKIP cc link check (binutils linker not installed; CI runs it)"
+    fi
+
+    timeout 60s "$LSGC" "$(hostpath "$tests/interop/obj_exports.lsg")" --target win-x64 --emit-object -o "$(hostpath "$obj/obj_exports_win.o")" >"$obj/obj_exports_win.o.log" 2>&1
+    check "emit-object rejects win-x64 target for now" 1 "$?"
+    check "emit-object win-x64 message names linux-x64" ok "$(grep -q 'linux-x64' "$obj/obj_exports_win.o.log" && echo ok || echo missing)"
+else
+    echo "  SKIP object-mode checks (binutils readelf/nm not installed; CI runs them)"
+fi
+
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
 if compile "$root/examples/hola.lsg" "$out/hola"; then
@@ -907,6 +958,7 @@ direct_linux=(
     lang/read_line_full lang/triton_div security/fuzz_big_string
     security/fuzz_deep_call security/fuzz_many_funcs
     syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
+    interop/obj_exports interop/obj_empty interop/obj_foreign
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done
