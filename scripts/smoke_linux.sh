@@ -9,6 +9,13 @@ set -u
 asset="$1"
 arch="$2"
 version="$3"
+# A bare file name (lsgc-0.3.2-linux-x86_64) is not on PATH: make it a path in
+# the current directory so the shell executes the file instead of searching
+# PATH for it.
+case "$asset" in
+    */*) ;;
+    *) asset="./$asset" ;;
+esac
 tmp="$(mktemp -d)"
 # Keep the script's own exit status: POSIX shells (bash 5.3 here) return the
 # status of the last command run in the EXIT trap unless the trap exits with
@@ -34,6 +41,10 @@ run_asset() {
     fi
 }
 
+if [ ! -x "$asset" ] && [ -z "$qemu" ]; then
+    echo "smoke: $asset is not an executable file"
+    exit 1
+fi
 got="$(run_asset --version 2>&1)" || { echo "smoke: --version failed: $got"; exit 1; }
 echo "smoke: --version -> $got"
 if [ "$got" != "lsgc $version" ]; then
