@@ -17,12 +17,11 @@ const HELP: &str = concat!(
     "  -o, --output <path>    Output executable path (also --output=<path>).\n",
     "  --target <target>      win-x64, linux-x64, uefi-x64 or native.\n",
     "                         Default: the OS lsgc runs on (native).\n",
-    "  --emit-object          Emit a relocatable object file (linux-x64 ELF .o)
-",
-    "                         instead of a self-contained executable. No main is
-",
-    "                         required; export/foreign task are allowed.
-",
+    "  --emit-object          Emit a relocatable object file (linux-x64 ELF .o)\n",
+    "                         instead of a self-contained executable. No main is\n",
+    "                         required; export/foreign task are allowed.\n",
+    "  --emit-header <path>   Also write a C/C++ header for the exported tasks\n",
+    "                         (luasing_init plus prototypes; ABI C v1).\n",
     "  --triton               Extra optimizations. Off by default: magic-number\n",
     "                         division/remainder by a constant. Bounds checks\n",
     "                         are always preserved.\n",
@@ -42,6 +41,7 @@ struct Options {
     target: Target,
     triton: bool,
     emit_object: bool,
+    emit_header: Option<PathBuf>,
 }
 
 enum Action {
@@ -128,6 +128,11 @@ fn main() {
             process::exit(1);
         }
     }
+    if let Some(header) = &opts.emit_header {
+        if let Err(e) = luasing::header::write_header_file(&opts.input, header) {
+            fail(&e, 1);
+        }
+    }
     let _ = opts.triton;
     let size = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
     println!(
@@ -149,6 +154,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     let mut target: Option<Target> = None;
     let mut triton = false;
     let mut emit_object = false;
+    let mut emit_header: Option<PathBuf> = None;
     let mut help = false;
     let mut version = false;
     let mut end_of_options = false;
@@ -211,6 +217,34 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
                 }
                 emit_object = true;
             }
+            "--emit-header" => {
+                i += 1;
+                let value = args.get(i).ok_or("missing path after --emit-header")?;
+                let path = PathBuf::from(value);
+                if path.as_os_str().is_empty()
+                    || path
+                        .to_str()
+                        .map(|v| v.starts_with('-'))
+                        .unwrap_or(false)
+                {
+                    return Err(
+                        "missing path after --emit-header (a path cannot start with '-')"
+                            .to_string(),
+                    );
+                }
+                if emit_header.replace(path).is_some() {
+                    return Err("option --emit-header was specified twice".to_string());
+                }
+            }
+            _ if text.starts_with("--emit-header=") => {
+                let value = &text["--emit-header=".len()..];
+                if value.is_empty() {
+                    return Err("option --emit-header needs a non-empty path".to_string());
+                }
+                if emit_header.replace(PathBuf::from(value)).is_some() {
+                    return Err("option --emit-header was specified twice".to_string());
+                }
+            }
             _ if text.starts_with("--target=") => {
                 set_target(&text["--target=".len()..], &mut target)?;
             }
@@ -251,6 +285,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
         target,
         triton,
         emit_object,
+        emit_header,
     }))
 }
 

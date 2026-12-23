@@ -88,6 +88,15 @@ platform C ABI.
   object exports a C-compatible `main` that calls `luasing_init()` and then
   the Luasing `main`.
 
+## Status
+
+- `linux-x64` object mode: implemented (System V AMD64): `foreign task` calls,
+  exported SysV wrappers, `luasing_init()`, C-compatible `main` and
+  `--emit-header`.
+- `win-x64` object mode: COFF objects and the Microsoft x64 boundary arrive in
+  later phases; `foreign "dll" task` keeps its existing behaviour (and still
+  rejects `real` until then).
+
 ## Rejections (all with a diagnostic that names the fix)
 
 - Using `export task` or `foreign task` without a DLL in direct mode.
@@ -100,6 +109,9 @@ platform C ABI.
 - The same name declared as both `export task` and `foreign task`, or
   duplicated in any other way.
 - A task-pointer parameter or return until the trampoline phase lands.
+- A `mut` boolean (`boolean` out-pointer): the C side passes a `uint8_t *`,
+  while the internal out-parameter writes a machine word; use a `pointer` or
+  an `integer` out-parameter instead.
 
 ## Versioning
 

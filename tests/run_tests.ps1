@@ -960,6 +960,8 @@ $excludedWin = @{
     'interop/obj_empty' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
     'interop/obj_exports' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
     'interop/obj_foreign' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
+    'interop/c_boundary' = 'C ABI boundary (object mode, gcc link) is linux-x64 only; run by the Linux suite'
+    'interop/luasing_main' = 'C ABI boundary (object mode, gcc link) is linux-x64 only; run by the Linux suite'
 }
 $directWin = @(
     'lang/constfold', 'lang/ffi', 'lang/ffi_createfile', 'lang/fsenv', 'lang/global_read_line',

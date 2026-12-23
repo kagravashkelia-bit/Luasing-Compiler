@@ -11,6 +11,7 @@ pub mod codegen;
 pub mod diag;
 pub mod elf;
 pub mod elf_obj;
+pub mod header;
 pub mod lexer;
 pub mod parser;
 pub mod pe;
@@ -276,7 +277,7 @@ pub fn compile_file_with_warnings(
 
 /// Read a `.lsg` source file with the same limits as the executable path
 /// (8 MiB, must be regular UTF-8 content).
-fn read_source_limited(input: &Path) -> Result<String, String> {
+pub(crate) fn read_source_limited(input: &Path) -> Result<String, String> {
     let metadata = std::fs::metadata(input)
         .map_err(|e| format!("could not read {}: {e}", input.display()))?;
     if metadata.is_dir() {

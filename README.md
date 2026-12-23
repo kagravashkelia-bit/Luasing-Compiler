@@ -44,7 +44,7 @@ Verified for Luasing 0.4.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **594 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **614 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
 - Windows/UEFI suite (`tests/run_tests.ps1`): **523 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
@@ -819,6 +819,17 @@ undefined) and `.rela.text` relocations (`R_X86_64_PLT32` for calls,
 `R_X86_64_PC32` for RIP-relative data). No `main` is required in object mode,
 and an object without exports links with `ld -r` and `cc -shared`; the Linux
 suite checks all of this with `readelf`, `nm`, `ld` and `cc`.
+
+In object mode on `linux-x64` the boundary is live with the System V AMD64
+C ABI: integer/pointer arguments in `rdi/rsi/rdx/rcx/r8/r9`, `real` in
+`xmm0`–`xmm7` with a separate counter, stack arguments after the 6th integer
+/ 8th float, 16-byte alignment at the `call`, `boolean` normalized to 0/1,
+and `mut` scalars as out-pointers. Each `export task` gets a generated SysV
+wrapper, `luasing_init()` (idempotent: globals, arena, stack budget) is
+exported, and a Luasing `main` becomes a C-compatible `main`. `--emit-header
+<path>` writes `luasing.h` (`int64_t`, `double`, `uint8_t`, `const char *`,
+`void *`, `extern "C"` guards, `luasing_init`). The Linux suite compiles C
+helpers, a C `main` and an exported-main object with `gcc` and runs them.
 
 ## Runtime traps
 

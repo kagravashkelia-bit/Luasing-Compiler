@@ -270,11 +270,17 @@ fn compile_inner(
             .or_default()
             .insert(f.name.clone());
     }
-    // Exported tasks: (public symbol name, internal label).
+    // Exported tasks: (public symbol name, internal label). In object mode
+    // the public symbol is a SysV ABI wrapper; the internal label keeps its
+    // internal calling convention.
     let mut exported: Vec<(String, String)> = Vec::new();
     for (i, f) in program.functions.iter().enumerate() {
         if f.exported {
-            exported.push((f.name.clone(), order[i].label.clone()));
+            if object {
+                exported.push((f.name.clone(), format!("__exp_{i}")));
+            } else {
+                exported.push((f.name.clone(), order[i].label.clone()));
+            }
         }
     }
     let mut globals: HashMap<String, GlobalVar> = HashMap::new();
@@ -354,14 +360,26 @@ fn compile_inner(
             continue;
         }
         let sig = order[i].clone();
-        let is_main = f.name == "main";
+        let is_main = f.name == "main" && !object;
         compile_function(&mut c, f, &sig, is_main)?;
+    }
+    if object {
+        emit_object_boundary_wrappers(&mut c, &program, &order)?;
+        exported.push(("luasing_init".to_string(), "__exp_init".to_string()));
+        if let Some(m) = &main_sig {
+            let _ = m;
+            exported.push(("main".to_string(), "__exp_main".to_string()));
+        }
     }
     let req = runtime::EmitRequest {
         target,
         used: c.used.clone(),
         traps: c.traps.clone(),
-        main_label: main_sig.as_ref().map(|m| m.label.clone()),
+        main_label: if object {
+            None
+        } else {
+            main_sig.as_ref().map(|m| m.label.clone())
+        },
         main_void: main_sig
             .as_ref()
             .map(|m| matches!(m.ret, Type::Void))
@@ -1477,4 +1495,142 @@ end
         ];
         assert_eq!(bytes, expected);
     }
+}
+
+/// Normalize the low byte of EAX to a 0/1 boolean, clearing the upper bits:
+/// the C ABI only guarantees the low byte on entry and on return.
+fn emit_normalize_bool_rax(c: &mut Compiler) {
+    c.asm.movzx_eax_al();
+    c.asm.test_rr(Reg::Rax, Reg::Rax);
+    c.asm.setcc_al(Cond::Ne);
+    c.asm.movzx_eax_al();
+}
+
+enum BoundarySrc {
+    Gp(usize),
+    Xmm(usize),
+    Stack(usize),
+}
+
+/// Emit the object-mode boundary code: `luasing_init`, one System V ABI
+/// wrapper per exported task, and a C-compatible `main` when the program
+/// has a Luasing `main`. The wrappers read the platform C ABI arguments,
+/// translate them into the internal calling convention, call the internal
+/// task and translate the return value back.
+fn emit_object_boundary_wrappers(
+    c: &mut Compiler,
+    program: &Program,
+    order: &[FnSig],
+) -> Result<(), String> {
+    // luasing_init: idempotent globals, stack budget.
+    c.asm.label("__exp_init");
+    c.asm.push_r(Reg::Rbp);
+    c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+    c.asm.mov_rr(Reg::Rax, Reg::Rsp);
+    c.asm.sub_ri(Reg::Rax, 6 * 1024 * 1024);
+    c.asm.mov_mr(Mem::rip("__rt_stack_limit"), Reg::Rax);
+    emit_global_init(c)?;
+    c.asm.leave();
+    c.asm.ret();
+
+    for (i, f) in program.functions.iter().enumerate() {
+        if f.exported {
+            emit_export_wrapper(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?;
+        }
+    }
+
+    if let Some(main_idx) = program.functions.iter().position(|f| f.name == "main") {
+        c.asm.label("__exp_main");
+        c.asm.push_r(Reg::Rbp);
+        c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+        c.asm.call_label("__exp_init");
+        c.asm.call_label(&order[main_idx].label);
+        c.asm.leave();
+        c.asm.ret();
+    }
+    Ok(())
+}
+
+/// System V AMD64 wrapper for one exported task.
+fn emit_export_wrapper(
+    c: &mut Compiler,
+    wrapper_label: &str,
+    target_label: &str,
+    params: &[Param],
+    ret: &Type,
+) -> Result<(), String> {
+    const GP: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
+    let mut src: Vec<BoundarySrc> = Vec::with_capacity(params.len());
+    let mut g = 0usize;
+    let mut f = 0usize;
+    let mut st = 0usize;
+    for p in params {
+        if p.ty == Type::Real {
+            if f < 8 {
+                src.push(BoundarySrc::Xmm(f));
+                f += 1;
+            } else {
+                src.push(BoundarySrc::Stack(st));
+                st += 1;
+            }
+        } else if g < 6 {
+            src.push(BoundarySrc::Gp(g));
+            g += 1;
+        } else {
+            src.push(BoundarySrc::Stack(st));
+            st += 1;
+        }
+    }
+    let n = params.len();
+    let slots = ((8 * n) + 15) / 16 * 16;
+    let slot = |i: usize| Mem::base(Reg::Rbp, -(8 * i as i32 + 8));
+    c.asm.label(wrapper_label);
+    c.asm.push_r(Reg::Rbp);
+    c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+    if slots > 0 {
+        c.asm.sub_rsp(slots as i32);
+    }
+    for (i, p) in params.iter().enumerate() {
+        match src[i] {
+            BoundarySrc::Gp(k) => c.asm.mov_mr(slot(i), GP[k]),
+            BoundarySrc::Xmm(k) => c.asm.movsd_mem_xmm(slot(i), k as u8),
+            BoundarySrc::Stack(k) => {
+                c.asm
+                    .mov_rm(Reg::Rax, Mem::base(Reg::Rbp, 16 + 8 * k as i32));
+                c.asm.mov_mr(slot(i), Reg::Rax);
+            }
+        }
+        if p.ty == Type::Bool {
+            c.asm.mov_rm(Reg::Rax, slot(i));
+            emit_normalize_bool_rax(c);
+            c.asm.mov_mr(slot(i), Reg::Rax);
+        }
+    }
+    // Internal outgoing area: 32 bytes of shadow space plus stack arguments
+    // 5..n, 16-byte aligned at the call.
+    let area = 32 + 8 * n.saturating_sub(4);
+    let total = ((area as usize) + 15) / 16 * 16;
+    c.asm.sub_rsp(total as i32);
+    for i in 0..n {
+        c.asm.mov_rm(Reg::Rax, slot(i));
+        c.asm.mov_mr(Mem::base(Reg::Rsp, arg_slot(i)), Reg::Rax);
+    }
+    for (i, reg) in ARG_REGS.iter().enumerate() {
+        if i < n {
+            c.asm.mov_rm(*reg, Mem::base(Reg::Rsp, 8 * i as i32));
+        }
+    }
+    c.asm.call_label(target_label);
+    c.asm.add_rsp(total as i32);
+    match ret {
+        // Internal tasks already return `real` in xmm0 and everything else
+        // in rax, which is exactly the SysV ABI; only `boolean` needs the
+        // low-byte normalization.
+        Type::Bool => emit_normalize_bool_rax(c),
+        Type::Void => c.asm.xor_eax_eax(),
+        _ => {}
+    }
+    c.asm.leave();
+    c.asm.ret();
+    Ok(())
 }

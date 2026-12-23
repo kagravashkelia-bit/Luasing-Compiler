@@ -1337,6 +1337,12 @@ impl<'a> Parser<'a> {
             if let Some(msg) = c_boundary_type_error(&p.ty) {
                 return Err(self.err(p.span, msg));
             }
+            if p.mutable && p.ty == Type::Bool {
+                return Err(self.err(
+                    p.span,
+                    "a `mut` boolean cannot cross the C ABI boundary; use a `pointer` or an `integer` out-parameter",
+                ));
+            }
         }
         if let Some(msg) = c_boundary_type_error(&f.ret) {
             return Err(self.err(decl_span, msg));
@@ -1393,7 +1399,9 @@ impl<'a> Parser<'a> {
                 self.reject_type_name_conflict(&pname, pspan)?;
                 self.expect(TokenKind::Colon, "':' before the parameter type")?;
                 let ty = self.ty()?;
-                if matches!(ty, Type::Real | Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
+                if matches!(ty, Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_))
+                    || (matches!(ty, Type::Real) && dll.is_some())
+                {
                     return Err(self.err(
                         pspan,
                         "foreign parameters support integer, boolean, text and pointer/task-pointer types",
@@ -1427,7 +1435,9 @@ impl<'a> Parser<'a> {
         let mut ret = Type::Void;
         if self.eat(TokenKind::Arrow) {
             ret = self.ty()?;
-            if matches!(ret, Type::Real | Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
+            if matches!(ret, Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_))
+                || (matches!(ret, Type::Real) && dll.is_some())
+            {
                 return Err(self.err(
                     start,
                     "foreign return types support integer, boolean, text, pointer/task-pointer or nothing",

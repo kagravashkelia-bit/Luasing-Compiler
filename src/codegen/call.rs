@@ -296,14 +296,20 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
 
         if let Some(f) = self.c.foreigns.get(name).cloned() {
-            if self.c.target != crate::Target::WinX64 {
+            if args.len() != f.params.len() {
                 return Err(self.c.err(
                     span,
                     &format!(
-                        "calling foreign task '{}' on linux-x64 needs the SysV ABI call sequence, which is not emitted yet",
-                        f.name
+                        "{} expects {} {}, got {}",
+                        name,
+                        f.params.len(),
+                        arguments_word(f.params.len()),
+                        args.len()
                     ),
                 ));
+            }
+            if self.c.target != crate::Target::WinX64 {
+                return self.compile_sysv_foreign_call(&f, args, span);
             }
             if args.len() != f.params.len() {
                 return Err(self.c.err(
@@ -489,6 +495,102 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 .lea(Reg::Rax, Mem::base(Reg::Rbp, -(off as i32)));
         }
         Ok(sig.ret.clone())
+    }
+
+    /// Call a foreign task with the System V AMD64 C ABI (linux-x64 object
+    /// mode): integer class arguments in rdi/rsi/rdx/rcx/r8/r9, `real` in
+    /// xmm0-7 with a separate counter, overflow arguments on the stack at
+    /// [rsp], [rsp+8], ..., 16-byte aligned at the call. A `boolean` argument
+    /// is 0/1 and a `boolean` result is normalized to 0/1 on return.
+    fn compile_sysv_foreign_call(
+        &mut self,
+        f: &ForeignItem,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Type, String> {
+        const SYSV_GP: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
+        let mut classes: Vec<(u8, usize)> = Vec::with_capacity(args.len());
+        let mut g = 0usize;
+        let mut x = 0usize;
+        let mut st = 0usize;
+        for p in &f.params {
+            if p.ty == Type::Real {
+                if x < 8 {
+                    classes.push((1, x));
+                    x += 1;
+                } else {
+                    classes.push((2, st));
+                    st += 1;
+                }
+            } else if g < 6 {
+                classes.push((0, g));
+                g += 1;
+            } else {
+                classes.push((2, st));
+                st += 1;
+            }
+        }
+        let _ = span;
+        let n = args.len();
+        let stack_bytes = 8 * st;
+        let temp_base = stack_bytes;
+        let raw = temp_base + 8 * n;
+        let pad = if (self.depth + self.outgoing + raw / 8) % 2 == 1 {
+            8
+        } else {
+            0
+        };
+        let total = raw + pad;
+        self.c.asm.sub_rsp(total as i32);
+        self.outgoing += total / 8;
+        for (i, a) in args.iter().enumerate() {
+            let t = self.compile_expr(a)?;
+            let t = self.coerce_int_to_real(t, &f.params[i].ty);
+            if !Self::assignable_value(&t, &f.params[i].ty, a) {
+                return Err(self.c.err(
+                    a.span(),
+                    &format!(
+                        "argument {}: expected {} but got {}",
+                        i + 1,
+                        f.params[i].ty.name(),
+                        t.name()
+                    ),
+                ));
+            }
+            let off = (temp_base + 8 * i) as i32;
+            if f.params[i].ty == Type::Real {
+                self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rsp, off), 0);
+            } else {
+                self.c.asm.mov_mr(Mem::base(Reg::Rsp, off), Reg::Rax);
+            }
+        }
+        // Stack arguments go at [rsp], [rsp+8], ... in argument order.
+        for (i, c) in classes.iter().enumerate() {
+            if let (2, k) = *c {
+                self.c
+                    .asm
+                    .mov_rm(Reg::Rax, Mem::base(Reg::Rsp, (temp_base + 8 * i) as i32));
+                self.c.asm.mov_mr(Mem::base(Reg::Rsp, 8 * k as i32), Reg::Rax);
+            }
+        }
+        for (i, c) in classes.iter().enumerate() {
+            let off = (temp_base + 8 * i) as i32;
+            match *c {
+                (0, k) => self.c.asm.mov_rm(SYSV_GP[k], Mem::base(Reg::Rsp, off)),
+                (1, k) => self.c.asm.movsd_xmm_mem(k as u8, Mem::base(Reg::Rsp, off)),
+                _ => {}
+            }
+        }
+        self.c.asm.call_label(&f.name);
+        self.c.asm.add_rsp(total as i32);
+        self.outgoing -= total / 8;
+        if f.ret == Type::Bool {
+            self.c.asm.movzx_eax_al();
+            self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+            self.c.asm.setcc_al(Cond::Ne);
+            self.c.asm.movzx_eax_al();
+        }
+        Ok(f.ret.clone())
     }
 
     pub(crate) fn compile_indirect_call(

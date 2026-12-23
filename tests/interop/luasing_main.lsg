@@ -1,0 +1,6 @@
+# Z03: a Luasing program with main compiled to an object exports a
+# C-compatible main that initialises and calls the Luasing main task.
+task main() -> integer
+    say("from luasing main")
+    give 7
+end

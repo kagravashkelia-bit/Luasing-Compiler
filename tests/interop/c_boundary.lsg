@@ -1,0 +1,48 @@
+# Z03: C ABI v1 boundary. Luasing calls C functions (integers, doubles,
+# stack arguments 7..8, mixed integer/float, an out-pointer through
+# pointer[integer] and boolean results) and C calls the exported tasks.
+foreign task c_add(a: integer, b: integer) -> integer
+foreign task c_sum8(a: integer, b: integer, c: integer, d: integer, e: integer, f: integer, g: integer, h: integer) -> integer
+foreign task c_scale(x: real, k: real) -> real
+foreign task c_mix(a: integer, x: real, b: integer, y: real, c: integer, d: integer, e: integer, f: integer, g: integer) -> integer
+foreign task c_store(p: pointer[integer]) -> nothing
+foreign task c_is_pos(x: integer) -> boolean
+
+export task luasing_add(a: integer, b: integer) -> integer
+    give a + b
+end
+
+export task luasing_scale(x: real) -> real
+    give x * 2.0
+end
+
+export task luasing_bool(v: boolean) -> boolean
+    give not v
+end
+
+export task luasing_out(mut x: integer) -> nothing
+    x = x + 100
+end
+
+export task luasing_check() -> integer
+    make total: integer = 0
+    total = total + c_add(20, 22)
+    total = total + c_sum8(1, 2, 3, 4, 5, 6, 7, 8)
+    make r: real = c_scale(1.5, 2.0)
+    when r == 3.0
+        total = total + 1
+    end
+    total = total + c_mix(1, 0.5, 2, 0.25, 3, 4, 5, 6, 7)
+    make slot: integer = 0
+    c_store(&slot)
+    when slot == 1234
+        total = total + 1
+    end
+    when c_is_pos(5)
+        total = total + 1
+    end
+    when not c_is_pos(-1)
+        total = total + 1
+    end
+    give total
+end

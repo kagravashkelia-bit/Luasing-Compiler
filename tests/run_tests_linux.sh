@@ -878,7 +878,8 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
 
     obj_compile interop/obj_empty.lsg "$obj/obj_empty.o"
     check "emit-object compiles an object without exports" 0 "$?"
-    check "emit-object without exports defines no global symbol" "" "$(nm -g --defined-only "$obj/obj_empty.o" 2>/dev/null | tr -d '\r' | head -3)"
+    check "emit-object without exports defines only luasing_init" "luasing_init" "$(nm -g --defined-only "$obj/obj_empty.o" 2>/dev/null | awk '{print $3}' | tr -d '' | tr '
+' ' ' | sed 's/ $//')"
 
     obj_compile interop/obj_foreign.lsg "$obj/obj_foreign.o"
     check "emit-object compiles a foreign declaration" 0 "$?"
@@ -903,6 +904,46 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     check "emit-object win-x64 message names linux-x64" ok "$(grep -q 'linux-x64' "$obj/obj_exports_win.o.log" && echo ok || echo missing)"
 else
     echo "  SKIP object-mode checks (binutils readelf/nm not installed; CI runs them)"
+fi
+
+# ---- C ABI v1 boundary: SysV calls, header and luasing_init (Z03) ----
+echo '== C ABI v1 boundary (linux-x64) =='
+if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
+    timeout 60s "$LSGC" "$(hostpath "$tests/interop/c_boundary.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/c_boundary.o")" --emit-header "$(hostpath "$obj/luasing.h")" >"$obj/c_boundary.log" 2>&1
+    check "Z03 object + header compile" 0 "$?"
+    check "header has include guard" ok "$(grep -q '^#ifndef LUASING_H$' "$obj/luasing.h" && echo ok || echo missing)"
+    check "header has extern C guard" ok "$(grep -q 'extern \"C\"' "$obj/luasing.h" && echo ok || echo missing)"
+    check "header declares luasing_init" ok "$(grep -qF 'void luasing_init(void);' "$obj/luasing.h" && echo ok || echo missing)"
+    check "header declares int64_t task" ok "$(grep -qF 'int64_t luasing_add(int64_t a, int64_t b);' "$obj/luasing.h" && echo ok || echo missing)"
+    check "header declares double task" ok "$(grep -qF 'double luasing_scale(double x);' "$obj/luasing.h" && echo ok || echo missing)"
+    check "header declares uint8_t boolean task" ok "$(grep -qF 'uint8_t luasing_bool(uint8_t v);' "$obj/luasing.h" && echo ok || echo missing)"
+    check "header declares mut out-pointer" ok "$(grep -qF 'void luasing_out(int64_t *x);' "$obj/luasing.h" && echo ok || echo missing)"
+    check "object exports luasing_init" ok "$(nm "$obj/c_boundary.o" | grep -q ' T luasing_init$' && echo ok || echo missing)"
+    check "object has SysV PLT32 calls to C" ok "$(readelf -r "$obj/c_boundary.o" | grep -q 'c_sum8' && echo ok || echo missing)"
+    if command -v gcc >/dev/null 2>&1; then
+        gcc -c "$tests/interop/helper.c" -o "$obj/helper.o" 2>"$obj/helper.log"
+        check "Z03 C helper compiles" 0 "$?"
+        gcc -c "$tests/interop/main_c.c" -o "$obj/main_c.o" 2>"$obj/main_c.log"
+        check "Z03 C main compiles" 0 "$?"
+        gcc -o "$obj/c_boundary" "$obj/c_boundary.o" "$obj/helper.o" "$obj/main_c.o" 2>"$obj/link.log"
+        check "Z03 C links with the Luasing object" 0 "$?"
+        timeout 15s "$obj/c_boundary" >"$obj/c_boundary.out" 2>"$obj/c_boundary.err"
+        check "Z03 C/Luasing program exits 0" 0 "$?"
+        check_file "Z03 C/Luasing output" "$obj/c_boundary.out" 'add=42|scale=4.5|bool=0|out=105|check=117'
+        timeout 60s "$LSGC" "$(hostpath "$tests/interop/luasing_main.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/luasing_main.o")" >"$obj/luasing_main.log" 2>&1
+        check "Z03 object with Luasing main compiles" 0 "$?"
+        check "Z03 object exports C main" ok "$(nm "$obj/luasing_main.o" | grep -q ' T main$' && echo ok || echo missing)"
+        gcc -o "$obj/luasing_main" "$obj/luasing_main.o" 2>"$obj/luasing_main_link.log"
+        check "Z03 C runtime links the exported main" 0 "$?"
+        timeout 15s "$obj/luasing_main" >"$obj/luasing_main.out" 2>"$obj/luasing_main.err"
+        code=$?
+        check "Z03 exported main exit code 7" 7 "$code"
+        check_file "Z03 exported main output" "$obj/luasing_main.out" 'from luasing main'
+    else
+        echo "  SKIP Z03 C compile/link/run checks (gcc not installed; CI runs them)"
+    fi
+else
+    echo "  SKIP Z03 boundary checks (binutils readelf/nm not installed; CI runs them)"
 fi
 
 # ---- repository examples ----
@@ -959,6 +1000,7 @@ direct_linux=(
     security/fuzz_deep_call security/fuzz_many_funcs
     syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
     interop/obj_exports interop/obj_empty interop/obj_foreign
+    interop/c_boundary interop/luasing_main
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done
