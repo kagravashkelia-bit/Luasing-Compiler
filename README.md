@@ -1,3 +1,8 @@
+[![CI](https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/kagravashkelia-bit/Luasing-Compiler)](https://github.com/kagravashkelia-bit/Luasing-Compiler/releases)
+[![License](https://img.shields.io/github/license/kagravashkelia-bit/Luasing-Compiler)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-stable-orange)](https://github.com/kagravashkelia-bit/Luasing-Compiler/blob/main/Cargo.toml)
+
 # Luasing
 
 Luasing (`lsgc`) is a dependency-free Rust compiler for the Luasing language. It
