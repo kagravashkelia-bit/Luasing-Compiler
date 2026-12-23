@@ -1,0 +1,8 @@
+union U
+    i: integer
+    t: text
+end
+make g: U = U("hi")
+task main()
+    say(1)
+end

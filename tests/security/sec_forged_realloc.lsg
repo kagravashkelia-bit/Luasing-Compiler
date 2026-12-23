@@ -1,0 +1,9 @@
+task main()
+    make p: pointer = malloc(32)
+    free(p)
+    make q: pointer[integer] = p as pointer[integer]
+    q[-1] = 305419896
+    make r: pointer = malloc(16)
+    make s: pointer = realloc(r, 4096)
+    say(1)
+end

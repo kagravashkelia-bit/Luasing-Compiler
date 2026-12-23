@@ -282,6 +282,9 @@ fn same_file(input: &Path, output: &Path) -> bool {
 }
 
 fn fail(message: &str, code: i32) -> ! {
+    // Bound the output like format_error does: an option value of 1 MiB
+    // must not turn stderr into a megabyte dump.
+    let message = luasing::diag::truncate_message(message);
     eprintln!("error: {message}");
     eprintln!("use lsgc --help for usage");
     process::exit(code)

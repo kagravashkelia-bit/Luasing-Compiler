@@ -196,6 +196,13 @@ fn char_cells(c: char) -> usize {
     }
 }
 
+/// Cap identifier-like runs in a plain message. CLI argument errors and
+/// other strings that never pass through `format_error` use this too, so a
+/// 1 MiB option value cannot dump a megabyte to stderr.
+pub fn truncate_message(message: &str) -> String {
+    truncate_long_words(message)
+}
+
 /// Cap every identifier-like run (ASCII alphanumerics and `_`) in a message
 /// to 64 characters, appending `...` when truncated.
 fn truncate_long_words(message: &str) -> String {
@@ -240,11 +247,16 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     let quoted = first_quoted(message);
 
     // The lexer's keyword hints already name the replacement:
-    // "use 'make' to declare a variable" on the token `let`.
+    // "use 'make' to declare a variable" on the token `let`. A keyword used
+    // as a name is not misplaced statement syntax, so never suggest swapping
+    // it for another keyword there.
+    let name_position = lower.contains("as a name") || lower.contains("builtin name");
     if let Some(token) = token {
-        if let Some(hint) = crate::lexer::old_keyword_hint(token) {
-            if let Some(replacement) = first_quoted(hint) {
-                return Some(format!("replace `{token}` with `{replacement}`"));
+        if !name_position {
+            if let Some(hint) = crate::lexer::old_keyword_hint(token) {
+                if let Some(replacement) = first_quoted(hint) {
+                    return Some(format!("replace `{token}` with `{replacement}`"));
+                }
             }
         }
     }
@@ -324,7 +336,27 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
             if let Some(close) = inner_rest.find('\'') {
                 let token_text = &inner_rest[..close];
                 let after = inner_rest[close + 1..].trim();
-                if !after.is_empty() {
+                let after_lower = after.to_ascii_lowercase();
+                if after_lower.contains("boolean operators") {
+                    return Some(
+                        "'and'/'or' combine two boolean values; write a value on each side, like `a and b`"
+                            .to_string(),
+                    );
+                }
+                if after_lower.contains("reserved") {
+                    return Some(
+                        "rename it; keywords and built-in names cannot be reused".to_string(),
+                    );
+                }
+                if after.starts_with(';') {
+                    // The rest belongs to the message (for example "; each
+                    // statement goes on its own line"), not a repair hint.
+                    if after_lower.contains("each statement") {
+                        return Some("put each statement on its own line".to_string());
+                    }
+                    return None;
+                }
+                if !after.is_empty() && !after.starts_with(':') && !after.starts_with('(') {
                     return Some(after.to_string());
                 }
                 if !token_text.is_empty() && token_text.len() <= 40 {
@@ -486,6 +518,9 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         return Some("add at least `task main()`".to_string());
     }
     if lower.contains("reserved") {
+        if lower.contains("as a name") || lower.contains("builtin name") {
+            return Some("rename it; keywords and built-in names cannot be reused".to_string());
+        }
         if let Some(q) = quoted {
             if let Some(hint) = crate::lexer::old_keyword_hint(q) {
                 return Some(hint.to_string());
@@ -711,6 +746,66 @@ end
             &format!("unknown function: {name}"),
         );
         assert!(out.len() < 2048, "diagnostic too large: {}", out.len());
+        assert!(out.contains("..."), "{out}");
+    }
+
+    #[test]
+    fn reserved_word_in_name_position_asks_to_rename() {
+        let source = "task main()\n    make si: integer = 1\nend\n";
+        let start = source.find("si").unwrap();
+        let out = format_error(
+            source,
+            Span::new(start, start + 2),
+            "'si' is a reserved word and cannot be used as a name",
+        );
+        assert!(out.contains("help: rename it"), "{out}");
+        assert!(!out.contains("replace `si`"), "{out}");
+    }
+
+    #[test]
+    fn keyword_used_as_a_name_never_repeats_the_message() {
+        let source = "task main()\n    make float: integer = 1\nend\n";
+        let start = source.find("float").unwrap();
+        let out = format_error(
+            source,
+            Span::new(start, start + 5),
+            "expected a variable name, found 'float' (language words are reserved)",
+        );
+        assert!(out.contains("help: rename it"), "{out}");
+        assert!(!out.contains("help: (language words"), "{out}");
+    }
+
+    #[test]
+    fn boolean_operator_help_does_not_duplicate_the_message() {
+        let source = "task main()\n    say(and)\nend\n";
+        let start = source.find("and").unwrap();
+        let out = format_error(
+            source,
+            Span::new(start, start + 3),
+            "expected an expression, found 'and'; 'and'/'or' are boolean operators, not values",
+        );
+        assert!(out.contains("combine two boolean values"), "{out}");
+        assert!(!out.contains("help: ;"), "{out}");
+    }
+
+    #[test]
+    fn statement_line_help_does_not_start_with_a_semicolon() {
+        let source = "task main()\n    say(1) say(2)\nend\n";
+        let start = source.find("say(2)").unwrap();
+        let out = format_error(
+            source,
+            Span::new(start, start + 3),
+            "expected a newline after the call, found 'say'; each statement goes on its own line",
+        );
+        assert!(out.contains("help: put each statement on its own line"), "{out}");
+        assert!(!out.contains("help: ;"), "{out}");
+    }
+
+    #[test]
+    fn cli_messages_are_truncated_like_diagnostics() {
+        let huge = "a".repeat(100_000);
+        let out = truncate_message(&format!("unknown target: {huge} (use win-x64)"));
+        assert!(out.len() < 2048, "message too large: {}", out.len());
         assert!(out.contains("..."), "{out}");
     }
 }

@@ -1,7 +1,7 @@
-task sum(b: bytes[16], len: integer) -> integer
+task sum(b: bytes[16], n: integer) -> integer
 make i: integer = 0
 make s: integer = 0
-    while i < len
+    while i < n
         s = s + b[i]
         i = i + 1
     end

@@ -474,10 +474,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             return Ok(());
         }
-        Err(self.c.err(
-            span,
-            "compound assignment is not supported for this field type",
-        ))
+        Err(self
+            .c
+            .err(span, "compound assignment is not supported for this type"))
     }
 
     pub(crate) fn compile_field_assign(

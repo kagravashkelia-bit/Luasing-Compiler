@@ -1,0 +1,7 @@
+task inc(x: integer) -> integer
+    give x + 1
+end
+task main()
+    make say: task(integer) -> integer = inc
+    say(say(1))
+end

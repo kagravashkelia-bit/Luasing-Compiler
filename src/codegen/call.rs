@@ -178,7 +178,21 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
             match b {
                 Builtin::ReadLine | Builtin::ReadPassword => {
-                    self.require_mut_array(&args[0], "read_line/read_password")?
+                    self.require_mut_array(&args[0], "read_line/read_password")?;
+                    // A bytes[1] buffer cannot hold a character plus the NUL
+                    // terminator, so the runtime would return 0 without
+                    // reading anything and a caller looping until -1 would
+                    // never terminate.
+                    if let Some(Type::Array(cap)) = types.first() {
+                        if *cap < 2 {
+                            return Err(self.c.err(
+                                args[0].span(),
+                                &format!(
+                                    "{name} needs a buffer of at least bytes[2]: bytes[1] cannot hold a character plus the NUL terminator"
+                                ),
+                            ));
+                        }
+                    }
                 }
                 Builtin::BytesToStr => self.require_mut_array(&args[0], "bytes_to_text")?,
                 Builtin::ReadFile => self.require_mut_array(&args[1], "read_file")?,
@@ -207,7 +221,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
             }
             self.c.used.insert(b);
-            if matches!(b, Builtin::Free | Builtin::Realloc) {
+            if matches!(
+                b,
+                Builtin::Malloc | Builtin::Calloc | Builtin::Free | Builtin::Realloc
+            ) {
+                // Every heap entry point validates block headers and free-list
+                // links, so the trap message is needed as soon as any of them
+                // is used.
                 self.c.traps.insert(TrapKind::BadFree);
             }
             if matches!(b, Builtin::Abs) {

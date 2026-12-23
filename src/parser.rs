@@ -99,6 +99,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         records: std::rc::Rc::new(std::collections::HashMap::new()),
         enums: std::rc::Rc::new(std::collections::HashMap::new()),
         incomplete_records: std::collections::HashSet::new(),
+        predeclared_records: std::collections::HashSet::new(),
         pointer_target: false,
         last_type_enum: None,
     };
@@ -133,6 +134,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             records: std::rc::Rc::new(std::collections::HashMap::new()),
             enums: std::rc::Rc::new(std::collections::HashMap::new()),
             incomplete_records: std::collections::HashSet::new(),
+            predeclared_records: std::collections::HashSet::new(),
             pointer_target: false,
             last_type_enum: None,
         };
@@ -209,6 +211,184 @@ fn patch_record_size(t: &mut Type, name: &str, size: usize) {
     }
 }
 
+/// Fill in the final layout size of every `Struct(name, _)` once the whole
+/// file is parsed. This covers pointers to records declared later (mutual
+/// references), including types written in tasks, globals and aliases before
+/// the record itself.
+fn resolve_type_sizes(
+    t: &mut Type,
+    records: &std::collections::HashMap<String, RecordDef>,
+) {
+    match t {
+        Type::Ptr(inner) => resolve_type_sizes(inner, records),
+        Type::Fn(params, ret) => {
+            for p in params {
+                resolve_type_sizes(p, records);
+            }
+            resolve_type_sizes(ret, records);
+        }
+        Type::Struct(name, sz) => {
+            if let Some(def) = records.get(name) {
+                *sz = def.size;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_expr_sizes(
+    e: &mut Expr,
+    records: &std::collections::HashMap<String, RecordDef>,
+) {
+    match e {
+        Expr::Int(..)
+        | Expr::Real(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::Var(..)
+        | Expr::Null(..) => {}
+        Expr::Interp(parts, _) | Expr::ArrayLit(parts, _) => {
+            for p in parts {
+                resolve_expr_sizes(p, records);
+            }
+        }
+        Expr::Deref(x, _)
+        | Expr::AddrOf(x, _)
+        | Expr::Unary { expr: x, .. }
+        | Expr::ArrayRepeat(x, _, _) => resolve_expr_sizes(x, records),
+        Expr::Cast(x, ty, _) => {
+            resolve_expr_sizes(x, records);
+            resolve_type_sizes(ty, records);
+        }
+        Expr::Field { base, .. } => resolve_expr_sizes(base, records),
+        Expr::IndexPost { base, index, .. } => {
+            resolve_expr_sizes(base, records);
+            resolve_expr_sizes(index, records);
+        }
+        Expr::RecordLit { args, .. } | Expr::Call { args, .. } => {
+            for a in args {
+                resolve_expr_sizes(a, records);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            resolve_expr_sizes(lhs, records);
+            resolve_expr_sizes(rhs, records);
+        }
+        Expr::Index { index, .. } => resolve_expr_sizes(index, records),
+        Expr::Assign { value, .. } => resolve_expr_sizes(value, records),
+        Expr::IndexAssign { index, value, .. } => {
+            resolve_expr_sizes(index, records);
+            resolve_expr_sizes(value, records);
+        }
+    }
+}
+
+fn resolve_block_sizes(
+    b: &mut Block,
+    records: &std::collections::HashMap<String, RecordDef>,
+) {
+    for s in &mut b.statements {
+        match s {
+            Stmt::Let { ty, value, .. } => {
+                if let Some(t) = ty {
+                    resolve_type_sizes(t, records);
+                }
+                resolve_expr_sizes(value, records);
+            }
+            Stmt::Assign { value, .. } => resolve_expr_sizes(value, records),
+            Stmt::IndexAssign { index, value, .. } => {
+                resolve_expr_sizes(index, records);
+                resolve_expr_sizes(value, records);
+            }
+            Stmt::Expr { expr, .. } => resolve_expr_sizes(expr, records),
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                resolve_expr_sizes(cond, records);
+                resolve_block_sizes(then_block, records);
+                if let Some(b) = else_block {
+                    resolve_block_sizes(b, records);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                resolve_expr_sizes(cond, records);
+                resolve_block_sizes(body, records);
+            }
+            Stmt::Loop { body, .. } => resolve_block_sizes(body, records),
+            Stmt::Match {
+                value,
+                arms,
+                else_block,
+                ..
+            } => {
+                resolve_expr_sizes(value, records);
+                for a in arms {
+                    resolve_block_sizes(&mut a.body, records);
+                }
+                if let Some(b) = else_block {
+                    resolve_block_sizes(b, records);
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    resolve_expr_sizes(v, records);
+                }
+            }
+            Stmt::DerefAssign {
+                pointer, value, ..
+            } => {
+                resolve_expr_sizes(pointer, records);
+                resolve_expr_sizes(value, records);
+            }
+            Stmt::FieldAssign { base, value, .. } => {
+                resolve_expr_sizes(base, records);
+                resolve_expr_sizes(value, records);
+            }
+            Stmt::StoreAssign {
+                target, value, ..
+            } => {
+                resolve_expr_sizes(target, records);
+                resolve_expr_sizes(value, records);
+            }
+        }
+    }
+}
+
+/// Resolve every record size placeholder in the parsed program.
+fn resolve_program_sizes(
+    program: &mut Program,
+    records: &std::collections::HashMap<String, RecordDef>,
+) {
+    for r in &mut program.records {
+        for f in &mut r.fields {
+            resolve_type_sizes(&mut f.ty, records);
+        }
+    }
+    for k in &mut program.consts {
+        resolve_type_sizes(&mut k.ty, records);
+    }
+    for g in &mut program.globals {
+        resolve_type_sizes(&mut g.ty, records);
+    }
+    for fr in &mut program.foreigns {
+        for p in &mut fr.params {
+            resolve_type_sizes(&mut p.ty, records);
+        }
+        resolve_type_sizes(&mut fr.ret, records);
+    }
+    for f in &mut program.functions {
+        for p in &mut f.params {
+            resolve_type_sizes(&mut p.ty, records);
+        }
+        resolve_type_sizes(&mut f.ret, records);
+        resolve_block_sizes(&mut f.body, records);
+    }
+}
+
 /// Nesting depth of a type tree (a leaf counts as 1).
 fn type_tree_depth(t: &Type) -> usize {
     match t {
@@ -258,6 +438,11 @@ struct Parser<'a> {
     /// record only through `pointer[Name]`, and its size is patched once the
     /// layout is known.
     incomplete_records: std::collections::HashSet<String>,
+    /// Names of every `record` / `union` declared anywhere in this file,
+    /// collected before parsing the declarations themselves so a field can
+    /// spell `pointer[Name]` for a record declared later (mutual pointer
+    /// references). By-value fields still require the declaration above.
+    predeclared_records: std::collections::HashSet<String>,
     /// True while parsing the element type directly inside `pointer[...]`.
     pointer_target: bool,
     /// Canonical enum name when the type just parsed by `ty()` is an enum
@@ -322,13 +507,26 @@ impl<'a> Parser<'a> {
         let t = self.advance();
         match t.kind {
             TokenKind::Ident(name) => Ok((name, t.span)),
-            _ => Err(self.err(
-                t.span,
-                &format!(
-                    "expected {what}, found {} (language words are reserved)",
+            _ => {
+                // Show the word the source actually wrote (`float`, not the
+                // canonical type name `real`).
+                let start = t.span.start.min(self.source.len());
+                let end = t.span.end.min(self.source.len());
+                let written = self.source.get(start..end).unwrap_or("");
+                let is_word = !written.is_empty()
+                    && written
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let found = if is_word {
+                    format!("'{written}'")
+                } else {
                     describe(&t.kind)
-                ),
-            )),
+                };
+                Err(self.err(
+                    t.span,
+                    &format!("expected {what}, found {found} (language words are reserved)"),
+                ))
+            }
         }
     }
 
@@ -381,6 +579,16 @@ impl<'a> Parser<'a> {
                 span,
                 &format!(
                     "a local name cannot be the alias '{name}'; rename the local or parameter"
+                ),
+            ));
+        }
+        // A local with a builtin/prelude name would make every later call
+        // `name(...)` refer to the local and leave the builtin unreachable.
+        if !self.prelude && RESERVED_BUILTINS.contains(&name) {
+            return Err(self.err(
+                span,
+                &format!(
+                    "a local name cannot be the builtin '{name}'; rename the local or parameter"
                 ),
             ));
         }
@@ -478,6 +686,28 @@ impl<'a> Parser<'a> {
         let mut foreigns = Vec::new();
         let mut top_names: std::collections::HashMap<String, DeclKind> =
             std::collections::HashMap::new();
+        // Pre-register every record/union name in the file so fields can
+        // point to records declared later through `pointer[Name]`.
+        let mut k = self.pos;
+        while k + 1 < self.tokens.len() {
+            let kw = describe(&self.tokens[k].kind);
+            if kw == "'record'" || kw == "'union'" {
+                let sp = self.tokens[k + 1].span;
+                let start = sp.start.min(self.source.len());
+                let end = sp.end.min(self.source.len());
+                if let Some(text) = self.source.get(start..end) {
+                    let mut chars = text.chars();
+                    if chars
+                        .next()
+                        .map_or(false, |c| c.is_ascii_alphabetic() || c == '_')
+                        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        self.predeclared_records.insert(text.to_string());
+                    }
+                }
+            }
+            k += 1;
+        }
         loop {
             self.skip_newlines();
             if self.is(&TokenKind::Eof) {
@@ -592,13 +822,15 @@ impl<'a> Parser<'a> {
                 "the program has no functions (missing 'task main')",
             ));
         }
-        Ok(Program {
+        let mut program = Program {
             functions,
             consts,
             records,
             globals,
             foreigns,
-        })
+        };
+        resolve_program_sizes(&mut program, &self.records);
+        Ok(program)
     }
 
     fn signed_int_literal(&mut self, what: &str) -> Result<(i64, Span), String> {
@@ -979,7 +1211,24 @@ impl<'a> Parser<'a> {
                             return Err(self.err(self.peek().span, "too many record initializer values"));
                         }
                         let fty = def.fields[args.len()].ty.clone();
-                        args.push(self.parse_global_value(&fty, what, None, depth + 1)?);
+                        let arg_span = self.peek().span;
+                        match self.parse_global_value(&fty, what, None, depth + 1) {
+                            Ok(v) => args.push(v),
+                            Err(e) => {
+                                if def.is_union && args.is_empty() {
+                                    let first = &def.fields[0];
+                                    return Err(self.err(
+                                        arg_span,
+                                        &format!(
+                                            "initialize a union through its first field '{}' ({}) and assign another field afterwards",
+                                            first.name,
+                                            first.ty.name()
+                                        ),
+                                    ));
+                                }
+                                return Err(e);
+                            }
+                        }
                         if !self.eat(TokenKind::Comma) {
                             break;
                         }
@@ -1676,6 +1925,19 @@ impl<'a> Parser<'a> {
                 self.last_type_enum = Some(name);
                 return Ok(Type::Int);
             }
+            if self.predeclared_records.contains(&name) {
+                let span = self.peek().span;
+                if self.pointer_target {
+                    self.advance();
+                    // The final layout size is filled in when the whole
+                    // program has been parsed (resolve_program_sizes).
+                    return Ok(Type::Struct(name, 0));
+                }
+                return Err(self.err(
+                    span,
+                    &format!("type '{name}' is defined later; move its declaration above"),
+                ));
+            }
             if self.future_type_defined(&name) {
                 let span = self.peek().span;
                 return Err(self.err(
@@ -2254,6 +2516,7 @@ impl<'a> Parser<'a> {
                         records: std::rc::Rc::clone(&self.records),
                         enums: std::rc::Rc::clone(&self.enums),
                         incomplete_records: self.incomplete_records.clone(),
+                        predeclared_records: self.predeclared_records.clone(),
                         pointer_target: false,
                         last_type_enum: None,
                     };
@@ -2853,7 +3116,7 @@ impl<'a> Parser<'a> {
                 let found = describe(&other);
                 let hint = match other {
                     TokenKind::And | TokenKind::Or => {
-                        " 'and'/'or' are boolean operators, not values; write a condition like 'a and b' (or use '&&'/'||')"
+                        "; 'and'/'or' are boolean operators, not values"
                     }
                     TokenKind::Is
                     | TokenKind::Equal

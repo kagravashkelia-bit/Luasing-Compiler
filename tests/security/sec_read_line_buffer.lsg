@@ -1,0 +1,4 @@
+task main()
+    make b: bytes[1] = zero
+    say(read_line(b))
+end

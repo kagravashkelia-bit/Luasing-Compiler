@@ -1,0 +1,9 @@
+record A
+    b: B
+end
+record B
+    a: A
+end
+task main()
+    say(1)
+end

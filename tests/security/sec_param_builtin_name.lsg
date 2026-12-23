@@ -1,0 +1,6 @@
+task f(upper: integer) -> integer
+    give upper
+end
+task main()
+    say(f(1))
+end

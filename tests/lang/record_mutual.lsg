@@ -1,0 +1,30 @@
+# Two records that point to each other through pointer[Name]: a pointer
+# element type may name a record declared later in the file, and the size of
+# each pointer target is resolved after the whole file is parsed.
+record A
+    b: pointer[B]
+    v: integer
+end
+record B
+    a: pointer[A]
+    w: integer
+end
+task main()
+    make b: B = B(null, 20)
+    make a: A = A(&b, 10)
+    b.a = &a
+    say(a.v)
+    say((*a.b).w)
+    say((*b.a).v)
+    say(sizeof(A))
+    say(sizeof(B))
+    make raw: pointer = malloc(64)
+    make arr: pointer[A] = raw as pointer[A]
+    arr[0].v = 3
+    arr[1].v = 4
+    arr[1].b = &b
+    say(arr[1].v)
+    say((*arr[1].b).w)
+    say(arr[0].v)
+    free(raw)
+end

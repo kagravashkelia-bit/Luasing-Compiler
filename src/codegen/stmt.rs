@@ -1024,8 +1024,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             // Bounds checks are never elided by --triton. Proving an
             // expression non-negative is not sufficient because integer
             // overflow can invalidate that proof.
-            let triton_skip = false;
-            if !const_in_range && !triton_skip {
+            if !const_in_range {
                 self.bounds_check(len);
             }
             self.push_reg(Reg::Rdx, span)?;
@@ -1061,8 +1060,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             .is_some_and(|v| v >= 0 && (v as usize) < len);
         // --triton must not elide bounds checks: overflow can invalidate
         // otherwise plausible non-negativity proofs.
-        let triton_skip2 = false;
-        if !const_in_range2 && !triton_skip2 {
+        if !const_in_range2 {
             self.bounds_check(len);
         }
         self.push_reg(Reg::Rdx, span)?;

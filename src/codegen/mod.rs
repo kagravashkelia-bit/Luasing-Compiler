@@ -425,7 +425,7 @@ impl<'a> Compiler<'a> {
             TrapKind::NullPointer => "null pointer dereference",
             TrapKind::BadFree => "invalid heap pointer",
         };
-        let msg = format!("error: {base} (line {line} in fn {func})\n");
+        let msg = format!("error: {base} (line {line} in task {func})\n");
         let mut bytes = msg.into_bytes();
         bytes.push(0);
         // Adding read-only data cannot fail for a unique label; ignore a

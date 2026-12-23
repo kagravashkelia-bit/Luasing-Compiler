@@ -1,0 +1,6 @@
+task main()
+    make b: boolean = false
+    make p: pointer[boolean] = &b
+    p[0] += 1
+    say(1)
+end

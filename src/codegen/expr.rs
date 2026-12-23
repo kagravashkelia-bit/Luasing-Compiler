@@ -360,13 +360,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 // Practical fast path: constant indices in range.
                 let const_idx = self.const_int_checked(index);
                 let in_range = const_idx.is_some_and(|v| v >= 0 && (v as usize) < len);
-                // --triton: when the index is `loop_counter % k` with k == len
-                // and the counter is provably non-negative, the remainder is in
-                // [0, len) by construction, so the bounds check is redundant.
-                // Keep bounds checks even under --triton; overflow makes
-                // remainder/non-negativity proofs unsafe.
-                let triton_skip = false;
-                if !in_range && !triton_skip {
+                // Bounds checks are never elided by --triton: integer
+                // overflow makes remainder/non-negativity proofs unsafe.
+                if !in_range {
                     self.bounds_check(len);
                 }
                 if elem == 8 {

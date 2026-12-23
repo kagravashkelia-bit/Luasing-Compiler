@@ -12,8 +12,10 @@ const HEAP_MAGIC: i64 = 0x4c53_4748;
 ///   [8] next free block header (only valid while the block is on the list)
 /// The visible pointer is `header + 16`.
 ///
-/// The allocator is deliberately non-validating, like C's malloc/free:
-/// freeing an unknown pointer or double-freeing corrupts the free list.
+/// Every block header and every free-list link is validated against the heap
+/// range, the 16-byte alignment and the header magic before it is trusted
+/// (free, alloc's first-fit walk and realloc). A forged or corrupted link
+/// traps with code 77 instead of being dereferenced.
 impl<'a> RuntimeGen<'a> {
     /// Emit a builtin label that jumps to a runtime helper (`rcx/rdx/r8 -> rax`).
     pub(crate) fn emit_heap_alias(&mut self, label: &str, target: &str) -> Result<(), String> {
@@ -37,6 +39,7 @@ impl<'a> RuntimeGen<'a> {
         self.ensure_bss("__rt_heap", heap_size, 16)?;
         self.ensure_bss("__rt_heap_off", 8, 8)?;
         self.ensure_bss("__rt_heap_freelist", 8, 8)?;
+        self.ensure("__rt_trap")?;
         self.asm.label("__rt_heap_alloc");
         self.prologue(64);
         // Align the request up to 16 bytes and enforce a 16-byte minimum.
@@ -57,6 +60,18 @@ impl<'a> RuntimeGen<'a> {
         self.asm.label("__rt_heap_alloc_search");
         self.asm.test_rr(Reg::R9, Reg::R9);
         self.asm.jcc(Cond::E, "__rt_heap_alloc_bump");
+        // Every free-list link must be a 16-byte-aligned header inside the
+        // used heap (the same rule __rt_heap_free enforces): a forged next
+        // pointer traps 77 instead of being dereferenced.
+        self.asm.lea(Reg::R11, Mem::rip("__rt_heap"));
+        self.asm.mov_rr(Reg::Rax, Reg::R9);
+        self.asm.sub_rr(Reg::Rax, Reg::R11);
+        self.asm.jcc(Cond::L, "__rt_heap_alloc_bad");
+        self.asm.test_ri(Reg::Rax, 15);
+        self.asm.jcc(Cond::Ne, "__rt_heap_alloc_bad");
+        self.asm.mov_rm(Reg::R11, Mem::rip("__rt_heap_off"));
+        self.asm.cmp_rr(Reg::Rax, Reg::R11);
+        self.asm.jcc(Cond::Ae, "__rt_heap_alloc_bad");
         self.asm.mov_rm(Reg::Rax, Mem::base(Reg::R9, 0));
         self.asm.cmp_rr(Reg::Rax, Reg::R8);
         self.asm.jcc(Cond::Ae, "__rt_heap_alloc_found");
@@ -121,6 +136,12 @@ impl<'a> RuntimeGen<'a> {
         self.asm.label("__rt_heap_alloc_fail");
         self.asm.xor_eax_eax();
         self.epilogue();
+        self.asm.label("__rt_heap_alloc_bad");
+        self.asm.mov_ri(Reg::Rcx, trap_code(TrapKind::BadFree));
+        self.asm.lea(Reg::Rdx, Mem::rip(trap_message(TrapKind::BadFree)));
+        self.asm.sub_rsp(32);
+        self.asm.call_label("__rt_trap");
+        self.asm.ud2();
         Ok(())
     }
 
