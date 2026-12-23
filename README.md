@@ -51,11 +51,17 @@ Verified for Luasing 0.3.2:
   with `RUSTFLAGS=-D warnings` and verifies the exact commit SHA; both jobs
   are green on the current HEAD. The workflow has `contents: read` only,
   installs the exact toolchain with `rustup` directly (no third-party
-  actions) and pins the `actions/*` steps by commit SHA. Job timeouts are
-  40 min (Linux) and 60 min (Windows), every child process is bounded and
-  killed as a whole process tree on timeout (including the QEMU boot and the
-  `sleep_clamp` probe), and each suite log is uploaded as an artifact on
-  every outcome (`if: always()`), in CI and in the Release workflow alike.
+  actions: the only `uses:` steps are GitHub's own `actions/upload-artifact`
+  and `actions/download-artifact`, pinned by commit SHA, v7.0.2 and v8.0.2
+  on Node 24). Job timeouts are 40 min (Linux) and 60 min (Windows). Each
+  child process (compiler, CLI, program, QEMU) is started with its own
+  timeout and its whole process tree is killed when it expires, and the
+  Windows runner also bounds its output readers and QEMU monitor connection;
+  the *sum* of the per-test timeouts is larger than the job timeout, so a
+  suite that stalls test after test is stopped by the job timeout, not by the
+  per-test ones. Each suite log is uploaded as an artifact on every outcome
+  (`if: always()`); that upload is best-effort (`if-no-files-found: warn`)
+  when a suite dies before writing its log.
 - The Windows suite emits a fixed number of checks per table entry even when
   a compile fails, so its check count does not change when tests fail.
 - Releases are built from their tag by `.github/workflows/release.yml`: it
@@ -65,9 +71,18 @@ Verified for Luasing 0.3.2:
   `scripts/smoke_windows.ps1`), and publishes exactly four assets with
   `SHA256SUMS.txt` (see [Download](#download)). Re-running the workflow for a
   tag that is already published replaces the assets (`gh release upload
-  --clobber`) and rewrites the notes instead of failing. The workflow itself
-  is read-only; only the `release` job gets `contents: write`, and its test
-  jobs upload their suite logs as artifacts on every outcome.
+  --clobber`), deletes any asset that is not one of the five expected files,
+  publishes the release if it is still a draft (`gh release edit
+  --draft=false`), rewrites the notes and then asserts that the release
+  carries exactly the four assets plus `SHA256SUMS.txt`. A `gh release view`
+  failure other than "release not found" (network, auth) fails the job instead
+  of being taken for a missing release, and a workflow-level `concurrency`
+  group serialises re-runs of the same tag without cancelling one in flight.
+  The workflow itself is read-only; only the `release` job gets
+  `contents: write`, and its test jobs upload their suite logs as artifacts
+  on every outcome. The re-run (`--clobber`) path has not been exercised by a
+  CI run yet: it is verified by reading the script until the next tag is
+  re-run.
 - Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
   Windows suite on real Windows, both locally and on CI. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
@@ -794,9 +809,19 @@ Notes:
   walks is validated too (at least 16, a multiple of 16, and
   `header + 16 + capacity` inside the used heap, unsigned) before the block
   is split, unlinked or coalesced, and a link to a live block (its link slot
-  holds the heap magic) traps as well. There is no side table: a deliberately
-  forged header whose capacity is reduced but still a valid multiple of 16
-  that fits cannot be detected; restoring the magic after a `free` (as in
+  holds the heap magic) traps as well. There is no side table, so a
+  deliberately forged header that still looks plausible cannot be detected:
+  a capacity **reduced** to another valid multiple of 16 that fits the heap,
+  a capacity **enlarged** while the block still fits inside the used heap,
+  and a complete header forged inside a live payload (a freed 64-byte block
+  whose word before the header is set to 4096 with a live 8192-byte block
+  behind it: `malloc(2048)` hands back the freed block and writing `av[200]`
+  overwrites the live block, exit 0). Without a side table such a header is
+  indistinguishable from a legitimate free block; header validation can only
+  demand plausibility (inside the arena, aligned, multiple of 16). That is
+  not a failure of the hard guarantee: a forged header never makes the
+  allocator read or write outside the arena and never produces a signal or a
+  hang. Restoring the magic after a `free` (as in
   `tests/security/sec_forged_free.lsg`) traps 77 because the magic slot
   doubles as the free-list next pointer, and a forged next link traps 77 on
   the next allocation that has to follow it (see
@@ -908,19 +933,22 @@ compiler rejections, syntax tests, `--triton` parity against the golden
 `tests/lang/triton_div.expected`, CLI behavior and the examples:
 
 - `tests/run_tests.ps1` — Windows and UEFI flow (`powershell -ExecutionPolicy
-  Bypass -File tests/run_tests.ps1`): **405 checks** with QEMU/EDK2 installed,
-  **403 passed, 0 failed, 2 skipped** without QEMU. It compiles and runs the
-  language tests, security traps, syntax tests, CLI checks, vault tests, FFI,
-  examples and UEFI compile checks. Every child process (compiler, CLI,
-  programs) runs under a timeout. Traps check the exit code, that stderr is a
-  single `error: ` line and that it names the trap text. Rejections require
-  exit code 1, the expected message and no output file. Conditional checks
-  never disappear: the two real UEFI boot checks (no QEMU/EDK2) and the two
-  hard-link checks (filesystem without hard links) are printed and counted as
-  an explicit `SKIP` with the reason; other missing prerequisites fail.
+  Bypass -File tests/run_tests.ps1`): the check counts are in
+  [Status](#status) (the single place the numbers are kept). It compiles and
+  runs the language tests, security traps, syntax tests, CLI checks, vault
+  tests, FFI, examples and UEFI compile checks. Every child process (compiler,
+  CLI, programs) runs under a timeout (compilers 60 s, programs and CLI 15 s,
+  the QEMU boot about 45 s), the killed child's whole process tree is stopped
+  with a bounded `taskkill`, and the async stdout/stderr readers and the QEMU
+  monitor connection have their own timeouts. Traps check the exit code, that
+  stderr is a single `error: ` line and that it names the trap text. Rejections
+  require exit code 1, the expected message and no output file. Conditional
+  checks never disappear: the two real UEFI boot checks (no QEMU/EDK2) and the
+  two hard-link checks (filesystem without hard links) are printed and counted
+  as an explicit `SKIP` with the reason; other missing prerequisites fail.
 - `tests/run_tests_linux.sh` — Linux flow (`bash tests/run_tests_linux.sh`,
-  from any working directory; WSL locally, ubuntu-latest in CI): **451 checks
-  passed, 0 failed** with a native `linux-x64` compiler. It generates
+  from any working directory; WSL locally, ubuntu-latest in CI): the check
+  counts are in [Status](#status). It generates
   `linux-x64` ELF binaries and runs them natively with per-test timeouts (also
   on compiler and CLI invocations). Outputs are compared byte for byte with
   `cmp` against expected files; language tests also assert empty stderr, traps
@@ -956,15 +984,16 @@ set. Otherwise they search, in this order:
   `lsgc.exe` in the repository root. When `%LSGC%` is set it must name an
   existing file: a missing path fails the run with exit code 2 instead of
   falling back to another compiler.
-- `tests/run_tests_linux.sh`: `$LSGC` (if set and executable), then
+- `tests/run_tests_linux.sh`: `$LSGC` when it is set, then
   `target/release/lsgc`, `target/release/lsgc.exe`,
   `target/x86_64-pc-windows-gnu/release/lsgc.exe`, `target/debug/lsgc`,
   `target/debug/lsgc.exe`, `lsgc`, `lsgc.exe`, all under the repository root.
 
 A relative `LSGC` is resolved against the directory the script is invoked
 from, before the script changes to the repository root (both runners). If
-`LSGC` is set but does not name an existing file, both scripts fail with exit
-code 2 rather than silently trying another candidate. Run
+`LSGC` is set but does not name an existing, executable file, both scripts
+fail with exit code 2 rather than silently trying another candidate; there is
+no fallback to the other candidates once `LSGC` is set. Run
 `cargo build --release` first (or set `LSGC=/path/to/lsgc`).
 
 ## Code analysis (SonarQube Cloud)
@@ -1108,6 +1137,62 @@ Verified: a generated program with 30 000 deprecated comparisons compiles in
 program (20 warning lines, `... and 80 more warnings`, stderr under 4 KiB) and
 a 3-block one (3 lines, no summary). Linux suite 542 checks, Windows suite
 493 checks, all passing.
+
+### X06 — grouped residues: docs, orphan guard, asset verifier, smokes, release re-runs
+
+- **README counts.** The Tests section repeated older counts (Windows 405,
+  Linux 451) next to the Status numbers, and described `LSGC` as "if set and
+  executable", suggesting a fallback. The Tests section now points to
+  [Status](#status) as the single place counts live, and the `LSGC` text says
+  a set `LSGC` that is not an existing executable file fails the run with
+  exit 2 and does not fall back.
+- **Orphan guard.** On Linux the walk only matched lower-case `*.lsg`
+  (`find -name`), so `zz_upper.LSG` was invisible; on Windows the
+  `tests/out` exclusion was a bare prefix (excluding `tests/outside/`,
+  `tests/output/`, `tests/out2/` too) and `Get-ChildItem` ran without
+  `-Force`, so hidden files were not seen. The Linux walk uses `-iname`, the
+  Windows exclusion is the `tests/out/` directory with its trailing
+  separator, and `Get-ChildItem -Recurse -Force -File` walks hidden and
+  system entries. Verified by planting `tests/zz_upper.LSG`,
+  `tests/outside/orphan1.lsg`, `tests/.hidden/orphan2.lsg` and
+  `tests/out2/orphan3.lsg`: both suites report all four and fail the
+  `no orphan tests` check (removed afterwards). Still out of scope and
+  documented as a limit: the exclusion lists are not checked in reverse,
+  symlinks are not followed, and `examples/` is outside the guard.
+- **`verify_asset.py` delay imports.** The verifier only read the import
+  directory (index 1); a DLL that is only delay-loaded (directory 13) was
+  never looked at, and for windows-arm64 that inspection is the only check.
+  It now walks the delay-import descriptor table and applies the same
+  allowlist. `scripts/test_verify_asset.py` builds synthetic PE32+ images and
+  checks that delay-imported `VCRUNTIME140.dll`, `ucrtbase.dll` and
+  `evil.dll` are rejected while `ntdll.dll` is accepted (6 cases); both
+  runners execute it.
+- **Smoke timeouts.** `scripts/smoke_linux.sh` now bounds every execution of
+  the asset (`timeout 30s` for `--version` and the compile, 10 s for the
+  generated program) and reports a timeout as a failure.
+  `scripts/smoke_windows.ps1` was rewritten around a bounded helper: every
+  step has a 10-30 s timeout, the process tree is killed on expiry, the exit
+  code is checked (`$LASTEXITCODE` was ignored before) and the async output
+  readers are bounded too.
+- **Release re-run edges.** See the Status bullet: draft releases are
+  published, unexpected assets deleted, a view error no longer mistaken for a
+  missing release, a post-condition asserts the five files, and a
+  `concurrency` group serialises re-runs. Verified by inspection and YAML
+  parse only; the actual re-run has to happen on GitHub.
+- **Node 24 pins and timeout wording.** `actions/upload-artifact` moved from
+  v4.6.2 to v7.0.2 and `actions/download-artifact` from v4.3.0 to v8.0.2
+  (both on Node 24, same inputs), so the "Node.js 20 is deprecated" warning is
+  gone. Log uploads declare `if-no-files-found: warn` (best effort after a
+  crash), asset uploads `error`. The Windows runner bounds the async output
+  readers after a kill (2 s) and the QEMU monitor connection (3 s), and
+  `taskkill` itself is bounded to 5 s. The README wording was softened to
+  match: per-child timeouts exist, but the sum can exceed the job timeout, so
+  the job timeout is the backstop.
+- **Trap 77 caveat.** The note now says capacities both reduced and enlarged
+  (while still fitting the used heap) are undetectable without a side table,
+  and names the forged header inside a live payload as a third exit-0 case;
+  the hard guarantee (never outside the arena, never a signal or a hang)
+  still holds.
 
 ## Limitations
 

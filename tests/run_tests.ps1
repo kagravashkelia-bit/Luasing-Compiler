@@ -70,7 +70,23 @@ function QuoteArg([string]$a) {
 # compiled) holding the redirected pipes, so the async reads below would
 # block forever. taskkill /T walks the tree; Stop-Process is the fallback.
 function Stop-Tree([int]$targetPid) {
-    try { & taskkill.exe /PID $targetPid /T /F 2>&1 | Out-Null } catch {}
+    # taskkill itself is bounded: if it hangs, the job must not hang with it.
+    # After 5 s the process is killed directly with Stop-Process instead.
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = (Join-Path $env:SystemRoot 'System32	askkill.exe')
+        $psi.Arguments = "/PID $targetPid /T /F"
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $tk = New-Object System.Diagnostics.Process
+        $tk.StartInfo = $psi
+        [void]$tk.Start()
+        if (-not $tk.WaitForExit(5000)) {
+            try { Stop-Process -Id $tk.Id -Force -ErrorAction SilentlyContinue } catch {}
+        }
+    } catch {}
     try { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue } catch {}
 }
 # Every child process goes through RunProcess so nothing can hang the job:
@@ -99,8 +115,11 @@ function RunProcess([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000
     }
     $so = ''
     $se = ''
-    try { $so = $outTask.Result } catch {}
-    try { $se = $errTask.Result } catch {}
+    # The async readers are bounded too: after a tree kill a grandchild that
+    # has not exited yet can hold the pipes open, and an unbounded .Result
+    # would block this function (and the job) forever.
+    try { if ($outTask.Wait(2000)) { $so = $outTask.Result } } catch {}
+    try { if ($errTask.Wait(2000)) { $se = $errTask.Result } } catch {}
     return [pscustomobject]@{
         Out = $so.Replace([string][char]13, '')
         Err = $se.Replace([string][char]13, '')
@@ -563,6 +582,12 @@ $r = RunProcess $lsgc ((QuoteArg (Join-Path $tests 'lang/flow.lsg')) + ' --targe
 Check 'giant -o path exits with 1' ($r.Code -eq 1) "code=$($r.Code)"
 Check 'giant -o path stderr under 2 KiB' ($r.Err.Length -lt 2048) ("bytes=" + $r.Err.Length)
 
+# verify_asset.py: a PE that only delay-imports a forbidden DLL (or an
+# unknown DLL) is rejected, while a system DLL in the delay-import directory
+# is accepted. The script builds synthetic PE images, so no compiler is used.
+$va = RunProcess 'python' (QuoteArg (Join-Path $root 'scripts/test_verify_asset.py')) 60000
+Check 'verify_asset.py rejects forbidden delay-imports' ($va.Code -eq 0) ($va.Out + $va.Err)
+
 Write-Host '== syntax tests (win-x64) =='
 $syn = [ordered]@{
     'a1_multiline' = @('line one', 'line "two" with a quote', "`tline three (tab)", 'true', 'a', 'b', 'hello world!');
@@ -848,7 +873,15 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
     $p = Start-Process -FilePath $qemu -PassThru -WindowStyle Hidden -ArgumentList $args
     try {
         Start-Sleep -Seconds 10
-        $cl = New-Object System.Net.Sockets.TcpClient('127.0.0.1', $port)
+        # Bound the monitor connection: a QEMU that never opens the monitor
+        # port must not block the suite on TcpClient's own long timeout.
+        $cl = New-Object System.Net.Sockets.TcpClient
+        $iar = $cl.BeginConnect('127.0.0.1', $port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne(3000)) {
+            $cl.Close()
+            throw 'connect to the QEMU monitor timed out after 3s'
+        }
+        $cl.EndConnect($iar)
         $st = $cl.GetStream()
         $wr = New-Object System.IO.StreamWriter($st)
         $wr.AutoFlush = $true
@@ -905,8 +938,14 @@ foreach ($k in $syn.Keys) { $referenced["syntax/$k"] = $true }
 foreach ($d in $directWin) { $referenced[$d] = $true }
 $orphans = @()
 $testsPrefix = $tests.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-foreach ($f in (Get-ChildItem $tests -Recurse -Filter *.lsg)) {
-    if ($f.FullName.StartsWith((Join-Path $tests 'out'), [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+# The exclusion is a full directory prefix (with the trailing separator), so
+# tests/outside/, tests/output/ or tests/out2/ are NOT excluded and their
+# .lsg files have to be registered like any other. -Force also walks hidden
+# and system entries (Linux sees .hidden/ too), and -Filter *.lsg is
+# case-insensitive on Windows so an upper-case .LSG is caught as well.
+$outPrefix = (Join-Path $tests 'out') + [System.IO.Path]::DirectorySeparatorChar
+foreach ($f in (Get-ChildItem $tests -Recurse -Force -File -Filter *.lsg)) {
+    if ($f.FullName.StartsWith($outPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
     $rel = $f.FullName.Substring($testsPrefix.Length)
     $rel = $rel.Substring(0, $rel.Length - 4).Replace('\', '/')
     if (-not $referenced.ContainsKey($rel) -and -not $excludedWin.ContainsKey($rel)) {

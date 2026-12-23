@@ -33,11 +33,20 @@ if [ "$arch" = "arm64" ]; then
     fi
 fi
 
+# Every execution of the asset is bounded: a hung asset must fail the smoke
+# in seconds, not at the job timeout (30 s for --version and the compile,
+# 10 s for the generated program).
 run_asset() {
     if [ -n "$qemu" ]; then
-        "$qemu" "$asset" "$@"
+        timeout 30s "$qemu" "$asset" "$@"
     else
-        "$asset" "$@"
+        timeout 30s "$asset" "$@"
+    fi
+}
+timed_out() { # what exit-code
+    if [ "$2" -eq 124 ]; then
+        echo "smoke: $1 timed out after 30s"
+        exit 1
     fi
 }
 
@@ -45,7 +54,13 @@ if [ ! -x "$asset" ] && [ -z "$qemu" ]; then
     echo "smoke: $asset is not an executable file"
     exit 1
 fi
-got="$(run_asset --version 2>&1)" || { echo "smoke: --version failed: $got"; exit 1; }
+got="$(run_asset --version 2>&1)"
+code=$?
+timed_out "--version" "$code"
+if [ "$code" -ne 0 ]; then
+    echo "smoke: --version failed (exit $code): $got"
+    exit 1
+fi
 echo "smoke: --version -> $got"
 if [ "$got" != "lsgc $version" ]; then
     echo "smoke: expected [lsgc $version], got [$got]"
@@ -59,13 +74,25 @@ task main()
 end
 LSG
 
-if ! run_asset "$tmp/hello.lsg" --target linux-x64 -o "$tmp/hello" >"$tmp/compile.log" 2>&1; then
-    echo "smoke: compiling hello failed:"
+run_asset "$tmp/hello.lsg" --target linux-x64 -o "$tmp/hello" >"$tmp/compile.log" 2>&1
+code=$?
+timed_out "compiling hello" "$code"
+if [ "$code" -ne 0 ]; then
+    echo "smoke: compiling hello failed (exit $code):"
     cat "$tmp/compile.log"
     exit 1
 fi
 chmod +x "$tmp/hello"
-out="$(timeout 10s "$tmp/hello" 2>&1)" || { echo "smoke: hello failed: $out"; exit 1; }
+out="$(timeout 10s "$tmp/hello" 2>&1)"
+code=$?
+if [ "$code" -eq 124 ]; then
+    echo "smoke: hello timed out after 10s"
+    exit 1
+fi
+if [ "$code" -ne 0 ]; then
+    echo "smoke: hello failed (exit $code): $out"
+    exit 1
+fi
 if [ "$out" != "$(printf 'hola\n5')" ]; then
     echo "smoke: hello printed [$out], expected [hola / 5]"
     exit 1

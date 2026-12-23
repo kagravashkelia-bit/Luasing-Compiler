@@ -497,6 +497,13 @@ code=$?
 check 'giant -o path exits with 1' 1 "$code"
 check 'giant -o path stderr under 2 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 2048 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
 
+# verify_asset.py: a PE that only delay-imports a forbidden DLL (or an
+# unknown DLL) is rejected, while a system DLL in the delay-import directory
+# is accepted. The script builds synthetic PE images, so no compiler is used.
+python3 scripts/test_verify_asset.py >"$out/verify_asset.log" 2>&1
+code=$?
+check 'verify_asset.py rejects forbidden delay-imports' 0 "$code"
+
 # ---- syntax tests ----
 echo '== syntax tests (linux-x64) =='
 declare -A syn=(
@@ -851,7 +858,9 @@ echo
 # runner: as a key of one of the tables, through an explicit path listed in
 # direct_linux, or listed in excluded_linux with the reason it cannot run
 # here. Files are matched by their full path relative to tests/ (never by
-# basename), so security/flow.lsg cannot hide behind lang/flow.
+# basename), so security/flow.lsg cannot hide behind lang/flow. The search is
+# case-insensitive (-iname): the compiler accepts zz_upper.LSG too, so an
+# upload in upper case must fail the guard instead of slipping past it.
 declare -A excluded_linux=(
     [lang/ffi]='foreign tasks are win-x64 only'
     [lang/ffi_args]='foreign tasks are win-x64 only'
@@ -887,7 +896,7 @@ while IFS= read -r f; do
     fi
     echo "  ORPHAN $rel is not run by this runner and has no exclusion reason"
     orphans=$((orphans + 1))
-done < <(find "$tests" -name '*.lsg' -not -path "$tests/out/*" | sort)
+done < <(find "$tests" -iname '*.lsg' -not -path "$tests/out/*" | sort)
 check "no orphan tests" 0 "$orphans"
 
 echo "result: $pass passed, $fail failed"

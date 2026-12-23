@@ -67,10 +67,14 @@ jobs:
           bash tests/run_tests_linux.sh 2>&1 | tee linux-suite.log
       - name: Upload Linux test log
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-test-suite-log
           path: linux-suite.log
+          # Best effort: this step runs `if: always()`, so when the
+          # suite died before writing its log the upload reports a
+          # warning instead of hiding the real failure.
+          if-no-files-found: warn
 
   windows:
     runs-on: windows-latest
@@ -111,7 +115,11 @@ jobs:
           exit $LASTEXITCODE
       - name: Upload Windows test log
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-test-suite-log
           path: windows-suite.log
+          # Best effort: this step runs `if: always()`, so when the
+          # suite died before writing its log the upload reports a
+          # warning instead of hiding the real failure.
+          if-no-files-found: warn

@@ -7,7 +7,9 @@ Usage:
 Windows assets must be PE32+ images for the expected machine whose import
 table names only Windows system DLLs: no VCRUNTIME140, no UCRT
 (UCRTBase/api-ms-win-crt-*), no MSVC runtime, and nothing outside the
-system allowlist below. Linux assets must be static ELF64 executables
+system allowlist below. The delay-import directory (data directory 13) is
+parsed too and checked against the same allowlist: a DLL that is only
+delay-loaded is still a runtime dependency. Linux assets must be static ELF64 executables
 (ET_EXEC, or ET_DYN for a static-PIE image) for the expected machine: no
 PT_INTERP and no DT_NEEDED entry, so the binary has no shared-library or
 glibc dependency.
@@ -85,6 +87,10 @@ def check_pe(data, arch):
     import_rva, import_size = struct.unpack_from("<II", data, dirs + 8)
     if import_rva == 0 or import_size == 0:
         fail("PE image has no import directory")
+    # Data directory 13 is the delay-import descriptor table. A DLL named
+    # there is loaded on first use, so it is a runtime dependency just like a
+    # regular import and must pass the same allowlist.
+    delay_rva, delay_size = struct.unpack_from("<II", data, dirs + 13 * 8)
     sec_off = opt + opt_size
     sections = []
     for i in range(nsec):
@@ -104,16 +110,38 @@ def check_pe(data, arch):
     if not dlls:
         fail("PE import table is empty; cannot confirm the runtime dependencies")
     print("imports: " + ", ".join(dlls))
+    check_dlls(dlls, "import")
+    if delay_rva != 0 and delay_size != 0:
+        delayed = []
+        desc = rva_to_offset(delay_rva, sections)
+        # IMAGE_DELAYLOAD_DESCRIPTOR is 32 bytes: attributes, DllNameRVA,
+        # then six more RVAs/handles. The list ends at an all-zero entry.
+        while True:
+            fields = struct.unpack_from("<8I", data, desc)
+            if not any(fields):
+                break
+            name_rva = fields[1]
+            if name_rva:
+                delayed.append(c_string(data, rva_to_offset(name_rva, sections)))
+            desc += 32
+        if delayed:
+            print("delay-imports: " + ", ".join(delayed))
+            check_dlls(delayed, "delay-import")
+    if machine == 0x8664 and not any(d == "kernel32.dll" for d in (x.lower() for x in dlls)):
+        fail("x86-64 PE image does not import KERNEL32.dll; unexpected import table")
+
+
+def check_dlls(dlls, what):
+    """Every DLL an image loads, normally or delayed, must be a Windows system
+    DLL from the allowlist; any CRT redistributable is rejected."""
     for dll in dlls:
         low = dll.lower()
         for hint in FORBIDDEN_HINTS:
             if hint in low:
-                fail("forbidden runtime import: %s" % dll)
+                fail("forbidden runtime %s: %s" % (what, dll))
         allowed = low in ALLOWED_DLLS or low.startswith(ALLOWED_DLL_PREFIXES)
         if not allowed:
-            fail("import outside the system allowlist: %s" % dll)
-    if machine == 0x8664 and not any(d == "kernel32.dll" for d in (x.lower() for x in dlls)):
-        fail("x86-64 PE image does not import KERNEL32.dll; unexpected import table")
+            fail("%s outside the system allowlist: %s" % (what, dll))
 
 
 def check_elf(data, arch):

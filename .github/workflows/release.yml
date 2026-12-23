@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# Re-runs of the same tag publish to the same release: serialise them (never
+# cancel one in flight) so two runs cannot interleave uploads and notes.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   RUST_TOOLCHAIN: '1.100.1'
   RUSTFLAGS: -D warnings
@@ -100,10 +106,14 @@ jobs:
           bash tests/run_tests_linux.sh 2>&1 | tee linux-suite.log
       - name: Upload Linux test log
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: log-linux-test-suite
           path: linux-suite.log
+          # Best effort: this step runs `if: always()`, so when the
+          # suite died before writing its log the upload reports a
+          # warning instead of hiding the real failure.
+          if-no-files-found: warn
 
   windows-test:
     runs-on: windows-latest
@@ -142,10 +152,14 @@ jobs:
           exit $LASTEXITCODE
       - name: Upload Windows test log
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: log-windows-test-suite
           path: windows-suite.log
+          # Best effort: this step runs `if: always()`, so when the
+          # suite died before writing its log the upload reports a
+          # warning instead of hiding the real failure.
+          if-no-files-found: warn
 
   build:
     needs: [version, linux-test, windows-test]
@@ -272,10 +286,13 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke_windows.ps1 -Asset $env:ASSET -Arch "${{ matrix.arch }}" -Version $env:VERSION
       - name: Upload asset
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.label }}
           path: ${{ env.ASSET }}
+          # The release job asserts all four assets exist; a missing
+          # asset fails here first instead of as a warning.
+          if-no-files-found: error
 
   release:
     needs: build
@@ -286,7 +303,7 @@ jobs:
       contents: write
     steps:
       - name: Download assets
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
@@ -343,15 +360,49 @@ jobs:
           Verify a download with \`SHA256SUMS.txt\` (see the README "Download" section).
           EOF
           # --repo makes gh work without a git checkout in this job.
-          # Re-running the workflow for an already published tag must not die
-          # on "release already exists" nor leave a half-updated release: the
-          # assets are re-uploaded with --clobber and the notes are rewritten.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # Re-running the workflow for a tag that is already published must
+          # not die on "release already exists" nor leave a half-updated
+          # release: the assets are re-uploaded with --clobber, unexpected
+          # assets are removed, a release that is still a draft is published,
+          # and the notes are rewritten. Only a clean "release not found" falls
+          # through to create; a network or auth error fails the job instead of
+          # being mistaken for a missing release.
+          expected="$(printf '%s\n' \
+            "lsgc-$version-linux-x86_64" "lsgc-$version-linux-arm64" \
+            "lsgc-$version-windows-x86_64.exe" "lsgc-$version-windows-arm64.exe" \
+            SHA256SUMS.txt | sort | paste -sd ' ' -)"
+          view_out="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1)" && view_rc=0 || view_rc=$?
+          if [ "$view_rc" -eq 0 ]; then
             echo "release $TAG exists; replacing its assets and notes"
             gh release upload "$TAG" dist/lsgc-* dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+            # The release must end with exactly the four assets and the
+            # checksum file: delete anything else (an older name, a leftover
+            # from an earlier version, a hand-uploaded file).
+            for name in $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
+              case " $expected " in
+                *" $name "*) ;;
+                *)
+                  echo "removing unexpected asset: $name"
+                  gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes
+                  ;;
+              esac
+            done
+            # A release created as a draft stays a draft until edited:
+            # --draft=false publishes it.
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "Luasing $version" --notes-file notes.md
-          else
+              --title "Luasing $version" --notes-file notes.md --draft=false
+          elif printf '%s' "$view_out" | grep -q "release not found"; then
             gh release create "$TAG" dist/lsgc-* dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
               --title "Luasing $version" --notes-file notes.md
+          else
+            echo "::error::gh release view failed for $TAG: $view_out"
+            exit 1
+          fi
+          # Post-condition: the published release carries exactly the five
+          # expected files, so a clobber run and a fresh run end up identical.
+          actual="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort | paste -sd ' ' -)"
+          echo "release assets: $actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::release $TAG has [$actual], expected [$expected]"
+            exit 1
           fi
