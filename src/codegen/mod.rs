@@ -694,9 +694,26 @@ fn make_fc<'a, 'b>(
         reg_vars: Vec::new(),
         pin_temps: false,
         ret_ptr_offset: None,
+        outgoing: 0,
         cur_span: Span::new(0, 0),
     }
 }
+
+/// Offset, from the base of the outgoing-argument area, of the slot holding
+/// argument `i`. Arguments 0..3 are stored in the 32-byte shadow-space slots
+/// and then loaded into RCX/RDX/R8/R9; arguments 4.. are stack arguments at
+/// 32 + 8*(i-4), exactly where the Windows x64 ABI (and every Luasing callee)
+/// reads them: the 5th argument is at [rsp+32] at the `call`.
+fn arg_slot(i: usize) -> i32 {
+    if i < 4 {
+        8 * i as i32
+    } else {
+        32 + 8 * (i as i32 - 4)
+    }
+}
+
+/// The four integer argument registers, in argument order.
+const ARG_REGS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
 
 /// The frame size of a function: aligned locals plus 8 bytes of alignment
 /// padding when the pinned-scalar push count is odd.
@@ -724,7 +741,7 @@ fn compile_function_body(
     let body_start = c.asm.pos();
     let epilogue = format!("{}_ret", sig.label);
     let mut fc = make_fc(c, sig, epilogue.clone(), is_main);
-    fc.bind_params(&f.params)?;
+    fc.bind_params(&f.params, pins)?;
     fc.compile_block(&f.body)?;
     fc.finish(&f.body)?;
     let frame = frame_for(pins, fc.stack_used);
@@ -755,7 +772,7 @@ fn compile_function_final(
     }
     let epilogue = format!("{}_ret", sig.label);
     let mut fc = make_fc(c, sig, epilogue, is_main);
-    fc.bind_params(&f.params)?;
+    fc.bind_params(&f.params, pins)?;
     fc.compile_block(&f.body)?;
     fc.finish(&f.body)?;
     debug_assert_eq!(frame_for(pins, fc.stack_used), frame_size);
@@ -862,6 +879,11 @@ struct FnCompiler<'a, 'b> {
     pin_temps: bool,
     /// Stack slot holding the hidden destination pointer for record returns.
     ret_ptr_offset: Option<usize>,
+    /// 8-byte units currently subtracted from RSP for a reserved
+    /// outgoing-argument area. Together with `depth` (expression pushes) it
+    /// keeps the invariant `rsp == -8 * (depth + outgoing) (mod 16)` true
+    /// while an argument expression makes a nested call.
+    outgoing: usize,
 }
 
 
@@ -904,7 +926,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         Ok(())
     }
 
-    fn bind_params(&mut self, params: &[Param]) -> Result<(), String> {
+    fn bind_params(&mut self, params: &[Param], pins: usize) -> Result<(), String> {
         let mut scope = HashMap::new();
         // A task returning a record receives the hidden destination pointer
         // in R11. Save it before any parameter copy can use R11 as scratch.
@@ -917,7 +939,24 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if scope.contains_key(&p.name) {
                 return Err(self.c.err(p.span, "duplicate parameter"));
             }
-            let reg = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9][i];
+            // The first four parameters arrive in RCX/RDX/R8/R9. Parameters
+            // 5..32 arrive on the stack: the caller's 5th argument sits at
+            // [rsp+32] at its `call`; the call pushed the return address and
+            // the prologue pushed RBP and then `pins` callee-saved registers
+            // before setting RBP = RSP. So the 5th argument is at
+            // [rbp + 8*pins + 48]: the pinned pushes, the saved RBP, the
+            // return address and the 32-byte shadow space. R9 is free here:
+            // the four register arguments were already bound (i increases)
+            // and R9 is not touched by the record copy, which clobbers RAX
+            // and R10. It carries a stack parameter to the same code that
+            // handles a register one.
+            let reg = if i < 4 {
+                ARG_REGS[i]
+            } else {
+                let off = 48 + 8 * pins as i32 + 8 * (i as i32 - 4);
+                self.c.asm.mov_rm(Reg::R9, Mem::base(Reg::Rbp, off));
+                Reg::R9
+            };
             if let Type::Struct(name, size) = p.ty.clone() {
                 let offset = self.alloc_array(size, p.span)?;
                 self.c.asm.lea(Reg::R11, Mem::base(Reg::Rbp, -(offset as i32)));
@@ -990,36 +1029,53 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         Ok(())
     }
 
-    fn call_reg_direct(&mut self, reg: Reg) {
-        let pad = self.depth % 2 == 1;
-        if self.c.target == Target::LinuxX64 {
-            if pad {
-                self.c.asm.sub_rsp(8);
-            }
-            self.c.asm.call_reg(reg);
-            if pad {
-                self.c.asm.add_rsp(8);
-            }
-            return;
-        }
-        if pad {
-            self.c.asm.sub_rsp(8);
-        }
-        self.c.asm.sub_rsp(32);
-        self.c.asm.call_reg(reg);
-        self.c.asm.add_rsp(if pad { 40 } else { 32 });
+    /// Reserve the outgoing-argument area for a call with `n` arguments.
+    ///
+    /// Layout, as seen from RSP at the `call`: [rsp+0..32) is the 32-byte
+    /// shadow space (Windows x64 ABI; also used here to park the four
+    /// register arguments while the rest are evaluated), then the stack
+    /// arguments 5..n at [rsp+32], [rsp+40], ... and `extra` bytes above
+    /// them (the indirect-call callee slot). An 8-byte pad is added when
+    /// needed so RSP is 16-byte aligned at the call: with `depth + outgoing`
+    /// tracking every 8 bytes subtracted since the 16-aligned function body,
+    /// the pad is 8 when `depth + outgoing + area/8` is odd.
+    ///
+    /// Arguments are evaluated after this returns and stored into their
+    /// slots; nested calls made by an argument expression reserve their own
+    /// area below this one and restore RSP, so the slots stay untouched.
+    fn reserve_outgoing(&mut self, n: usize, extra: usize) -> usize {
+        let k = n.saturating_sub(4);
+        let area = 32 + 8 * k + extra;
+        let pad = if (self.depth + self.outgoing + area / 8) % 2 == 1 {
+            8
+        } else {
+            0
+        };
+        let total = area + pad;
+        self.c.asm.sub_rsp(total as i32);
+        self.outgoing += total / 8;
+        total
     }
 
-    fn call_import_fn(&mut self, dll: &str, func: &str) {
-        let pad = self.depth % 2 == 1;
-        if pad {
-            self.c.asm.sub_rsp(8);
+    /// Release an outgoing-argument area reserved by `reserve_outgoing`.
+    fn release_outgoing(&mut self, total: usize) {
+        self.c.asm.add_rsp(total as i32);
+        self.outgoing -= total / 8;
+    }
+
+    /// Store the value in RAX into the outgoing slot of argument `i`.
+    fn store_arg(&mut self, i: usize) {
+        self.c.asm.mov_mr(Mem::base(Reg::Rsp, arg_slot(i)), Reg::Rax);
+    }
+
+    /// Load the four argument registers from the shadow-space slots. Slots
+    /// of arguments the call does not have are left alone.
+    fn load_arg_regs(&mut self, n: usize) {
+        for (i, reg) in ARG_REGS.iter().enumerate() {
+            if i < n {
+                self.c.asm.mov_rm(*reg, Mem::base(Reg::Rsp, 8 * i as i32));
+            }
         }
-        self.c.asm.sub_rsp(32);
-        self.c
-            .asm
-            .call_import(&crate::pe::iat_label(dll, func));
-        self.c.asm.add_rsp(if pad { 40 } else { 32 });
     }
 
     fn call_label(&mut self, label: &str) {
@@ -1027,7 +1083,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             self.depth <= MAX_STACK_DEPTH,
             "expression stack depth out of range at call to {label}"
         );
-        let pad = self.depth % 2 == 1;
+        let pad = (self.depth + self.outgoing) % 2 == 1;
         if self.c.target == Target::LinuxX64 {
             // System V has no shadow space; only keep 16-byte alignment.
             if pad {
@@ -1331,9 +1387,10 @@ mod codegen_unit_tests {
             reg_vars: Vec::new(),
             pin_temps: true,
             ret_ptr_offset: None,
+            outgoing: 0,
             cur_span: Span::new(0, 0),
         };
-        fc.bind_params(&f.params).unwrap();
+        fc.bind_params(&f.params, 0).unwrap();
         fc.push_scope();
         fc.compile_stmt(&f.body.statements[0]).unwrap();
         fc.c.asm.code.clear();

@@ -8,7 +8,7 @@ const MAX_ARRAY: usize = 1024 * 1024;
 /// `integer[N]` elements are 8 bytes each, so the 1 MiB frame limit allows
 /// at most 131072 of them.
 const MAX_INT_ARRAY: usize = (1024 * 1024) / 8;
-const MAX_PARAMS: usize = 4;
+const MAX_PARAMS: usize = 32;
 const MAX_TYPE_DEPTH: usize = 64;
 /// Maximum number of `Type` nodes one alias may expand to. Without this,
 /// chained aliases (`alias Ai = task(Ai-1, Ai-1, Ai-1, Ai-1) -> Ai-1`)
@@ -1318,7 +1318,10 @@ impl<'a> Parser<'a> {
                 }
                 params.push(Param { name: pname, ty, mutable: false, span: pspan });
                 if params.len() > MAX_PARAMS {
-                    return Err(self.err(pspan, "at most 4 parameters per task"));
+                    return Err(self.err(
+                        pspan,
+                        &format!("at most {MAX_PARAMS} parameters per foreign task"),
+                    ));
                 }
                 if !self.eat(TokenKind::Comma) {
                     break;
@@ -1585,7 +1588,7 @@ impl<'a> Parser<'a> {
                 if params.len() > MAX_PARAMS {
                     return Err(self.err(
                         pspan,
-                        "at most 4 parameters per function (Luasing x86-64 ABI)",
+                        &format!("at most {MAX_PARAMS} parameters per function (Luasing x86-64 ABI)"),
                     ));
                 }
                 if !self.eat(TokenKind::Comma) {
@@ -1935,7 +1938,10 @@ impl<'a> Parser<'a> {
                     }
                     params.push((pty, is_mut));
                     if params.len() > MAX_PARAMS {
-                        return Err(self.err(pspan, "at most 4 parameters per task type"));
+                        return Err(self.err(
+                            pspan,
+                            &format!("at most {MAX_PARAMS} parameters per task type"),
+                        ));
                     }
                     if !self.eat(TokenKind::Comma) {
                         break;
@@ -3111,6 +3117,10 @@ impl<'a> Parser<'a> {
                             _ => None,
                         }
                     };
+                    // Print-like builtins take at most 4 arguments; a record
+                    // constructor takes one per field; any other call takes up
+                    // to MAX_PARAMS (32), the first four in registers and the
+                    // rest on the stack.
                     let max_args = match record_ctor.as_deref().and_then(|r| self.records.get(r)) {
                         Some(def) => {
                             if def.is_union {
@@ -3118,6 +3128,13 @@ impl<'a> Parser<'a> {
                             } else {
                                 def.fields.len()
                             }
+                        }
+                        None if matches!(
+                            name.as_str(),
+                            "say" | "print" | "println" | "show" | "eprint" | "eprintln"
+                        ) =>
+                        {
+                            4
                         }
                         None => MAX_PARAMS,
                     };

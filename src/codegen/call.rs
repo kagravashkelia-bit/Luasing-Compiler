@@ -308,6 +308,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     ),
                 ));
             }
+            // Exact Windows x64 ABI: 32 bytes of shadow space, the first four
+            // arguments in RCX/RDX/R8/R9, argument 5 at [rsp+32], 6 at
+            // [rsp+40], ... 32 in total (CreateFileW with its 7 parameters is
+            // argument 7 at [rsp+48]).
+            let total = self.reserve_outgoing(args.len(), 0);
             for (i, a) in args.iter().enumerate() {
                 let t = self.compile_expr(a)?;
                 if !Self::assignable_value(&t, &f.params[i].ty, a) {
@@ -321,15 +326,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         ),
                     ));
                 }
-                self.push_rax(a.span())?;
+                self.store_arg(i);
             }
-            let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
-            for i in (0..args.len()).rev() {
-                self.pop_reg(regs[i], span)?;
-            }
+            self.load_arg_regs(args.len());
             let dll = f.dll.clone();
             let fname = f.name.clone();
-            self.call_import_fn(&dll, &fname);
+            let iat = crate::pe::iat_label(&dll, &fname);
+            self.c.asm.call_import(&iat);
+            self.release_outgoing(total);
             if f.ret == Type::Bool {
                 self.c.asm.movzx_eax_al();
             }
@@ -371,6 +375,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ),
             ));
         }
+        // Arguments go into the outgoing-argument area: the first four in its
+        // shadow-space slots (loaded into RCX/RDX/R8/R9 after every argument
+        // is evaluated), the rest already in their stack slots. Evaluation
+        // stays left to right and a nested call in an argument reserves its
+        // own area below this one.
+        let total = self.reserve_outgoing(args.len(), 0);
         for (i, a) in args.iter().enumerate() {
             if let Type::Struct(_, _) = sig.params[i] {
                 let ty = self.record_source_addr(a)?;
@@ -385,13 +395,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         ),
                     ));
                 }
-                self.push_rax(a.span())?;
+                self.store_arg(i);
                 continue;
             }
             let wants_out = sig.mut_params[i] && !sig.params[i].is_array();
             if wants_out {
                 self.compile_out_arg(a, &sig.params[i], i)?;
-                self.push_rax(a.span())?;
+                self.store_arg(i);
                 continue;
             }
             let t = self.compile_expr(a)?;
@@ -420,12 +430,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if t == Type::Real {
                 self.c.asm.movq_r_xmm(Reg::Rax, 0);
             }
-            self.push_rax(a.span())?;
+            self.store_arg(i);
         }
-        let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
-        for i in (0..args.len()).rev() {
-            self.pop_reg(regs[i], span)?;
-        }
+        self.load_arg_regs(args.len());
         let ret_struct = match &sig.ret {
             Type::Struct(_, size) => Some(*size),
             _ => None,
@@ -439,7 +446,8 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         } else {
             None
         };
-        self.call_label(&sig.label);
+        self.c.asm.call_label(&sig.label);
+        self.release_outgoing(total);
         // A `mut` scalar parameter is written through the address we passed,
         // but a pinned variable keeps its value only in its register, so the
         // register would still hold the pre-call value. Reload it from its
@@ -485,11 +493,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 ),
             ));
         }
+        // The outgoing area carries one extra 8-byte slot above the stack
+        // arguments for the callee pointer, so evaluating an argument can
+        // clobber every caller-saved register without losing it.
+        let total = self.reserve_outgoing(args.len(), 8);
+        let callee_slot = 32 + 8 * args.len().saturating_sub(4);
         // The callee is resolved before any argument is evaluated: an
         // argument that reassigns the pointer must not change who gets called.
         self.load_var(var, Reg::Rax);
         self.emit_null_check(Reg::Rax);
-        self.push_reg(Reg::Rax, span)?;
+        self.c
+            .asm
+            .mov_mr(Mem::base(Reg::Rsp, callee_slot as i32), Reg::Rax);
         for (i, a) in args.iter().enumerate() {
             let (pty, pmut) = &params[i];
             if let Type::Struct(_, _) = pty {
@@ -505,7 +520,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         ),
                     ));
                 }
-                self.push_rax(a.span())?;
+                self.store_arg(i);
                 continue;
             }
             // The `mut` flag of the signature decides how the argument
@@ -514,7 +529,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             // and a `mut` array must be a writable array.
             if *pmut && !pty.is_array() {
                 self.compile_out_arg(a, pty, i)?;
-                self.push_rax(a.span())?;
+                self.store_arg(i);
                 continue;
             }
             let t = self.compile_expr(a)?;
@@ -536,13 +551,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if t == Type::Real {
                 self.c.asm.movq_r_xmm(Reg::Rax, 0);
             }
-            self.push_rax(a.span())?;
+            self.store_arg(i);
         }
-        let regs = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
-        for i in (0..args.len()).rev() {
-            self.pop_reg(regs[i], span)?;
-        }
-        self.pop_reg(Reg::Rax, span)?;
+        self.load_arg_regs(args.len());
         let ret_off = if let Type::Struct(_, size) = ret {
             let off = self.alloc_array(*size, span)?;
             self.c
@@ -552,7 +563,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         } else {
             None
         };
-        self.call_reg_direct(Reg::Rax);
+        self.c
+            .asm
+            .mov_rm(Reg::Rax, Mem::base(Reg::Rsp, callee_slot as i32));
+        self.c.asm.call_reg(Reg::Rax);
+        self.release_outgoing(total);
         // Same write-back rule as a direct call: a pinned variable holds its
         // live value in a register, so reload it from the slot the callee
         // just wrote through the address we passed.
