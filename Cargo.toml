@@ -1,6 +1,6 @@
 [package]
 name = "lsgc"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Luasing: a small native systems compiler with a memory-safe language"
 license = "MIT"

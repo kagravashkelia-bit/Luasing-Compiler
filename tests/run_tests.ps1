@@ -571,9 +571,12 @@ Write-Host '== CLI behaviour (win-x64) =='
 $r = RunCli -cliArgs @('--help')
 Check 'cli --help exit 0' ($r.Code -eq 0) "code=$($r.Code)"
 Check 'cli --help text' ($r.Text -match 'USAGE:') $r.Text
+# The version string comes from Cargo.toml so a version bump cannot leave
+# the suite asserting the previous one.
+$crateVersion = ([regex]::Match((Get-Content -Raw (Join-Path $root 'Cargo.toml')), '(?m)^version\s*=\s*"([^"]+)"')).Groups[1].Value
 $r = RunCli -cliArgs @('--version')
 Check 'cli --version exit 0' ($r.Code -eq 0) "code=$($r.Code)"
-Check 'cli --version text' ($r.Text -match 'lsgc 0\.3\.1') $r.Text
+Check 'cli --version text' ($r.Text -match ('lsgc ' + [regex]::Escape($crateVersion))) $r.Text
 $r = RunCli -cliArgs @('--target', 'bogus', 'x.lsg')
 Check 'cli invalid target exit 2' ($r.Code -eq 2) "code=$($r.Code)"
 $r = RunCli -cliArgs @('--target', 'bogus', '--help')
