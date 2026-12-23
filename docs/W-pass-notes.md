@@ -419,9 +419,13 @@ static-only check unless it says so.
 
 ### CI on the final HEAD
 
-- CI run `51233226176` on `main` (`2d6333e`, the final HEAD of this pass):
-  **success** — `linux` success, `windows` success.
+- CI run `51233226176` on `main` (`2d6333e`, the final code commit of this
+  pass): **success** — `linux` success, `windows` success.
   <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51233226176>
+- CI run `51234041855` on `3b599f3` (the docs-only closing commit): **success**
+  — `linux` and `windows` both success. Every commit after this one is
+  docs-only and runs the same suites.
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51234041855>
 - Earlier run on the version-bump commit `df148d1`: CI run `51231891461`
   success (linux + windows),
   <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51231891461>.
