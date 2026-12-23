@@ -194,3 +194,43 @@ v0.3.1 assets and rejects a normal dynamically linked MSVC build
 v0.3.1 `linux-x86_64` and skips `linux-arm64` without QEMU;
 `smoke_windows.ps1` passes on v0.3.1 `windows-x86_64.exe`. The workflow run
 itself is only exercised on GitHub after the push.
+
+---
+
+## W05 [R] Orphan guard only compared basenames and skipped most test folders
+
+**Symptom.** The guard at the end of both runners matched test files by bare
+basename (`expected[$base]`) and only listed `lang/*.lsg`, `security/*.lsg`
+and `syntax/*.lsg`. A copy of `lang/flow.lsg` at `security/flow.lsg` therefore
+counted as "covered" (the `flow` key), and any orphan under `tests/vault/`,
+`tests/uefi/`, `tests/attack/` or `tests/bench/` was never looked at: the
+suites reported all green without running them.
+
+**Reproduction.** With the old guard, adding `tests/security/flow.lsg` (copy
+of the lang test), `tests/vault/zz_orphan.lsg`, `tests/uefi/zz_orphan.lsg`
+and `tests/attack/zz_orphan.lsg` kept the Linux suite at 451/0 and the
+Windows suite green.
+
+**Fix.** `tests/run_tests_linux.sh` and `tests/run_tests.ps1`:
+
+- Build a referenced set keyed by the full path relative to `tests/`
+  (`lang/<key>` from the expected table, `security/<key>` from the trap and
+  rejection tables, `syntax/<key>` from the syntax table) plus the explicit
+  paths in `direct_linux` / `$directWin`. A file is covered only by its own
+  relative path; a basename match in another directory no longer counts.
+- Scan every `.lsg` under `tests/` recursively (skipping `tests/out/`), not
+  just three directories.
+- Files that are not run on a platform are listed with the reason:
+  `vault/*` and `attack/attack` (vault builtins are win-x64 only, covered by
+  the Windows suite) and `bench/*` (benchmark inputs, not correctness tests)
+  on Linux; `bench/*` on Windows. `uefi/uefi_input` and `uefi/uefi_pointers`
+  are explicit paths in both runners.
+
+**Acceptance run.** With the four orphans above present: Linux
+`ORPHAN security/flow.lsg`, `ORPHAN vault/zz_orphan.lsg`,
+`ORPHAN uefi/zz_orphan.lsg`, `ORPHAN attack/zz_orphan.lsg` and
+`FAIL no orphan tests -> expected [0] got [4]` (485 passed, 1 failed);
+Windows `FAIL no orphan tests -> attack/zz_orphan, security/flow,
+uefi/zz_orphan, vault/zz_orphan` (438 passed, 1 failed). After removing them:
+Linux 486 passed / 0 failed, Windows 439 passed / 0 failed — same counts as
+before the change.

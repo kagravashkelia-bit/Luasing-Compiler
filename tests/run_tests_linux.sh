@@ -729,39 +729,47 @@ check "uefi_pointers compiles for uefi-x64" 0 "$?"
 
 echo
 # ---- orphan test guard ----
-# Every test file must be referenced by a table or a direct path in this
-# runner, or be listed here with the reason it cannot run on Linux.
+# Every .lsg file under tests/ (tests/out excluded) must be run by this
+# runner: as a key of one of the tables, through an explicit path listed in
+# direct_linux, or listed in excluded_linux with the reason it cannot run
+# here. Files are matched by their full path relative to tests/ (never by
+# basename), so security/flow.lsg cannot hide behind lang/flow.
 declare -A excluded_linux=(
     [lang/ffi]='foreign tasks are win-x64 only'
     [lang/ffi_args]='foreign tasks are win-x64 only'
     [lang/readpwd]='reads stdin; covered by the read_password pipe check'
     [lang/sleep_clamp]='Windows Sleep DWORD clamp test (Linux sleeps in real time)'
+    [vault/vault_ok]='vault builtins are win-x64 only; run by the Windows suite'
+    [vault/vault_capacity]='vault builtins are win-x64 only; run by the Windows suite'
+    [vault/vault_tamper]='vault builtins are win-x64 only; run by the Windows suite'
+    [attack/attack]='vault audit; vault builtins are win-x64 only; run by the Windows suite'
+    [bench/bench_fib]='benchmark input, not a correctness test (see eval/)'
+    [bench/bench_intarray]='benchmark input, not a correctness test (see eval/)'
+    [bench/bench_loop]='benchmark input, not a correctness test (see eval/)'
 )
 # Tests that are compiled by an explicit path instead of a table key.
 direct_linux=(
     lang/constfold lang/fsenv lang/global_read_line lang/ptr_format lang/read_line
-    lang/read_line_full
-    lang/triton_div security/fuzz_big_string security/fuzz_deep_call
-    security/fuzz_many_funcs syntax/a4_text_index_trap
+    lang/read_line_full lang/triton_div security/fuzz_big_string
+    security/fuzz_deep_call security/fuzz_many_funcs
+    syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
 )
+declare -A referenced_linux=()
+for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done
+for k in "${!traps[@]}"; do referenced_linux["security/$k"]=1; done
+for k in "${!rejects[@]}"; do referenced_linux["security/$k"]=1; done
+for k in "${!syn[@]}"; do referenced_linux["syntax/$k"]=1; done
+for d in "${direct_linux[@]}"; do referenced_linux["$d"]=1; done
 orphans=0
-for f in "$tests"/lang/*.lsg "$tests"/security/*.lsg "$tests"/syntax/*.lsg; do
+while IFS= read -r f; do
     rel="${f#"$tests"/}"
     name="${rel%.lsg}"
-    base="$(basename "$name")"
-    if [ -n "${expected[$base]:-}" ] || [ -n "${traps[$base]:-}" ] \
-        || [ -n "${rejects[$base]:-}" ] || [ -n "${syn[$base]:-}" ]; then
+    if [ -n "${referenced_linux[$name]:-}" ] || [ -n "${excluded_linux[$name]:-}" ]; then
         continue
     fi
-    direct=0
-    for d in "${direct_linux[@]}"; do
-        if [ "$d" = "$name" ]; then direct=1; break; fi
-    done
-    if [ "$direct" = 0 ] && [ -z "${excluded_linux[$name]:-}" ]; then
-        echo "  ORPHAN $rel is not run by any table and has no exclusion reason"
-        orphans=$((orphans + 1))
-    fi
-done
+    echo "  ORPHAN $rel is not run by this runner and has no exclusion reason"
+    orphans=$((orphans + 1))
+done < <(find "$tests" -name '*.lsg' -not -path "$tests/out/*" | sort)
 check "no orphan tests" 0 "$orphans"
 
 echo "result: $pass passed, $fail failed"

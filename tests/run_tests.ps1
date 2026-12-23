@@ -718,27 +718,41 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
 }
 
 # ---- orphan test guard ----
-# Every test file must be a key of one of the runner's tables, be compiled
-# by an explicit path listed here, or be excluded here with a reason. Text
-# mentions in comments never count.
-$excludedWin = @{}
+# Every .lsg file under tests/ (tests/out excluded) must be run by this
+# runner: as a key of one of the tables, through an explicit path listed in
+# $directWin, or listed in $excludedWin with the reason it is not run. Files
+# are matched by their full path relative to tests/ (never by basename), so
+# security/flow.lsg cannot hide behind lang/flow, and text mentions in
+# comments never count.
+$excludedWin = @{
+    'bench/bench_fib' = 'benchmark input, not a correctness test (see eval/)'
+    'bench/bench_intarray' = 'benchmark input, not a correctness test (see eval/)'
+    'bench/bench_loop' = 'benchmark input, not a correctness test (see eval/)'
+}
 $directWin = @(
     'lang/constfold', 'lang/ffi', 'lang/fsenv', 'lang/global_read_line',
     'lang/ptr_format', 'lang/read_line', 'lang/read_line_full', 'lang/readpwd',
     'lang/sleep_clamp', 'lang/triton_div',
     'security/fuzz_big_string', 'security/fuzz_deep_call',
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',
-    'syntax/a4_text_index_trap'
+    'syntax/a4_text_index_trap',
+    'attack/attack', 'uefi/uefi_input', 'uefi/uefi_pointers',
+    'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
+$referenced = @{}
+foreach ($k in $lang.Keys) { $referenced["lang/$k"] = $true }
+foreach ($k in $rejects.Keys) { $referenced["security/$k"] = $true }
+foreach ($k in $traps.Keys) { $referenced["security/$k"] = $true }
+foreach ($k in $syn.Keys) { $referenced["syntax/$k"] = $true }
+foreach ($d in $directWin) { $referenced[$d] = $true }
 $orphans = @()
-foreach ($dir in 'lang', 'security', 'syntax') {
-    Get-ChildItem (Join-Path $tests $dir) -Filter *.lsg | ForEach-Object {
-        $base = $_.BaseName
-        $rel = "$dir/$base"
-        $inTable = $lang.Contains($base) -or $rejects.Contains($base) -or $traps.Contains($base) -or $syn.Contains($base)
-        if (-not $inTable -and ($directWin -notcontains $rel) -and -not $excludedWin.ContainsKey($rel)) {
-            $orphans += $rel
-        }
+$testsPrefix = $tests.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+foreach ($f in (Get-ChildItem $tests -Recurse -Filter *.lsg)) {
+    if ($f.FullName.StartsWith((Join-Path $tests 'out'), [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+    $rel = $f.FullName.Substring($testsPrefix.Length)
+    $rel = $rel.Substring(0, $rel.Length - 4).Replace('\', '/')
+    if (-not $referenced.ContainsKey($rel) -and -not $excludedWin.ContainsKey($rel)) {
+        $orphans += $rel
     }
 }
 Check 'no orphan tests' ($orphans.Count -eq 0) ($orphans -join ', ')
