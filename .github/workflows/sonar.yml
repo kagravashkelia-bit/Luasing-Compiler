@@ -1,0 +1,51 @@
+name: SonarQube Cloud
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only: the scan only reads the checkout, the token is a repository
+# secret (SONAR_TOKEN). pull-requests: read lets the action decorate the PR.
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: sonar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sonar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # SHA-256 object format: actions/checkout cannot fetch this repo, so
+      # clone manually like ci.yml does. Full history (no --depth) because
+      # Sonar uses blame and new-code detection; the exact commit is checked
+      # against github.sha so a run can never analyse a different commit.
+      - name: Check out the exact commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch origin "$TARGET_REF"
+          git checkout -q FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "checked out $actual but the run is for $TARGET_SHA" >&2
+            exit 1
+          fi
+      # Pinned by commit SHA like every other action in this repository.
+      # v9.0.0 was the current release when this workflow was added (the
+      # proposed v8.5.1 was already superseded by v9.0.0); the action runs
+      # on Node 24 and bundles scanner CLI 8.5.0.
+      - name: SonarQube Cloud scan
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

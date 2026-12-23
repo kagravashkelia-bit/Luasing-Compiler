@@ -27,6 +27,7 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 - [Runtime traps](#runtime-traps)
 - [Builtins](#builtins)
 - [Tests](#tests)
+- [Code analysis (SonarQube Cloud)](#code-analysis-sonarqube-cloud)
 - [X pass fixes (0.3.3)](#x-pass-fixes-033)
 - [Limitations](#limitations)
 - [License](#license)
@@ -959,6 +960,34 @@ from, before the script changes to the repository root (both runners). If
 `LSGC` is set but does not name an existing file, both scripts fail with exit
 code 2 rather than silently trying another candidate. Run
 `cargo build --release` first (or set `LSGC=/path/to/lsgc`).
+
+## Code analysis (SonarQube Cloud)
+
+The automatic SonarCloud analysis fails on this repository: its GitHub App
+clones with a tool that does not handle the repository's SHA-256 Git object
+format (the same reason `actions/checkout` cannot fetch it). The analysis
+therefore runs from CI, where the workflow clones the repository itself:
+
+- `sonar-project.properties` (repository root) sets `sonar.organization`,
+  `sonar.projectKey`, `sonar.projectName`, `sonar.sources=src` and
+  `sonar.sourceEncoding=UTF-8`.
+- `.github/workflows/sonar.yml` runs on pushes to `main` and on every pull
+  request. It creates a SHA-256 repository and fetches the branch or the
+  `refs/pull/<N>/merge` ref without `--depth` (Sonar uses blame and new-code
+  detection), checks that `HEAD` is `github.sha`, and runs
+  `SonarSource/sonarqube-scan-action` pinned by commit SHA
+  (`df8fcbf6…`, v9.0.0, the current release when the workflow was added;
+  Node 24, scanner CLI 8.5.0). `SONAR_TOKEN` is a repository secret set in
+  GitHub (never in a file); `GITHUB_TOKEN` lets the action report on the pull
+  request. The job has `contents: read` and `pull-requests: read` only, a
+  20-minute timeout and a `concurrency` group that cancels superseded runs.
+- In SonarCloud, set the project to analyze **With GitHub Actions** and turn
+  the automatic analysis off so the two do not compete. The token is created
+  in SonarCloud and stored as the `SONAR_TOKEN` repository secret in GitHub.
+- The first run can take a while and may report style/complexity findings on
+  `src/`: that is the analysis working, not a build failure. Pull requests
+  from forks do not receive the secret, so the scan fails there; the scan job
+  is separate from `ci.yml` and does not gate the test suites.
 
 ## X pass fixes (0.3.3)
 
