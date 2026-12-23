@@ -34,16 +34,16 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 
 ## Status
 
-Verified for Luasing 0.3.2:
+Verified for Luasing 0.3.3:
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **516 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **551 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **470 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **502 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 468 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 500 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -125,12 +125,12 @@ running it:
 # Linux (in the directory with the downloaded assets)
 sha256sum -c SHA256SUMS.txt --ignore-missing
 chmod +x lsgc-*-linux-*
-./lsgc-0.3.2-linux-x86_64 --version
+./lsgc-0.3.3-linux-x86_64 --version
 ```
 
 ```powershell
 # Windows PowerShell: compare with the matching line of SHA256SUMS.txt
-Get-FileHash .\lsgc-0.3.2-windows-x86_64.exe -Algorithm SHA256
+Get-FileHash .\lsgc-0.3.3-windows-x86_64.exe -Algorithm SHA256
 ```
 
 ## Quick start
@@ -147,14 +147,14 @@ end
 With a downloaded release asset (Windows):
 
 ```powershell
-.\lsgc-0.3.2-windows-x86_64.exe hello.lsg -o hello.exe
+.\lsgc-0.3.3-windows-x86_64.exe hello.lsg -o hello.exe
 .\hello.exe
 ```
 
-Or on Linux (after `chmod +x lsgc-0.3.2-linux-x86_64`):
+Or on Linux (after `chmod +x lsgc-0.3.3-linux-x86_64`):
 
 ```bash
-./lsgc-0.3.2-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
+./lsgc-0.3.3-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
 ```
 
 Or build from source (Rust 1.100.1, the toolchain CI and releases use):
