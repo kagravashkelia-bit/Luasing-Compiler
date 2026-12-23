@@ -44,7 +44,7 @@ Verified for Luasing 0.4.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **614 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **621 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
 - Windows/UEFI suite (`tests/run_tests.ps1`): **523 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
@@ -830,6 +830,9 @@ exported, and a Luasing `main` becomes a C-compatible `main`. `--emit-header
 <path>` writes `luasing.h` (`int64_t`, `double`, `uint8_t`, `const char *`,
 `void *`, `extern "C"` guards, `luasing_init`). The Linux suite compiles C
 helpers, a C `main` and an exported-main object with `gcc` and runs them.
+[`examples/interop/`](examples/interop/README.md) has a complete C + GNU
+assembly (`asm_popcount`) + C++ (`main.cpp` with `extern "C"`) walkthrough
+with the exact commands, also compiled, linked and run by the Linux suite.
 
 ## Runtime traps
 

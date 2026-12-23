@@ -878,7 +878,8 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
 
     obj_compile interop/obj_empty.lsg "$obj/obj_empty.o"
     check "emit-object compiles an object without exports" 0 "$?"
-    check "emit-object without exports defines only luasing_init" "luasing_init" "$(nm -g --defined-only "$obj/obj_empty.o" 2>/dev/null | awk '{print $3}' | tr -d '' | tr '
+    check "emit-object without exports defines only luasing_init" "luasing_init" "$(nm -g --defined-only "$obj/obj_empty.o" 2>/dev/null | awk '{print $3}' | tr -d '
+' | tr '
 ' ' ' | sed 's/ $//')"
 
     obj_compile interop/obj_foreign.lsg "$obj/obj_foreign.o"
@@ -944,6 +945,28 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     fi
 else
     echo "  SKIP Z03 boundary checks (binutils readelf/nm not installed; CI runs them)"
+fi
+
+# ---- interop example: Luasing with C, assembly and C++ (Z04) ----
+echo '== interop example (linux-x64) =='
+ixe="$out/interop_examples"
+mkdir -p "$ixe"
+timeout 60s "$LSGC" "$root/examples/interop/luasing_interop.lsg" --target linux-x64 --emit-object -o "$(hostpath "$ixe/interop.o")" --emit-header "$(hostpath "$ixe/luasing.h")" >"$ixe/luasing.log" 2>&1
+check "interop example Luasing object compiles" 0 "$?"
+if command -v gcc >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1; then
+    gcc -c "$root/examples/interop/helper.c" -o "$ixe/helper_c.o" 2>"$ixe/helper_c.log"
+    check "interop helper.c compiles" 0 "$?"
+    gcc -c "$root/examples/interop/helper.s" -o "$ixe/helper_s.o" 2>"$ixe/helper_s.log"
+    check "interop helper.s assembles" 0 "$?"
+    g++ -c "$root/examples/interop/main.cpp" -I "$ixe" -o "$ixe/main_cpp.o" 2>"$ixe/main_cpp.log"
+    check "interop main.cpp compiles against luasing.h" 0 "$?"
+    g++ -o "$ixe/interop" "$ixe/interop.o" "$ixe/helper_c.o" "$ixe/helper_s.o" "$ixe/main_cpp.o" 2>"$ixe/link.log"
+    check "interop C++/C/asm links with the Luasing object" 0 "$?"
+    timeout 15s "$ixe/interop" >"$ixe/out.txt" 2>"$ixe/err.txt"
+    check "interop example exits 0" 0 "$?"
+    check_file "interop example output" "$ixe/out.txt" 'luasing_add=42|luasing_scale=4.50|luasing_popcount=8|luasing_roundtrip=15'
+else
+    echo "  SKIP interop C/C++/asm compile and link checks (gcc/g++ not installed; CI runs them)"
 fi
 
 # ---- repository examples ----

@@ -1,0 +1,25 @@
+# Luasing side of the C / assembly / C++ interop example (linux-x64).
+#
+# Build steps are in examples/interop/README.md. The direct (no-linker)
+# mode keeps working for every other example; this one is compiled with
+# --emit-object so C, assembly and C++ can call into it and it can call
+# their foreign symbols (ABI C v1, docs/abi-c-v1.md).
+
+foreign task c_add(a: integer, b: integer) -> integer
+foreign task asm_popcount(x: integer) -> integer
+
+export task luasing_add(a: integer, b: integer) -> integer
+    give a + b
+end
+
+export task luasing_scale(x: real, k: real) -> real
+    give x * k
+end
+
+export task luasing_popcount(x: integer) -> integer
+    give asm_popcount(x)
+end
+
+export task luasing_roundtrip(a: integer, b: integer) -> integer
+    give c_add(a, b) + 0
+end
