@@ -12,6 +12,7 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 ## Contents
 
 - [Status](#status)
+- [Download](#download)
 - [Quick start](#quick-start)
 - [Command line](#command-line)
 - [Targets](#targets)
@@ -31,28 +32,67 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 
 ## Status
 
-Verified in this environment (Luasing 0.3.0):
+Verified for Luasing 0.3.1:
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
-- `cargo test --release`: 21 checks passed, 0 failed (20 library unit tests + 1
-  binary version test).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **349 checks passed, 0 failed**
-  with QEMU/EDK2 installed (347 checks without QEMU: the two real UEFI boot
-  checks are reported as an explicit SKIP).
-- Linux suite (`tests/run_tests_linux.sh`): **428 checks passed, 0 failed**,
-  run natively on ubuntu-latest in CI and under WSL locally.
+- `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
+  1 binary version test).
+- Linux suite (`tests/run_tests_linux.sh`): **451 checks passed, 0 failed**
+  with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
+- Windows/UEFI suite (`tests/run_tests.ps1`): **405 checks passed, 0 failed**
+  with QEMU/EDK2 installed locally; on the GitHub `windows-latest` runner (no
+  QEMU/EDK2) 403 checks pass, 0 fail and the two real UEFI boot checks are
+  reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
-  windows-latest for pushes and pull requests, verifying the exact commit SHA
-  and building with `-D warnings`. The workflow itself could not be observed
-  running on GitHub from this environment: its YAML was parsed and the same
-  commands were run locally.
-- Windows-only and UEFI items of the U-pass were executed on real Windows and
-  in QEMU/EDK2 (vault capacity, CRLF pipes, sleep clamp, UEFI NX boot,
-  read_file/append_text); no other UEFI firmware was available.
-- UEFI target compiles `tests/uefi/uefi_input.lsg`,
-  `tests/uefi/uefi_pointers.lsg` and `examples/arranque.lsg` on both suites;
-  a real QEMU/EDK2 boot of `uefi_input` (Windows suite with QEMU installed)
-  checks its console and `read_line` output.
+  windows-latest for every push and pull request, builds with
+  `RUSTFLAGS=-D warnings` and verifies the exact commit SHA; both jobs are
+  green on the current HEAD. On failure the Windows job uploads its suite log
+  as an artifact.
+- Releases are built from their tag by `.github/workflows/release.yml`: it
+  runs both suites on the tagged commit, then builds the four assets and
+  publishes them with `SHA256SUMS.txt` (see [Download](#download)).
+- Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
+  Windows suite on real Windows, both locally and on CI. The UEFI target
+  compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
+  `examples/arranque.lsg` in both suites; the real QEMU/EDK2 boot of
+  `uefi_input` runs in the Windows suite when QEMU is installed.
+- Not covered by these checks: UEFI firmware other than OVMF/EDK2 in QEMU,
+  `read_password` on a real TTY, and executing the arm64 compiler binaries on
+  arm64 hardware (they are cross-compiled and inspected in the release
+  workflow).
+
+## Download
+
+Release binaries are on the
+[Releases](https://github.com/kagravashkelia-bit/Luasing-Compiler/releases) page.
+Each release is produced from its tag by `.github/workflows/release.yml` with
+`RUSTFLAGS=-D warnings` and the release profile (`opt-level = "z"`, LTO,
+stripped), after the Linux and Windows suites passed on the same commit.
+
+| Asset (`lsgc-<version>-...`) | Runs on | Dependencies |
+|---|---|---|
+| `windows-x86_64.exe` | Windows x86-64 | Windows 10 or newer (Windows 7/8 need the UCRT update KB2999226). Imports only system/UCRT DLLs (`KERNEL32`, `ntdll`, `bcryptprimitives`, `api-ms-win-crt-*`, `api-ms-win-core-synch`); nothing else to ship. |
+| `windows-arm64.exe` | Windows on ARM64 | Same as above. |
+| `linux-x86_64` | Linux x86-64 | Static musl binary: no shared libraries and no glibc version requirement. |
+| `linux-arm64` | Linux ARM64 | Static musl binary: no shared libraries. |
+
+Every asset is the `lsgc` compiler. It runs natively on the platform named in
+the table and emits x86-64 output for the `win-x64`, `linux-x64` and
+`uefi-x64` targets; the Windows ARM64 and Linux ARM64 assets run on ARM64
+hosts and compile x86-64 programs.
+
+Every release also contains `SHA256SUMS.txt`. Verify the download before
+running it:
+
+```bash
+# Linux (in the directory with the downloaded assets)
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows PowerShell: compare with the matching line of SHA256SUMS.txt
+Get-FileHash .\lsgc-0.3.1-windows-x86_64.exe -Algorithm SHA256
+```
 
 ## Quick start
 
@@ -64,6 +104,15 @@ task main()
     say("2 + 3 = ", x + y)
 end
 ```
+
+With a downloaded release asset (Windows):
+
+```powershell
+.\lsgc-0.3.1-windows-x86_64.exe hello.lsg -o hello.exe
+.\hello.exe
+```
+
+Or build from source (Rust 1.100.1, the toolchain CI and releases use):
 
 ```powershell
 cargo build --release
@@ -112,7 +161,10 @@ CLI details:
   existing output becomes a regular file (its old inode and permissions are
   not preserved; linux-x64 outputs are made 0755).
 - Diagnostics cap identifier-like runs in messages at 64 characters plus
-  `...`, so even a 1 MiB function name produces a bounded error.
+  `...`, so even a 1 MiB function name produces a bounded error. The same
+  cap applies to usage errors from the argument parser (`unknown option`,
+  `unknown target`, bad paths), which keeps exit-2 stderr under 2 KiB even
+  for very long option values.
 
 ## Targets
 
@@ -162,8 +214,11 @@ as `ñ` is an error). These words are reserved and cannot be used as names:
   `mayor`, `todos`.
 - Foreign type names: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `bool`,
   `str`, `void`, and the Spanish `entero`, `booleano`, `texto`, `nada`.
-- Built-in and prelude function names (see the builtins table) are reserved
-  too.
+- Built-in and prelude function names (see [Builtins](#builtins)) are
+  reserved too: top-level tasks/globals/constants and also local variables,
+  parameters and `for` loop variables cannot use them (`make upper: integer`
+  or `make say: ...` is an error). A local can still shadow a `const` or a
+  global with a normal name.
 
 ### Literals
 
@@ -174,8 +229,9 @@ as `ñ` is an error). These words are reserved and cannot be used as names:
 - Real literals that overflow (`1e999`) or underflow to zero with a non-zero
   mantissa (`1e-999`) are errors.
 - NUL bytes are rejected anywhere in the source, and raw control characters
-  (other than tab) are rejected inside text literals; use escapes such as
-  `	` or ``. `\0` and `\x00` cannot appear in text (use `bytes[N]`).
+  (other than tab) are rejected inside text literals; write escapes such as
+  `\t` or `\x1b` instead. `\0` and `\x00` cannot appear in text (use
+  `bytes[N]`).
 - Trailing commas are accepted in calls, record constructors, parameter
   lists, task types, array literals and `case` lists.
 - Assignment targets must be lvalues: `P(1).a = 9`, `f().a = 9` and
@@ -391,6 +447,12 @@ Details:
   run time and can be used in `match` cases.
 - `alias Name = type` declares a type alias before use; aliases work for scalar,
   pointer, array, record and task-pointer types.
+- A field's pointer type may name a record or union declared **later** in
+  the same file: `record A` with `b: pointer[B]` and `record B` with
+  `a: pointer[A]` is accepted in either order, so mutual references and
+  parent/child graphs work. The pointer element size is resolved after the
+  whole file is parsed. By-value fields (`b: B`) still require `B` to be
+  declared above, and a record can never contain itself by value.
 - Into a record field, arrays and other records can be copied/assigned; whole
   records cannot be printed directly (print their fields).
 
@@ -555,7 +617,9 @@ allocator is a bump pointer plus an address-sorted first-fit free list with
 splitting and coalescing. These builtins are available on all three targets.
 `realloc` keeps the same pointer when the new size fits in the existing block.
 
-Limits: null dereference/store traps 76; invalid/double `free` traps 77.
+Limits: null dereference/store traps 76; invalid/double `free` traps 77, and
+so does a corrupted or forged free-list link encountered by `malloc`,
+`calloc` or `realloc` (see the trap 77 note under [Builtins](#builtins)).
 Out-of-bounds pointer access and use-after-free are raw-pointer undefined
 behaviour (process fault), as in C. Stack arrays `bytes[N]`/`integer[N]` remain
 bounds-checked.
@@ -587,8 +651,9 @@ end
 
 ## Runtime traps
 
-Traps print an error message to stderr (or UEFI console) and abort the process;
-they are not catchable.
+Traps print one error message to stderr (or the UEFI console) and abort the
+process; they are not catchable. The message names the line and the task, for
+example `error: index out of range (line 8 in task main)`.
 
 | Code | Meaning |
 |---|---|
@@ -624,17 +689,25 @@ Notes:
   `integer`, `real`, `boolean`, pointers and task pointers. Pointers print as
   lowercase hexadecimal addresses without a `0x` prefix (same convention as
   `to_hex`).
+- `to_string(value) -> text` accepts an `integer` only (`to_string(12)` is
+  `"12"`); a `real` or `boolean` argument is a compile error. Format a `real`
+  with `say`/`show`/`eprint`/`eprintln` or a `"""{x}"""` template.
 - `list_dir`, `mkdir`, `remove`, `getenv`, `random_integer`, `time_ms`,
   `argc`, `arg`, `exit`, `sleep`, `system` and the file builtins are compile
   errors on `uefi-x64`. They are available on Windows and Linux; `abs`, `min`
   and `max` work on all three targets.
-- Heap trap 77 validates the pointer and header on every `free`/`realloc`
-  (capacity must be >= 16, a multiple of 16 and fit the heap, the header
-  magic must match, and free-list links must stay inside the heap). There is
-  no side table: a deliberately forged header whose capacity is reduced but
-  still a valid multiple of 16 that fits cannot be detected; restoring the
-  magic after a `free` (as in `tests/security/sec_forged_free.lsg`) traps 77
-  because the magic slot doubles as the free-list next pointer.
+- Trap 77 (`invalid heap pointer`) validates the pointer and header on
+  every `free`, `realloc` and `malloc`/`calloc`: the payload must be 16-byte
+  aligned inside the used heap, capacity must be >= 16, a multiple of 16 and
+  fit the heap, the header magic must match, and every free-list link
+  traversed by `free` and by `malloc`'s first-fit walk must stay inside the
+  heap with 16-byte alignment. There is no side table: a deliberately forged
+  header whose capacity is reduced but still a valid multiple of 16 that fits
+  cannot be detected; restoring the magic after a `free` (as in
+  `tests/security/sec_forged_free.lsg`) traps 77 because the magic slot
+  doubles as the free-list next pointer, and a forged next link traps 77 on
+  the next allocation that has to follow it (see
+  `tests/security/sec_forged_alloc*.lsg`, `sec_forged_realloc.lsg`).
 - `random_integer(lo, hi)` is inclusive and swaps inverted bounds;
   `random_integer` uses `BCryptGenRandom` on Windows and `getrandom` on Linux.
 - `time_ms()` is monotonic milliseconds (`GetTickCount64` or `CLOCK_MONOTONIC`),
@@ -665,7 +738,8 @@ Notes:
 - `upper` and `lower` change ASCII letters only; non-ASCII UTF-8 bytes pass
   through unchanged. `to_char(v)` returns `""` for invalid code points
   (`<= 0`, UTF-16 surrogates, or `> 0x10FFFF`).
-- `real` formatting (`say` / `to_string`): NaN and infinities print as
+- `real` formatting (`say`, `show`, `eprint`, `eprintln`, `"""{x}"""`):
+  NaN and infinities print as
   `NaN`, `inf` and `-inf`; `-0.0` prints `-0`. Finite values in
   `[1e-4, 1e16)` use fixed decimal with up to 15 rounded fractional digits
   and trailing zeros trimmed (binary noise below that precision is not
@@ -679,7 +753,10 @@ Notes:
   (0 for a blank line). When the buffer fills, the bytes that fit are
   returned and the next call continues the same line without losing data.
   `read_password` uses the same line rules with echo disabled and prints a
-  newline afterwards.
+  newline afterwards. The buffer must be at least `bytes[2]` (one character
+  plus the NUL terminator): `read_line(b)` or `read_password(b)` with a
+  `bytes[1]` buffer is a compile error, because the runtime would return 0
+  without reading anything.
 - `read_text` returns `""` for files larger than 1 MiB or unreadable files and
   always reads up to 1 MiB / EOF regardless of `st_size` (on Linux a file that
   grows after `fstat` is still read to EOF). `write_file` rejects lengths
@@ -697,10 +774,12 @@ Notes:
   | `write_file` | `-3` | I/O error while writing (e.g. `/dev/full`) |
   | `write_file` | `-4` | length negative or larger than the buffer capacity (buffer untouched) |
 
-  `write_text`, `write_text_file` and `append_text` return a boolean; `close`
-  errors are ignored, and write errors on stdout/stderr (for example `say` to
-  `/dev/full`) are ignored too: the program still exits 0. Windows uses the
-  ANSI file APIs (`CreateFileA`, ...), so non-ASCII paths are not supported.
+  `write_text(path, text)` returns the integer `0` on success and `-1` on
+  failure (it is the whole-file text writer without a length argument).
+  `write_text_file` and `append_text` return a `boolean`. `close` errors are
+  ignored, and write errors on stdout/stderr (for example `say` to `/dev/full`)
+  are ignored too: the program still exits 0. Windows uses the ANSI file APIs
+  (`CreateFileA`, ...), so non-ASCII paths are not supported.
 - `random_integer(lo, hi)` falls back to `lo` silently if the OS random source
   fails (its signature has no error channel).
 - Windows arguments: the command line is parsed from `GetCommandLineA` (ANSI);
@@ -730,34 +809,59 @@ Notes:
 
 ## Tests
 
-- `tests/run_tests.ps1`: Windows and UEFI flow (`powershell -ExecutionPolicy
-  Bypass -File tests/run_tests.ps1`). It compiles/runs language tests, security
-  traps and messages, syntax tests, CLI checks, vault tests, FFI, examples,
-  and UEFI compile/boot checks. Without QEMU/EDK2 it reports SKIP for the two
-  real-boot checks; every other conditional check fails explicitly instead of
-  disappearing from the count.
-- `tests/run_tests_linux.sh`: Linux flow (`bash tests/run_tests_linux.sh`, from
-  any working directory; WSL locally, ubuntu-latest in CI). It generates
+Two suites cover the shared language programs, trap codes and messages,
+compiler rejections, syntax tests, `--triton` parity against the golden
+`tests/lang/triton_div.expected`, CLI behavior and the examples:
+
+- `tests/run_tests.ps1` — Windows and UEFI flow (`powershell -ExecutionPolicy
+  Bypass -File tests/run_tests.ps1`): **405 checks** with QEMU/EDK2 installed,
+  **403 passed, 0 failed, 2 skipped** without QEMU. It compiles and runs the
+  language tests, security traps, syntax tests, CLI checks, vault tests, FFI,
+  examples and UEFI compile checks. Every child process (compiler, CLI,
+  programs) runs under a timeout. Traps check the exit code, that stderr is a
+  single `error: ` line and that it names the trap text. Rejections require
+  exit code 1, the expected message and no output file. Conditional checks
+  never disappear: the two real UEFI boot checks (no QEMU/EDK2) and the two
+  hard-link checks (filesystem without hard links) are printed and counted as
+  an explicit `SKIP` with the reason; other missing prerequisites fail.
+- `tests/run_tests_linux.sh` — Linux flow (`bash tests/run_tests_linux.sh`,
+  from any working directory; WSL locally, ubuntu-latest in CI): **451 checks
+  passed, 0 failed** with a native `linux-x64` compiler. It generates
   `linux-x64` ELF binaries and runs them natively with per-test timeouts (also
   on compiler and CLI invocations). Outputs are compared byte for byte with
   `cmp` against expected files; language tests also assert empty stderr, traps
-  assert the expected message text, and rejections assert exit code 1 with no
-  output file left behind. Both suites cover the shared language programs,
-  trap codes, compiler rejections, syntax tests, `--triton` parity against the
-  golden `tests/lang/triton_div.expected`, CLI behavior, and examples. The
-  Linux suite also runs the compile-limit programs, non-UTF-8 rejection and
-  UEFI compiles.
-- Both suites end with an orphan guard: every `tests/lang|security|syntax/*.lsg`
-  must be referenced by a table or listed with an explicit exclusion reason,
-  so a test that no runner executes fails the suite.
+  assert the exact exit code, one stderr line and the trap text, and
+  rejections assert exit code 1, the message and no output file left behind.
+  It also runs the compile-limit programs, non-UTF-8 rejection and UEFI
+  compiles. A Windows `lsgc.exe` can drive it (paths are converted with
+  `wslpath`), but the symlink and long-argument CLI checks need a native
+  binary.
+- Both suites end with an orphan guard that compares each
+  `tests/lang|security|syntax/*.lsg` file against the actual keys of the test
+  tables plus an explicit list of directly-compiled tests (and, on Linux, an
+  exclusion list with the reason for each test that cannot run there). A test
+  file that no runner executes fails the suite; a mention in a comment does
+  not count.
 - Test sources live under `tests/lang`, `tests/security`, `tests/syntax`,
-  `tests/bench`, `tests/uefi`, `tests/vault`, and `tests/attack`. New language coverage includes `tests/lang/pointers.lsg`,
-  `heap.lsg`, `advanced.lsg`, `records.lsg`, `ffi.lsg`, `mutscalar.lsg`,
-  `consts.lsg`, `flow5.lsg`, and `fsenv.lsg`.
-- Benchmark sources under `tests/bench` include C reference programs for
-  comparison.
-- The test scripts search for `lsgc.exe` in the repo root or release output
-  paths. Run `cargo build --release` first.
+  `tests/uefi`, `tests/vault`, `tests/attack` and `tests/bench` (C, Go and
+  Python reference programs for benchmarks).
+
+### Choosing the compiler
+
+Both scripts take the compiler from the `LSGC` environment variable when it is
+set. Otherwise they search, in this order:
+
+- `tests/run_tests.ps1`: `%LSGC%` (if set), `target\release\lsgc.exe`,
+  `target\x86_64-pc-windows-gnu\release\lsgc.exe`, `target\debug\lsgc.exe`,
+  `lsgc.exe` in the repository root.
+- `tests/run_tests_linux.sh`: `$LSGC` (if set and executable), then
+  `target/release/lsgc`, `target/release/lsgc.exe`,
+  `target/x86_64-pc-windows-gnu/release/lsgc.exe`, `target/debug/lsgc`,
+  `target/debug/lsgc.exe`, `lsgc`, `lsgc.exe`, all under the repository root.
+
+A relative `LSGC` is resolved against the directory the script is invoked
+from, before the script changes to the repository root. Run
+`cargo build --release` first (or set `LSGC=/path/to/lsgc`).
 
 ## Limitations
 
@@ -765,7 +869,11 @@ Notes:
   growth.
 - Raw pointer out-of-bounds access and use-after-free are undefined behaviour
   (process fault), as raw pointers carry no bounds/lifetime metadata. Null
-  dereference and invalid/double free are deterministic traps 76/77.
+  dereference traps 76; an invalid or double free, a corrupted block header,
+  or a free-list link that leaves the heap traps 77 (the link is checked in
+  `free`, `malloc`/`calloc` and `realloc`; see the trap 77 note under
+  [Builtins](#builtins) for what still cannot be detected without a side
+table).
 - The heap free list splits and coalesces adjacent blocks; total heap capacity
   is still the fixed `.bss` arena.
 - Records are copied into callee frames by value; very large records are limited

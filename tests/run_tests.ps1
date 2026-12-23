@@ -466,7 +466,7 @@ Check 'cli --help exit 0' ($r.Code -eq 0) "code=$($r.Code)"
 Check 'cli --help text' ($r.Text -match 'USAGE:') $r.Text
 $r = RunCli -cliArgs @('--version')
 Check 'cli --version exit 0' ($r.Code -eq 0) "code=$($r.Code)"
-Check 'cli --version text' ($r.Text -match 'lsgc 0\.3\.0') $r.Text
+Check 'cli --version text' ($r.Text -match 'lsgc 0\.3\.1') $r.Text
 $r = RunCli -cliArgs @('--target', 'bogus', 'x.lsg')
 Check 'cli invalid target exit 2' ($r.Code -eq 2) "code=$($r.Code)"
 $r = RunCli -cliArgs @('--target', 'bogus', '--help')

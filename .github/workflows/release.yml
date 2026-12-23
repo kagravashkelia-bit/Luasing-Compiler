@@ -1,0 +1,216 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  RUST_TOOLCHAIN: '1.100.1'
+  RUSTFLAGS: -D warnings
+
+jobs:
+  linux-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # This repository uses the SHA-256 object format. actions/checkout
+      # initializes an empty SHA-1 repository and fails to fetch it, so
+      # create a SHA-256 repository and fetch the tagged commit.
+      - name: Check out the exact commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
+            git fetch --depth 1 origin "$TARGET_REF"
+          fi
+          git checkout -q FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "checked out $actual but the run is for $TARGET_SHA" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build release compiler
+        run: cargo build --release
+      - name: Unit tests
+        run: cargo test --release
+      - name: Linux test suite
+        shell: bash
+        env:
+          LSGC: ./target/release/lsgc
+        run: bash tests/run_tests_linux.sh
+
+  windows-test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the exact commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
+            git fetch --depth 1 origin "$TARGET_REF"
+          fi
+          git checkout -q FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "checked out $actual but the run is for $TARGET_SHA" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build release compiler
+        run: cargo build --release
+      - name: Unit tests
+        run: cargo test --release
+      - name: Windows test suite
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1
+
+  build:
+    needs: [linux-test, windows-test]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            label: linux-x86_64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            label: linux-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            label: windows-x86_64.exe
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            label: windows-arm64.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out the exact commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
+            git fetch --depth 1 origin "$TARGET_REF"
+          fi
+          git checkout -q FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "checked out $actual but the run is for $TARGET_SHA" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Asset name
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "ASSET=lsgc-${version}-${{ matrix.label }}" >> "$GITHUB_ENV"
+      - name: Install musl and cross linker tools
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+      - name: Build static Linux asset
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
+          if [ "$TARGET" = "x86_64-unknown-linux-musl" ]; then
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          else
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc
+          fi
+          cargo build --release --target "$TARGET"
+          cp "target/$TARGET/release/lsgc" "$ASSET"
+          chmod +x "$ASSET"
+          file "$ASSET"
+      - name: Build Windows asset
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add $env:TARGET
+          cargo build --release --target $env:TARGET
+          Copy-Item "target/$($env:TARGET)/release/lsgc.exe" $env:ASSET
+      - name: Upload asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: ${{ env.ASSET }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download assets
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          sha256sum lsgc-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          cat > notes.md <<EOF
+          # Luasing $version
+
+          Compiler binaries built from tag \`$TAG\` by \`.github/workflows/release.yml\`
+          (\`rustc ${{ env.RUST_TOOLCHAIN }}\`, \`RUSTFLAGS=-D warnings\`, release profile:
+          \`opt-level = "z"\`, LTO, stripped). The Linux and Windows test suites passed on
+          the same commit before these assets were built.
+
+          | Asset | Platform | Requirements |
+          |---|---|---|
+          | \`lsgc-$version-windows-x86_64.exe\` | Windows x86-64 | Windows 10+ (Windows 7/8 need UCRT update KB2999226); imports only system/UCRT DLLs |
+          | \`lsgc-$version-windows-arm64.exe\` | Windows ARM64 | Windows 10+ (Windows 7/8 need UCRT update KB2999226); imports only system/UCRT DLLs |
+          | \`lsgc-$version-linux-x86_64\` | Linux x86-64 | static musl binary, no runtime dependencies |
+          | \`lsgc-$version-linux-arm64\` | Linux ARM64 | static musl binary, no runtime dependencies |
+
+          Every asset is the \`lsgc\` compiler. It runs natively on the platform named in
+          the table and targets \`win-x64\`, \`linux-x64\` and \`uefi-x64\` (x86-64 code);
+          the Windows ARM64 and Linux ARM64 builds run on ARM64 hosts and emit x86-64
+          programs.
+
+          Verify a download with \`SHA256SUMS.txt\` (see the README "Download" section).
+          EOF
+          gh release create "$TAG" dist/* --title "Luasing $version" --notes-file notes.md
