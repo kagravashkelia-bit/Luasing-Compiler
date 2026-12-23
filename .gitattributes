@@ -1,0 +1,5 @@
+# Check every text file out with LF line endings on every platform,
+# independent of the user's core.autocrlf setting. The compiler and the test
+# suite compare raw bytes (for example an unterminated text literal that ends
+# in a raw newline), so a CRLF checkout silently changes behavior.
+* text=auto eol=lf

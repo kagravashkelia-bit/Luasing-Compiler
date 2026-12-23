@@ -53,9 +53,18 @@ jobs:
       - name: Unit tests
         run: cargo test --release
       - name: Linux test suite
+        shell: bash
         env:
           LSGC: ./target/release/lsgc
-        run: bash tests/run_tests_linux.sh
+        run: |
+          set -o pipefail
+          bash tests/run_tests_linux.sh 2>&1 | tee linux-suite.log
+      - name: Upload Linux test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-suite-log
+          path: linux-suite.log
 
   windows:
     runs-on: windows-latest
@@ -89,4 +98,13 @@ jobs:
       # Without QEMU/EDK2 installed the two real UEFI boot checks are reported
       # as SKIP by the script; everything else (including vault and FFI) runs.
       - name: Windows test suite
-        run: powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1 2>&1 | Tee-Object -FilePath windows-suite.log
+          exit $LASTEXITCODE
+      - name: Upload Windows test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-suite-log
+          path: windows-suite.log
