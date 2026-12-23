@@ -230,10 +230,12 @@ foreach ($name in $lang.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile $src $exe
     if (-not $c.Ok) {
-        # Keep the check count stable on failure (three checks per test).
-        Check "$name compiles" $false $c.Text
-        Check "$name exits with 0" $false 'compile failed'
-        CheckLines "$name output" @() $lang[$name]
+        # Two checks per test in every run: a compile failure fails the same
+        # two checks (with the compiler message as detail) instead of adding
+        # a 'compiles' check that only exists in the failing run, so
+        # pass + fail + skip is identical whether the suite is green or red.
+        Check "$name exits with 0" $false ("compile failed: " + $c.Text)
+        CheckLines "$name output" '' $lang[$name]
         continue
     }
     $r = RunExe $exe
@@ -476,11 +478,12 @@ foreach ($name in $traps.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile (Join-Path $tests "security/$name.lsg") $exe
     if (-not $c.Ok) {
-        # Keep the check count stable on failure (four checks per trap test).
-        Check "$name compiles" $false $c.Text
-        Check "$name aborts with $($traps[$name])" $false 'compile failed'
-        Check "$name prints one message" $false 'compile failed'
-        Check "$name trap message" $false 'compile failed'
+        # Three checks per trap test in every run: a compile failure fails the
+        # same three checks with the compiler message as detail.
+        $failedRun = "compile failed: " + $c.Text
+        Check "$name aborts with $($traps[$name])" $false $failedRun
+        Check "$name prints one message" $false $failedRun
+        Check "$name trap message" $false $failedRun
         continue
     }
     $r = RunExe $exe
@@ -541,9 +544,9 @@ $syn = [ordered]@{
 foreach ($name in $syn.Keys) {
     $c = Compile (Join-Path $tests "syntax/$name.lsg") (Join-Path $out "syn_$name.exe")
     if (-not $c.Ok) {
-        Check "syntax $name compiles" $false $c.Text
-        Check "syntax $name exits with 0" $false 'compile failed'
-        CheckLines "syntax $name output" @() $syn[$name]
+        # Two checks per syntax test in every run, as in the green path.
+        Check "syntax $name exits with 0" $false ("compile failed: " + $c.Text)
+        CheckLines "syntax $name output" '' $syn[$name]
         continue
     }
     $r = RunExe (Join-Path $out "syn_$name.exe")

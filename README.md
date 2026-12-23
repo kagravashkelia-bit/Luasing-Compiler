@@ -1038,6 +1038,23 @@ prints `smoke: FAIL arm64 execution` and exits 1. The workflow change itself
 is verified by inspection only until the next release run (each run's log
 line `smoke: OK arm64 (under qemu-...)` is the proof).
 
+### X04 — the Windows check count stays fixed when a test fails to compile
+
+Before: the W08 fix kept a check count per table entry on a compile failure,
+but in the failing run it emitted one check *more* than a green run (lang 3
+vs 2, traps 4 vs 3, syntax 3 vs 2), so the total depended on how many entries
+failed.
+
+Changed: the failing branches of the lang, traps and syntax tables no longer
+add a `... compiles` check; they fail the same checks a green run makes
+(`exits with 0` and `output` for lang/syntax, the three trap checks) with the
+compiler message as detail.
+
+Verified on Windows: with one `.lsg` from each of the three tables broken,
+`tests/run_tests.ps1` reports `479 passed, 7 failed, 0 skipped` (479 + 7 =
+486, the green total of `486 passed, 0 failed, 0 skipped`), and the failure
+lines carry the compiler error.
+
 ## Limitations
 
 - Heap storage is a fixed `.bss` arena (64 MiB / 8 MiB UEFI); no OS-backed
