@@ -1,0 +1,10 @@
+task main()
+    make p: pointer = malloc(32)
+    make keep: pointer = malloc(32)
+    make z: pointer = malloc(32)
+    free(p)
+    make w: pointer[integer] = p as pointer[integer]
+    w[-1] = pointer_to_integer(p) - 16
+    free(z)
+    say(1)
+end

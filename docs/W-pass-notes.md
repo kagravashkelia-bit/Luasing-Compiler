@@ -63,3 +63,40 @@ split, unlink or coalesce, and that a link to a live block traps.
 **Verified.** Linux suite 469 passed / 0 failed; Windows suite 423 passed /
 0 failed; `cargo test --release` green. Probes above executed on Linux
 x86-64 in WSL against the release build.
+
+---
+
+## W02 [R] Heap: a cycle in the free list hung the allocator
+
+**Symptom.** A freed block whose next link pointed to itself (or a two-node
+cycle) passed the alignment/range check, and the alloc (or free) walk spun
+forever: `malloc`/`calloc`/`free` never returned.
+
+**Reproduction** (before the fix, Linux x86-64 release build; `timeout 10s`):
+
+| probe | old behaviour | after fix |
+| --- | --- | --- |
+| `sec_forged_cycle` (`q[-1] = p - 16`, `malloc(4096)`) | killed at 10 s (exit 124) | trap 77 |
+| `sec_forged_cycle_calloc` (same via `calloc`) | killed at 10 s (exit 124) | trap 77 |
+| `sec_forged_cycle_free` (two-node cycle, `free`) | killed at 10 s (exit 124) | trap 77 |
+| `sec_forged_cycle_free_self` (self-loop, `free`) | killed at 10 s (exit 124) | trap 77 |
+
+**Fix** (`src/runtime/heap.rs`). The free list is address-sorted by
+construction, so every `next` link must move strictly forward. Both walks
+(alloc's first-fit and free's insertion) now require `next == 0` or
+`next > current` (unsigned) and trap 77 otherwise. That bounds the walk
+without an iteration counter: addresses strictly increase inside a finite
+arena.
+
+**Tests.** `tests/security/sec_forged_cycle.lsg`,
+`sec_forged_cycle_{calloc,free,free_self}.lsg` wired into both runners; the
+runners already cap each program (10 s `timeout` in the Linux script, 15 s
+`RunProcess` in the PowerShell script), so a regression shows up as a
+failure instead of a hang.
+
+**README.** The trap 77 note now says the traversed links must move strictly
+forward and that a cycle traps 77.
+
+**Verified.** Linux suite 481 passed / 0 failed; Windows suite 435 passed /
+0 failed; `cargo test --release` 25 + 1 passed. All partial-capacity, forged
+free/alloc and double-free tests still pass.

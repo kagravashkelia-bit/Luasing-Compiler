@@ -701,7 +701,9 @@ Notes:
   aligned inside the used heap, capacity must be >= 16, a multiple of 16 and
   fit the heap, the header magic must match, and every free-list link
   traversed by `free` and by `malloc`'s first-fit walk must stay inside the
-  heap with 16-byte alignment. The capacity of every free block met on those
+  heap with 16-byte alignment and move strictly forward (the list is
+  address-sorted, so a self-loop or longer cycle traps 77 instead of hanging
+  the walk). The capacity of every free block met on those
   walks is validated too (at least 16, a multiple of 16, and
   `header + 16 + capacity` inside the used heap, unsigned) before the block
   is split, unlinked or coalesced, and a link to a live block (its link slot

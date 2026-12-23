@@ -16,9 +16,10 @@ const HEAP_MAGIC: i64 = 0x4c53_4748;
 /// range, the 16-byte alignment and the header magic before it is trusted
 /// (free, alloc's first-fit walk and realloc). The capacity of a free block
 /// is validated too (at least 16, 16-byte aligned and fitting inside the used
-/// heap) before the block is split, unlinked or coalesced. A forged or
-/// corrupted header or link traps with code 77 instead of being dereferenced
-/// or written through.
+/// heap) before the block is split, unlinked or coalesced. The list is sorted
+/// by address, so a link that does not move strictly forward (a self-loop or
+/// a longer cycle) traps as well. A forged or corrupted header or link traps
+/// with code 77 instead of being dereferenced or written through.
 impl<'a> RuntimeGen<'a> {
     /// Emit a builtin label that jumps to a runtime helper (`rcx/rdx/r8 -> rax`).
     pub(crate) fn emit_heap_alias(&mut self, label: &str, target: &str) -> Result<(), String> {
@@ -98,6 +99,14 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_ri(Reg::R11, HEAP_MAGIC);
         self.asm.cmp_rr(Reg::Rcx, Reg::R11);
         self.asm.jcc(Cond::E, "__rt_heap_alloc_bad");
+        // The free list is address-sorted by construction, so every next link
+        // moves strictly forward: a self-loop or a longer cycle traps 77
+        // instead of hanging the walk.
+        self.asm.test_rr(Reg::Rcx, Reg::Rcx);
+        self.asm.jcc(Cond::E, "__rt_heap_alloc_link_ok");
+        self.asm.cmp_rr(Reg::Rcx, Reg::R9);
+        self.asm.jcc(Cond::Be, "__rt_heap_alloc_bad");
+        self.asm.label("__rt_heap_alloc_link_ok");
         self.asm.cmp_rr(Reg::Rdx, Reg::R8);
         self.asm.jcc(Cond::Ae, "__rt_heap_alloc_found");
         self.asm.mov_rr(Reg::R10, Reg::R9);
@@ -245,6 +254,12 @@ impl<'a> RuntimeGen<'a> {
         self.asm.jcc(Cond::E, "__rt_heap_free_bad");
         self.asm.mov_rr(Reg::Rcx, Reg::R11);
         self.asm.mov_rm(Reg::R11, Mem::base(Reg::R11, 8));
+        // Same address-order rule as the alloc walk: a next link that does
+        // not move strictly forward is a cycle and traps 77.
+        self.asm.test_rr(Reg::R11, Reg::R11);
+        self.asm.jcc(Cond::E, "__rt_heap_free_find");
+        self.asm.cmp_rr(Reg::R11, Reg::Rcx);
+        self.asm.jcc(Cond::Be, "__rt_heap_free_bad");
         self.asm.jmp_label("__rt_heap_free_find");
         self.asm.label("__rt_heap_free_point");
         // Coalescing reads the capacity of the neighbouring free blocks, so
