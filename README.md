@@ -27,7 +27,6 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 - [Runtime traps](#runtime-traps)
 - [Builtins](#builtins)
 - [Tests](#tests)
-- [Code analysis (SonarQube Cloud)](#code-analysis-sonarqube-cloud)
 - [X pass fixes (0.3.3)](#x-pass-fixes-033)
 - [32-parameter ABI (0.4.0)](#32-parameter-abi-040)
 - [Limitations](#limitations)
@@ -50,7 +49,9 @@ Verified for Luasing 0.4.0:
   windows-latest for every branch push and pull request (tag pushes run the
   Release workflow only, so a tag does not run the suites twice), builds
   with `RUSTFLAGS=-D warnings` and verifies the exact commit SHA. The two
-  jobs are green on `aef26e8` (v0.3.3, run
+  jobs are green on `cb00bab` (v0.4.0, run
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51254091530>;
+  the v0.3.3 run on `aef26e8` was
   <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250035581>).
   The workflow has `contents: read` only,
   installs the exact toolchain with `rustup` directly (no third-party
@@ -83,15 +84,16 @@ Verified for Luasing 0.4.0:
   group serialises re-runs of the same tag without cancelling one in flight.
   The workflow itself is read-only; only the `release` job gets
   `contents: write`, and its test jobs upload their suite logs as artifacts
-  on every outcome. The first run for v0.3.3
+  on every outcome. Both the v0.3.3 run
   (<https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250699221>)
+  and the v0.4.0 run
+  (<https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51254540676>)
   went through `gh release create`; the re-run (`--clobber`) path has not
   been exercised by a CI run yet and is verified by reading the script until
   the workflow is re-run for a published tag.
-- The published v0.3.3 release
-  (<https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.3.3>)
-  holds the four assets and `SHA256SUMS.txt`; they were downloaded and
-  checked locally (see [X pass fixes](#x-pass-fixes-033)).
+- The published v0.3.3 and v0.4.0 releases
+  (<https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.4.0>)
+  hold the four assets and `SHA256SUMS.txt`.
 - Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
   Windows suite on real Windows, both locally and on CI. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
@@ -1030,34 +1032,6 @@ fail with exit code 2 rather than silently trying another candidate; there is
 no fallback to the other candidates once `LSGC` is set. Run
 `cargo build --release` first (or set `LSGC=/path/to/lsgc`).
 
-## Code analysis (SonarQube Cloud)
-
-The automatic SonarCloud analysis fails on this repository: its GitHub App
-clones with a tool that does not handle the repository's SHA-256 Git object
-format (the same reason `actions/checkout` cannot fetch it). The analysis
-therefore runs from CI, where the workflow clones the repository itself:
-
-- `sonar-project.properties` (repository root) sets `sonar.organization`,
-  `sonar.projectKey`, `sonar.projectName`, `sonar.sources=src` and
-  `sonar.sourceEncoding=UTF-8`.
-- `.github/workflows/sonar.yml` runs on pushes to `main` and on every pull
-  request. It creates a SHA-256 repository and fetches the branch or the
-  `refs/pull/<N>/merge` ref without `--depth` (Sonar uses blame and new-code
-  detection), checks that `HEAD` is `github.sha`, and runs
-  `SonarSource/sonarqube-scan-action` pinned by commit SHA
-  (`df8fcbf6…`, v9.0.0, the current release when the workflow was added;
-  Node 24, scanner CLI 8.5.0). `SONAR_TOKEN` is a repository secret set in
-  GitHub (never in a file); `GITHUB_TOKEN` lets the action report on the pull
-  request. The job has `contents: read` and `pull-requests: read` only, a
-  20-minute timeout and a `concurrency` group that cancels superseded runs.
-- In SonarCloud, set the project to analyze **With GitHub Actions** and turn
-  the automatic analysis off so the two do not compete. The token is created
-  in SonarCloud and stored as the `SONAR_TOKEN` repository secret in GitHub.
-- The first run can take a while and may report style/complexity findings on
-  `src/`: that is the analysis working, not a build failure. Pull requests
-  from forks do not receive the secret, so the scan fails there; the scan job
-  is separate from `ci.yml` and does not gate the test suites.
-
 ## X pass fixes (0.3.3)
 
 The X pass closed the tasks from the fifth audit of `e1174fe` (v0.3.2). Each
@@ -1312,10 +1286,6 @@ both runners. Linux suite 551 checks, Windows suite 502 checks, all passing.
   real arm64 hardware; UEFI QEMU boot ran locally only (the runner has no
   QEMU/EDK2, so those two checks are SKIPs there); the release re-run with
   `--clobber` was not exercised by a CI run.
-- SonarQube Cloud workflow (`.github/workflows/sonar.yml`, added in a separate
-  commit `4001f8b`): run 51250035567 on `aef26e8` failed in the scan step —
-  the `SONAR_TOKEN` secret and the GitHub-Actions analysis switch in
-  SonarCloud are set up by hand in GitHub/SonarCloud, outside this pass.
 
 ## 32-parameter ABI (0.4.0)
 
