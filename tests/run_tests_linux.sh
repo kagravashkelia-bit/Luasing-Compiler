@@ -378,8 +378,7 @@ declare -A rejects=(
     [sec_array_literal_size]='the array type declares 2 element(s) but the literal has 3'
     [sec_cast_bytes_type]='cannot cast bytes[4] to integer'
     [sec_fn_ret_array]="use a 'mut' array parameter"
-    [sec_ffi_real]='foreign parameters support integer, boolean, text and pointer/task-pointer types'
-    [sec_ffi_record]='foreign parameters support integer, boolean, text and pointer/task-pointer types'
+    [sec_ffi_record]='foreign parameters support integer, real, boolean, text and pointer types'
     [sec_ffi_mut]="'mut' is not supported on foreign tasks"
     [sec_reserved_name]="'bool' is a reserved word and cannot be used as a name"
     [sec_foreign_type]="use 'boolean' as the type name"
@@ -900,9 +899,11 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         echo "  SKIP cc link check (binutils linker not installed; CI runs it)"
     fi
 
-    timeout 60s "$LSGC" "$(hostpath "$tests/interop/obj_exports.lsg")" --target win-x64 --emit-object -o "$(hostpath "$obj/obj_exports_win.o")" >"$obj/obj_exports_win.o.log" 2>&1
-    check "emit-object rejects win-x64 target for now" 1 "$?"
-    check "emit-object win-x64 message names linux-x64" ok "$(grep -q 'linux-x64' "$obj/obj_exports_win.o.log" && echo ok || echo missing)"
+    timeout 60s "$LSGC" "$(hostpath "$tests/interop/obj_exports.lsg")" --target win-x64 --emit-object -o "$(hostpath "$obj/obj_exports_win.obj")" >"$obj/obj_exports_win.obj.log" 2>&1
+    check "emit-object accepts win-x64 target (COFF)" 0 "$?"
+    timeout 60s "$LSGC" "$(hostpath "$tests/interop/obj_exports.lsg")" --target uefi-x64 --emit-object -o "$(hostpath "$obj/obj_exports_uefi.o")" >"$obj/obj_exports_uefi.o.log" 2>&1
+    check "emit-object rejects uefi-x64 target" 1 "$?"
+    check "emit-object uefi message names the targets" ok "$(grep -q 'linux-x64' "$obj/obj_exports_uefi.o.log" && echo ok || echo missing)"
 else
     echo "  SKIP object-mode checks (binutils readelf/nm not installed; CI runs them)"
 fi

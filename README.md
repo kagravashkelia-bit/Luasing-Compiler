@@ -46,9 +46,9 @@ Verified for Luasing 0.4.0:
   1 binary version test).
 - Linux suite (`tests/run_tests_linux.sh`): **621 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **534 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **540 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 532 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 538 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -827,6 +827,16 @@ to `__imp_<Func>` so the linker resolves them from `kernel32.lib` and
 friends) and `IMAGE_REL_AMD64_REL32` relocations (`ADDR64` is supported by
 the writer for absolute references). The Windows suite inspects the object
 with `scripts/coff_info.py`, links it with a C `main` and runs it.
+
+The `win-x64` boundary uses the Microsoft x64 ABI: for `foreign task` and
+`export task`, argument position decides the register (integer/pointer in
+`rcx/rdx/r8/r9`, `real` in `xmm0`–`xmm3`), the caller provides 32 bytes of
+shadow space, arguments 5.. are at `[rsp+32]` onward, `boolean` is
+normalized to 0/1 and `mut` scalars cross as pointers. `real` is accepted in
+`foreign "dll" task` too (existing DLL imports keep working), and
+`examples/interop/win/` has the C helper, NASM `helper.asm` (`popcnt rax,
+rcx`) and C++ `main.cpp` walkthrough that the Windows suite assembles,
+links and runs.
 
 In object mode on `linux-x64` the boundary is live with the System V AMD64
 C ABI: integer/pointer arguments in `rdi/rsi/rdx/rcx/r8/r9`, `real` in

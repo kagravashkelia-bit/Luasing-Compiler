@@ -311,25 +311,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             if self.c.target != crate::Target::WinX64 {
                 return self.compile_sysv_foreign_call(&f, args, span);
             }
-            if args.len() != f.params.len() {
-                return Err(self.c.err(
-                    span,
-                    &format!(
-                        "{} expects {} {}, got {}",
-                        name,
-                        f.params.len(),
-                        arguments_word(f.params.len()),
-                        args.len()
-                    ),
-                ));
-            }
-            // Exact Windows x64 ABI: 32 bytes of shadow space, the first four
-            // arguments in RCX/RDX/R8/R9, argument 5 at [rsp+32], 6 at
-            // [rsp+40], ... 32 in total (CreateFileW with its 7 parameters is
-            // argument 7 at [rsp+48]).
+            // Exact Microsoft x64 ABI: 32 bytes of shadow space, arguments by
+            // position: an integer/pointer in RCX/RDX/R8/R9, a `real` in
+            // XMM0-XMM3, argument 5 at [rsp+32], 6 at [rsp+40], ... up to 32
+            // parameters (CreateFileW with its 7 parameters is argument 7 at
+            // [rsp+48]).
             let total = self.reserve_outgoing(args.len(), 0);
             for (i, a) in args.iter().enumerate() {
                 let t = self.compile_expr(a)?;
+                let t = self.coerce_int_to_real(t, &f.params[i].ty);
                 if !Self::assignable_value(&t, &f.params[i].ty, a) {
                     return Err(self.c.err(
                         a.span(),
@@ -341,20 +331,38 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                         ),
                     ));
                 }
-                self.store_arg(i);
+                if f.params[i].ty == Type::Real {
+                    self.c
+                        .asm
+                        .movsd_mem_xmm(Mem::base(Reg::Rsp, arg_slot(i)), 0);
+                } else {
+                    self.store_arg(i);
+                }
             }
-            self.load_arg_regs(args.len());
+            for (i, p) in f.params.iter().enumerate().take(4) {
+                if p.ty == Type::Real {
+                    self.c
+                        .asm
+                        .movsd_xmm_mem(i as u8, Mem::base(Reg::Rsp, arg_slot(i)));
+                } else {
+                    self.c
+                        .asm
+                        .mov_rm(ARG_REGS[i], Mem::base(Reg::Rsp, arg_slot(i)));
+                }
+            }
             let fname = f.name.clone();
             if let Some(dll) = f.dll.as_ref() {
                 let iat = crate::pe::iat_label(dll, &fname);
                 self.c.asm.call_import(&iat);
             } else {
-                // Object mode: the linker resolves the symbol directly; the
-                // argument placement above is already the Microsoft x64 ABI.
+                // Object mode: the linker resolves the symbol directly.
                 self.c.asm.call_label(&fname);
             }
             self.release_outgoing(total);
             if f.ret == Type::Bool {
+                self.c.asm.movzx_eax_al();
+                self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+                self.c.asm.setcc_al(Cond::Ne);
                 self.c.asm.movzx_eax_al();
             }
             return Ok(f.ret.clone());

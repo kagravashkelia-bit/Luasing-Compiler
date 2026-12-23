@@ -1399,12 +1399,10 @@ impl<'a> Parser<'a> {
                 self.reject_type_name_conflict(&pname, pspan)?;
                 self.expect(TokenKind::Colon, "':' before the parameter type")?;
                 let ty = self.ty()?;
-                if matches!(ty, Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_))
-                    || (matches!(ty, Type::Real) && dll.is_some())
-                {
+                if matches!(ty, Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
                     return Err(self.err(
                         pspan,
-                        "foreign parameters support integer, boolean, text and pointer/task-pointer types",
+                        "foreign parameters support integer, real, boolean, text and pointer types",
                     ));
                 }
                 if ty == Type::Void {
@@ -1435,12 +1433,10 @@ impl<'a> Parser<'a> {
         let mut ret = Type::Void;
         if self.eat(TokenKind::Arrow) {
             ret = self.ty()?;
-            if matches!(ret, Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_))
-                || (matches!(ret, Type::Real) && dll.is_some())
-            {
+            if matches!(ret, Type::Struct(_, _) | Type::Array(_) | Type::IntArray(_)) {
                 return Err(self.err(
                     start,
-                    "foreign return types support integer, boolean, text, pointer/task-pointer or nothing",
+                    "foreign return types support integer, real, boolean, text, pointer or nothing",
                 ));
             }
             if matches!(ret, Type::Fn(_, _)) {

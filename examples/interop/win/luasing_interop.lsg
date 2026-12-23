@@ -1,0 +1,34 @@
+# Luasing side of the Windows C / assembly / C++ interop example (win-x64).
+# Build steps are in examples/interop/win/README.md (Microsoft x64 ABI,
+# docs/abi-c-v1.md).
+
+foreign task c_add(a: integer, b: integer) -> integer
+foreign task c_scale(x: real, k: real) -> real
+foreign task asm_popcount(x: integer) -> integer
+foreign task c_mix(a: integer, x: real, b: integer, y: real, c: integer, d: integer, e: integer, f: integer, g: integer) -> integer
+
+export task luasing_add(a: integer, b: integer) -> integer
+    give a + b
+end
+
+export task luasing_scale(x: real, k: real) -> real
+    give x * k
+end
+
+export task luasing_from_asm(x: integer) -> integer
+    give asm_popcount(x)
+end
+
+export task luasing_roundtrip(a: integer, b: integer) -> integer
+    give c_add(a, b)
+end
+
+export task luasing_c_scale(x: real, k: real) -> real
+    give c_scale(x, k)
+end
+
+# Nine arguments: integer positions in rcx/rdx/r8/r9 then the stack, real
+# positions in xmm0/xmm1 with position deciding the register.
+export task luasing_c_mix() -> integer
+    give c_mix(1, 0.5, 2, 0.25, 3, 4, 5, 6, 7)
+end

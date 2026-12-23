@@ -1,4 +1,0 @@
-foreign "kernel32.dll" task f(x: real) -> integer
-
-task main()
-end

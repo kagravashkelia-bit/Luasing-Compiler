@@ -276,7 +276,7 @@ fn compile_inner(
     let mut exported: Vec<(String, String)> = Vec::new();
     for (i, f) in program.functions.iter().enumerate() {
         if f.exported {
-            if object && target == Target::LinuxX64 {
+            if object {
                 exported.push((f.name.clone(), format!("__exp_{i}")));
             } else {
                 exported.push((f.name.clone(), order[i].label.clone()));
@@ -364,7 +364,7 @@ fn compile_inner(
         compile_function(&mut c, f, &sig, is_main)?;
     }
     if object {
-        emit_object_init_and_main(&mut c, &program, &order, target == Target::LinuxX64)?;
+        emit_object_init_and_main(&mut c, &program, &order, target)?;
         exported.push(("luasing_init".to_string(), "__exp_init".to_string()));
         if let Some(m) = &main_sig {
             let _ = m;
@@ -1537,7 +1537,7 @@ fn emit_object_init_and_main(
     c: &mut Compiler,
     program: &Program,
     order: &[FnSig],
-    sysv_wrappers: bool,
+    target: Target,
 ) -> Result<(), String> {
     // luasing_init: idempotent globals, stack budget.
     c.asm.label("__exp_init");
@@ -1550,10 +1550,16 @@ fn emit_object_init_and_main(
     c.asm.leave();
     c.asm.ret();
 
-    if sysv_wrappers {
-        for (i, f) in program.functions.iter().enumerate() {
-            if f.exported {
-                emit_export_wrapper(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?;
+    for (i, f) in program.functions.iter().enumerate() {
+        if f.exported {
+            match target {
+                Target::LinuxX64 => {
+                    emit_export_wrapper(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?
+                }
+                Target::WinX64 => {
+                    emit_export_wrapper_win(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?
+                }
+                Target::UefiX64 => {}
             }
         }
     }
@@ -1645,6 +1651,74 @@ fn emit_export_wrapper(
         // Internal tasks already return `real` in xmm0 and everything else
         // in rax, which is exactly the SysV ABI; only `boolean` needs the
         // low-byte normalization.
+        Type::Bool => emit_normalize_bool_rax(c),
+        Type::Void => c.asm.xor_eax_eax(),
+        _ => {}
+    }
+    c.asm.leave();
+    c.asm.ret();
+    Ok(())
+}
+
+/// Microsoft x64 wrapper for one exported task.
+///
+/// Argument position decides the register: an integer/pointer in
+/// rcx/rdx/r8/r9, a `real` in xmm0-xmm3, and arguments 5.. on the stack at
+/// [rsp+32] at the `call` (the caller's stack arguments are at
+/// [rbp+16], [rbp+24], ... after our prologue). Values are normalised (a
+/// `boolean` becomes 0/1) and handed to the internal task through the
+/// internal convention (which already uses rcx/rdx/r8/r9 plus [rsp+32]
+/// with a 32-byte shadow space; a `real` travels as its bit pattern).
+fn emit_export_wrapper_win(
+    c: &mut Compiler,
+    wrapper_label: &str,
+    target_label: &str,
+    params: &[Param],
+    ret: &Type,
+) -> Result<(), String> {
+    let n = params.len();
+    let slots = ((8 * n) + 15) / 16 * 16;
+    let slot = |i: usize| Mem::base(Reg::Rbp, -(8 * i as i32 + 8));
+    c.asm.label(wrapper_label);
+    c.asm.push_r(Reg::Rbp);
+    c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+    if slots > 0 {
+        c.asm.sub_rsp(slots as i32);
+    }
+    for (i, p) in params.iter().enumerate() {
+        if i < 4 {
+            if p.ty == Type::Real {
+                c.asm.movsd_mem_xmm(slot(i), i as u8);
+            } else {
+                c.asm.mov_mr(slot(i), ARG_REGS[i]);
+            }
+        } else {
+            c.asm
+                .mov_rm(Reg::Rax, Mem::base(Reg::Rbp, 16 + 8 * (i as i32 - 4)));
+            c.asm.mov_mr(slot(i), Reg::Rax);
+        }
+        if p.ty == Type::Bool {
+            c.asm.mov_rm(Reg::Rax, slot(i));
+            emit_normalize_bool_rax(c);
+            c.asm.mov_mr(slot(i), Reg::Rax);
+        }
+    }
+    // Internal outgoing area: 32 bytes shadow + stack arguments, aligned.
+    let area = 32 + 8 * n.saturating_sub(4);
+    let total = ((area as usize) + 15) / 16 * 16;
+    c.asm.sub_rsp(total as i32);
+    for i in 0..n {
+        c.asm.mov_rm(Reg::Rax, slot(i));
+        c.asm.mov_mr(Mem::base(Reg::Rsp, arg_slot(i)), Reg::Rax);
+    }
+    for (i, reg) in ARG_REGS.iter().enumerate() {
+        if i < n {
+            c.asm.mov_rm(*reg, Mem::base(Reg::Rsp, 8 * i as i32));
+        }
+    }
+    c.asm.call_label(target_label);
+    c.asm.add_rsp(total as i32);
+    match ret {
         Type::Bool => emit_normalize_bool_rax(c),
         Type::Void => c.asm.xor_eax_eax(),
         _ => {}

@@ -421,8 +421,7 @@ $rejects = [ordered]@{
     'sec_tasktype_void' = 'a parameter cannot have type ''nothing''';
     'sec_tasktype_retarr' = 'a task type cannot return an array';
     'sec_call_main'     = 'main cannot be called from the program';
-    'sec_ffi_real'      = 'foreign parameters support integer, boolean, text and pointer/task-pointer types';
-    'sec_ffi_record'    = 'foreign parameters support integer, boolean, text and pointer/task-pointer types';
+    'sec_ffi_record'    = 'foreign parameters support integer, real, boolean, text and pointer types';
     'sec_ffi_mut'       = '''mut'' is not supported on foreign tasks';
     'sec_mut_record'    = '''mut'' records are not supported';
     'sec_dup_case'      = 'is already handled by another ''case''';
@@ -990,6 +989,70 @@ if ($coffc.Ok) {
     } else {
         Skip 'COFF link with C main' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
     }
+}
+
+# ---- Windows interop example: C, NASM assembly and C++ (Z06) ----
+Write-Host '== interop example (win-x64) =='
+$wixe = Join-Path $out 'interop_win'
+New-Item -ItemType Directory -Force -Path $wixe | Out-Null
+$wc = Compile (Join-Path $root 'examples/interop/win/luasing_interop.lsg') (Join-Path $wixe 'interop.obj') 'win-x64' ('--emit-object --emit-header ' + (QuoteArg (Join-Path $wixe 'luasing.h')))
+Check 'win interop Luasing object + header compile' $wc.Ok $wc.Text
+$wcc = $null
+foreach ($cand in @('gcc', 'clang')) {
+    $g = Get-Command $cand -ErrorAction SilentlyContinue
+    if ($g) { $wcc = $g.Source; break }
+}
+if (-not $wcc) {
+    foreach ($p in @('C:\msys64\mingw64\bin\gcc.exe', 'C:\msys64\ucrt64\bin\gcc.exe',
+                     'C:\mingw64\bin\gcc.exe', 'C:\ProgramData\mingw64\mingw64\bin\gcc.exe')) {
+        if (Test-Path $p) { $wcc = $p; break }
+    }
+}
+$wcxx = $null
+if ($wcc) {
+    $sibling = Join-Path (Split-Path $wcc) 'g++.exe'
+    if (Test-Path $sibling) { $wcxx = $sibling }
+}
+if (-not $wcxx) {
+    $g = Get-Command g++ -ErrorAction SilentlyContinue
+    if ($g) { $wcxx = $g.Source }
+}
+if (-not $wcxx) {
+    foreach ($p in @('C:\msys64\mingw64\bin\g++.exe', 'C:\msys64\ucrt64\bin\g++.exe',
+                     'C:\mingw64\bin\g++.exe', 'C:\ProgramData\mingw64\mingw64\bin\g++.exe')) {
+        if (Test-Path $p) { $wcxx = $p; break }
+    }
+}
+$nasm = $null
+$g = Get-Command nasm -ErrorAction SilentlyContinue
+if ($g) { $nasm = $g.Source }
+if (-not $nasm) {
+    foreach ($p in @('C:\Program Files\NASM\nasm.exe', 'C:\ProgramData\chocolatey\bin\nasm.exe',
+                     'C:\msys64\mingw64\bin\nasm.exe')) {
+        if (Test-Path $p) { $nasm = $p; break }
+    }
+}
+if ($wcc -and $wcxx -and $nasm) {
+    & $wcc -c (Join-Path $root 'examples/interop/win/helper.c') -o (Join-Path $wixe 'helper_c.o') 2>&1 | Out-Null
+    Check 'win interop helper.c compiles' ($LASTEXITCODE -eq 0) ("gcc exit=" + $LASTEXITCODE)
+    & $nasm -f win64 (Join-Path $root 'examples/interop/win/helper.asm') -o (Join-Path $wixe 'helper_asm.obj') 2>&1 | Out-Null
+    Check 'win interop helper.asm assembles with nasm' ($LASTEXITCODE -eq 0) ("nasm exit=" + $LASTEXITCODE)
+    & $wcxx -c (Join-Path $root 'examples/interop/win/main.cpp') '-I' $wixe -o (Join-Path $wixe 'main_cpp.o') 2>&1 | Out-Null
+    Check 'win interop main.cpp compiles against luasing.h' ($LASTEXITCODE -eq 0) ("g++ exit=" + $LASTEXITCODE)
+    $wexe = Join-Path $wixe 'interop.exe'
+    Remove-Item $wexe -Force -ErrorAction SilentlyContinue
+    & $wcxx -o $wexe (Join-Path $wixe 'interop.obj') (Join-Path $wixe 'helper_c.o') (Join-Path $wixe 'helper_asm.obj') (Join-Path $wixe 'main_cpp.o') 2>&1 | Out-Null
+    Check 'win interop C++/C/asm links with the Luasing object' ($LASTEXITCODE -eq 0) ("link exit=" + $LASTEXITCODE)
+    if (Test-Path $wexe) {
+        $wr = RunExe $wexe
+        Check 'win interop example exits 0' ($wr.Code -eq 0) ("code=" + $wr.Code + " " + $wr.Text)
+        CheckLines 'win interop example output' $wr.Out @('luasing_add=42', 'luasing_scale=4.50', 'luasing_from_asm=8', 'luasing_roundtrip=15', 'luasing_c_scale=7.00', 'luasing_c_mix=35')
+    } else {
+        Check 'win interop example exits 0' $false 'executable not created'
+        CheckLines 'win interop example output' '' @('luasing_add=42', 'luasing_scale=4.50', 'luasing_from_asm=8', 'luasing_roundtrip=15', 'luasing_c_scale=7.00', 'luasing_c_mix=35')
+    }
+} else {
+    Skip 'win interop C/C++/asm compile, link and run' 'requires gcc, g++ and nasm (not all found on this machine)'
 }
 
 # ---- orphan test guard ----
