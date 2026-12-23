@@ -29,21 +29,22 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 - [Tests](#tests)
 - [Code analysis (SonarQube Cloud)](#code-analysis-sonarqube-cloud)
 - [X pass fixes (0.3.3)](#x-pass-fixes-033)
+- [32-parameter ABI (0.4.0)](#32-parameter-abi-040)
 - [Limitations](#limitations)
 - [License](#license)
 
 ## Status
 
-Verified for Luasing 0.3.3:
+Verified for Luasing 0.4.0:
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **551 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **569 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **502 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **516 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 500 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 514 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -133,12 +134,12 @@ running it:
 # Linux (in the directory with the downloaded assets)
 sha256sum -c SHA256SUMS.txt --ignore-missing
 chmod +x lsgc-*-linux-*
-./lsgc-0.3.3-linux-x86_64 --version
+./lsgc-0.4.0-linux-x86_64 --version
 ```
 
 ```powershell
 # Windows PowerShell: compare with the matching line of SHA256SUMS.txt
-Get-FileHash .\lsgc-0.3.3-windows-x86_64.exe -Algorithm SHA256
+Get-FileHash .\lsgc-0.4.0-windows-x86_64.exe -Algorithm SHA256
 ```
 
 ## Quick start
@@ -155,14 +156,14 @@ end
 With a downloaded release asset (Windows):
 
 ```powershell
-.\lsgc-0.3.3-windows-x86_64.exe hello.lsg -o hello.exe
+.\lsgc-0.4.0-windows-x86_64.exe hello.lsg -o hello.exe
 .\hello.exe
 ```
 
-Or on Linux (after `chmod +x lsgc-0.3.3-linux-x86_64`):
+Or on Linux (after `chmod +x lsgc-0.4.0-linux-x86_64`):
 
 ```bash
-./lsgc-0.3.3-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
+./lsgc-0.4.0-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
 ```
 
 Or build from source (Rust 1.100.1, the toolchain CI and releases use):
@@ -409,7 +410,18 @@ task main()
 end
 ```
 
-- At most 4 parameters per task and 4 arguments per call or print-like call.
+- A task takes at most **32 parameters** and a call passes at most 32
+  arguments; the print-like builtins (`say`, `print`, `println`, `show`,
+  `eprint`, `eprintln`) take at most 4. A `task(...)` type accepts 32
+  parameters as well.
+- Calling convention: the first four arguments travel in `rcx`, `rdx`, `r8`,
+  `r9` (unchanged); arguments 5..32 travel on the stack, with argument 5 at
+  `[rsp+32]` at the `call`, 6 at `[rsp+40]`, ... after a 32-byte shadow
+  space. That is the Windows x64 layout on every target (`win-x64`,
+  `linux-x64`, `uefi-x64`), so tasks, task pointers and foreign calls share
+  one sequence. A record argument, an array argument or a `mut` scalar (the
+  address of the caller's variable) is one 8-byte value in its register or
+  stack slot, and `mut` works at any position, 5..32 included.
 - `main` takes no parameters and returns `integer` or `nothing`.
 - Normal parameters are passed by value. The callee's local copy is immutable
   unless written through a pointer or field/array.
@@ -674,9 +686,10 @@ end
 
 A task name used as a value produces a function pointer (code address). Task
 pointers can be assigned, passed, returned, compared with `null`, cast, and
-called with `f(args)`. Task-pointer parameters/returns follow the same 4-arg
-calling convention; record parameters/returns are copied/materialized like
-normal task calls.
+called with `f(args)`. Task-pointer parameters/returns follow the same
+32-argument calling convention (first four arguments in registers, the rest
+on the stack); record parameters/returns are copied/materialized like normal
+task calls.
 
 The `mut` flags of the parameters are part of the task-pointer type:
 `task(integer)` passes a value, while `task(mut integer)` passes the address
@@ -754,8 +767,21 @@ end
   pointer/task-pointer types, and `nothing`. `real`, records, arrays and `mut`
   are rejected on foreign declarations.
 - Foreign names are reserved from redefinition with tasks/globals/constants.
-- Calling a foreign task validates argument count/types and passes arguments in
-  `rcx`, `rdx`, `r8`, `r9` with 32-byte shadow space.
+- Calling a foreign task validates argument count/types and uses the exact
+  Windows x64 ABI: the first four arguments in `rcx`, `rdx`, `r8`, `r9`, a
+  32-byte shadow space, and argument 5 at `[rsp+32]`, argument 6 at
+  `[rsp+40]`, ... up to 32 parameters. A 7-parameter API such as
+  `CreateFileW` can be declared and called:
+
+```lsg
+foreign "kernel32.dll" task CreateFileW(path: pointer, access: integer, share: integer, security: pointer, disposition: integer, flags: integer, template: pointer) -> pointer
+foreign "kernel32.dll" task CloseHandle(h: pointer) -> boolean
+
+task main()
+    make h: pointer = CreateFileW(&wide_path[0], 0x40000000, 0, null, 2, 0x80, null)
+    say(CloseHandle(h))
+end
+```
 - `foreign` is rejected at compile time on `linux-x64` and `uefi-x64` because
   those outputs are static images without a system dynamic loader.
 
@@ -1261,8 +1287,8 @@ both runners. Linux suite 551 checks, Windows suite 502 checks, all passing.
   — `version`, `linux-test`, `windows-test`, all four `build` jobs and
   `release` succeeded. Published release:
   <https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.3.3>
-  with `lsgc-0.3.3-linux-x86_64`, `lsgc-0.3.3-linux-arm64`,
-  `lsgc-0.3.3-windows-x86_64.exe`, `lsgc-0.3.3-windows-arm64.exe` and
+  with `lsgc-0.4.0-linux-x86_64`, `lsgc-0.3.3-linux-arm64`,
+  `lsgc-0.4.0-windows-x86_64.exe`, `lsgc-0.3.3-windows-arm64.exe` and
   `SHA256SUMS.txt`.
 - The linux-arm64 build job carries no `qemu-user-static unavailable…`
   annotation any more (0 annotations), and `scripts/smoke_linux.sh` fails
@@ -1290,6 +1316,52 @@ both runners. Linux suite 551 checks, Windows suite 502 checks, all passing.
   commit `4001f8b`): run 51250035567 on `aef26e8` failed in the scan step —
   the `SONAR_TOKEN` secret and the GitHub-Actions analysis switch in
   SonarCloud are set up by hand in GitHub/SonarCloud, outside this pass.
+
+## 32-parameter ABI (0.4.0)
+
+Before 0.4.0 a task, a `task(...)` type, a `foreign` declaration and a call
+were limited to 4 parameters/arguments, all in `rcx`, `rdx`, `r8`, `r9`.
+
+Changed in 0.4.0:
+
+- `MAX_PARAMS` is 32. The parser accepts up to 32 parameters in a task, a
+  `foreign` declaration and a `task(...)` type, and up to 32 arguments in a
+  call (print-like builtins keep their 4-argument limit, with the parse error
+  naming the builtin).
+- The first four arguments keep the old ABI. Arguments 5..32 are laid out on
+  the stack exactly like the Windows x64 ABI: 32 bytes of shadow space at
+  `[rsp+0..32)` and argument 5 at `[rsp+32]`, 6 at `[rsp+40]`, ..., on every
+  target. `win-x64` foreign calls therefore follow the Windows ABI precisely
+  (a 7-parameter `CreateFileW` puts its 7th argument at `[rsp+48]`).
+- Direct calls, indirect (task-pointer) calls and foreign calls reserve one
+  outgoing-argument area (`reserve_outgoing`), store each evaluated argument
+  into its slot in source order, load `rcx`/`rdx`/`r8`/`r9` from the shadow
+  slots and call. The indirect callee pointer is kept in an extra slot above
+  the stack arguments, so evaluating an argument can clobber every
+  caller-saved register. Nested calls made while evaluating an argument
+  reserve their own area below and restore `rsp`; `FnCompiler::outgoing`
+  counts reserved 8-byte units so the 16-byte alignment pad stays right at
+  every depth.
+- The callee binds parameters 5..32 from `[rbp + 8*pins + 48 + 8*(i-4)]`,
+  where `pins` is the number of callee-saved registers pushed before
+  `mov rbp, rsp` (recorded arguments, `mut` scalars, arrays and records by
+  value use the same 8-byte slot).
+
+Verified: new tests `tests/lang/params_stack.lsg` (5, 8, 12 and 32
+parameters), `params_mut_stack.lsg` (`mut` scalar at 5, 8 and 32, `mut` array
+at 5, read-only `const` array at 5, globals and array elements as `mut`
+arguments), `params_record_stack.lsg` (records by value at 5..7 and a record
+returned from a task with stack arguments), `params_nested.lsg` (nested calls
+at depth 0 and inside a binary expression, recursion through stack
+parameters), `params_real_text.lsg` (`real`, `boolean`, `text` and `pointer`
+at 5+) and `params_indirect.lsg` (task pointers with 6 and 8 arguments, a
+`mut` parameter at position 5, an indirect call through a task-pointer
+parameter). `tests/lang/ffi_createfile.lsg` declares the real 7-parameter
+`CreateFileW`, creates a file under `tests/out` with `CREATE_ALWAYS` and
+`FILE_ATTRIBUTE_NORMAL`, closes it and removes it; the Windows suite runs it
+and the Linux suite excludes it like `lang/ffi`. `sec_too_many_params` and
+`sec_tasktype_many` now use 33 parameters. Linux suite 569 checks, Windows
+suite 516 checks, all passing.
 
 ## Limitations
 
@@ -1327,9 +1399,9 @@ table).
 - No bitfields, no variadic task syntax, no top-level function-pointer
   initializers other than `null`, no threads, no debug info/DWARF/PDB, no
   LSP/REPL, no source formatter.
-- Sources larger than 8 MiB are rejected; max 4 parameters per task and 4
-  arguments per call/print; max nesting depth 96, expression depth 512, type
-  depth 64, and record/union size 16 MiB.
+- Sources larger than 8 MiB are rejected; max 32 parameters per task and 32
+  arguments per call (4 for print-like builtins); max nesting depth 96,
+  expression depth 512, type depth 64, and record/union size 16 MiB.
 - `print`/`println` remain as compatibility aliases for older Luasing sources.
 - Default stack budget traps with code 75; there is no user-configurable stack
   size flag.
