@@ -2937,6 +2937,12 @@ impl<'a> Parser<'a> {
                             self.last_expr_depth = 1;
                             continue;
                         }
+                        // The base names an enum type: an unknown member is
+                        // a bad enum value, not a field on some value.
+                        return Err(self.err(
+                            fspan,
+                            &format!("unknown enum value {target}.{field}"),
+                        ));
                     }
                 }
                 let span = e.span().join(fspan);

@@ -94,11 +94,13 @@ fn main() {
     match compile_file_with_warnings(&opts.input, &output, opts.target, opts.triton) {
         Ok(warnings) => {
             for w in warnings {
-                eprintln!("warning: {w}");
+                eprintln!("warning: {}", luasing::diag::truncate_message(&w));
             }
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            // Bound the output here too: the message can embed a path or an
+            // OS error detail for an arbitrarily long `-o` value.
+            eprintln!("error: {}", luasing::diag::truncate_message(&e));
             process::exit(1);
         }
     }

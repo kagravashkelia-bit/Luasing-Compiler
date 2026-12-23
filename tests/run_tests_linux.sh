@@ -257,6 +257,7 @@ declare -A traps=(
     [sec_forged_capacity_coalesce]=77 [sec_forged_capacity_live]=77
     [sec_forged_cycle]=77 [sec_forged_cycle_calloc]=77
     [sec_forged_cycle_free]=77 [sec_forged_cycle_free_self]=77
+    [sec_abs_overflow]=74
 )
 for name in "${!traps[@]}"; do
     if ! compile "$tests/security/$name.lsg" "$out/$name"; then
@@ -269,6 +270,10 @@ for name in "${!traps[@]}"; do
     check "$name prints one message" 1 "$(wc -l <"$out/$name.stderr")"
     check "$name trap message" ok "$(grep -q '^error: ' "$out/$name.stderr" && grep -qF "$(trap_phrase "${traps[$name]}")" "$out/$name.stderr" && echo ok || echo bad)"
 done
+
+# Trap messages must carry the failing line and task (abs overflow used to
+# print a bare 'integer overflow').
+check "sec_abs_overflow names line and task" ok "$(grep -qF 'integer overflow (line 4 in task main)' "$out/sec_abs_overflow.stderr" && echo ok || echo bad)"
 
 if compile "$tests/syntax/a4_text_index_trap.lsg" "$out/a4_text_index_trap"; then
     timeout 10s "$out/a4_text_index_trap" >"$out/a4trap.out" 2>"$out/a4trap.err"
@@ -368,6 +373,9 @@ declare -A rejects=(
     [sec_read_line_buffer]='read_line needs a buffer of at least bytes[2]'
     [sec_global_union_init]="initialize a union through its first field 'i'"
     [sec_compound_bool_ptr]='compound assignment is not supported for this type'
+    [sec_type_keyword]="'let' is a reserved word and cannot be used as a type"
+    [sec_say_empty]='say expects at least 1 argument'
+    [sec_enum_member]='unknown enum value Color.b'
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"
@@ -389,6 +397,47 @@ for name in "${!rejects[@]}"; do
         check "rejects $name" "${rejects[$name]}" "$detail"
     fi
 done
+
+# ---- diagnostic wording (W06) ----
+echo '== diagnostic wording (linux-x64) =='
+# A keyword in type position must not be answered with a keyword swap or a
+# statement hint; the help names types instead.
+for kw in let var if else return si; do
+    printf 'task main()\n    make x: %s = 5\nend\n' "$kw" >"$out/type_kw.lsg"
+    timeout 30s "$LSGC" "$out/type_kw.lsg" --target linux-x64 -o "$out/type_kw" >"$out/.run.out" 2>"$out/.run.err"
+    code=$?
+    check "type keyword $kw is rejected" 1 "$code"
+    check "type keyword $kw help names types" ok "$(grep -qF 'help: use a type name' "$out/.run.err" \
+        && ! grep -qF 'replace' "$out/.run.err" \
+        && ! grep -qF "use 'make' to declare" "$out/.run.err" \
+        && ! grep -qF "use 'when'" "$out/.run.err" \
+        && ! grep -qF "use 'give'" "$out/.run.err" \
+        && ! grep -qF "use 'otherwise'" "$out/.run.err" && echo ok || echo bad)"
+done
+# The bytes[1] read_line hint must talk about the minimum buffer size, not
+# about switching away from text (the buffer is already bytes[1]).
+check 'read_line bytes[1] hint names bytes[2]' ok "$(grep -qF 'declare the buffer with at least' "$out/sec_read_line_buffer.log" && ! grep -qF 'instead of \`text\`' "$out/sec_read_line_buffer.log" && echo ok || echo bad)"
+# NUL-in-text errors still suggest a bytes buffer.
+printf 'task main()\n    say("a\\x00b")\nend\n' >"$out/nul_text.lsg"
+timeout 30s "$LSGC" "$out/nul_text.lsg" --target linux-x64 -o "$out/nul_text" >"$out/.run.out" 2>"$out/.run.err"
+check 'NUL in text still suggests bytes[N]' ok "$(grep -qF 'bytes[N]' "$out/.run.err" && echo ok || echo bad)"
+# The enum member diagnostic names the enum, the member and a hint.
+check 'enum member diagnostic names enum and member' ok "$(grep -qF 'unknown enum value Color.b' "$out/sec_enum_member.log" \
+    && grep -qF 'has no member' "$out/sec_enum_member.log" && echo ok || echo bad)"
+# Giant CLI option values and paths must keep stderr under 2 KiB.
+long_target="$(printf 'x %.0s' $(seq 1 40000))"
+timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$long_target" >"$out/.run.out" 2>"$out/.run.err"
+code=$?
+check 'giant --target= exits with 2' 2 "$code"
+check 'giant --target= stderr under 2 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 2048 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
+long_target="$(printf 'x\n%.0s' $(seq 1 40000))"
+timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$long_target" >"$out/.run.out" 2>"$out/.run.err"
+check 'giant --target= with newlines stderr under 2 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 2048 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
+long_path="$(printf 'z%.0s' $(seq 1 100000))"
+timeout 30s "$LSGC" "$tests/lang/flow.lsg" --target linux-x64 -o "/$long_path" >"$out/.run.out" 2>"$out/.run.err"
+code=$?
+check 'giant -o path exits with 1' 1 "$code"
+check 'giant -o path stderr under 2 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 2048 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
 
 # ---- syntax tests ----
 echo '== syntax tests (linux-x64) =='

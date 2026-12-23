@@ -1,0 +1,5 @@
+# A keyword in type position is a type error: the help must not suggest
+# swapping it for another keyword ('replace let with make').
+task main()
+    make x: let = 5
+end

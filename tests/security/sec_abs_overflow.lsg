@@ -1,0 +1,5 @@
+# abs(MIN) traps 74 with the failing line and task, like every other trap.
+task main()
+    make m: integer = -9223372036854775807 - 1
+    say(abs(m))
+end

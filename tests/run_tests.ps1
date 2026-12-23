@@ -382,7 +382,10 @@ $rejects = [ordered]@{
     'sec_param_builtin_name' = "a local name cannot be the builtin 'upper'";
     'sec_read_line_buffer' = 'read_line needs a buffer of at least bytes[2]';
     'sec_global_union_init' = "initialize a union through its first field 'i'";
-    'sec_compound_bool_ptr' = 'compound assignment is not supported for this type'
+    'sec_compound_bool_ptr' = 'compound assignment is not supported for this type';
+    'sec_type_keyword' = "'let' is a reserved word and cannot be used as a type";
+    'sec_say_empty' = 'say expects at least 1 argument';
+    'sec_enum_member' = 'unknown enum value Color.b'
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"
@@ -412,7 +415,7 @@ function TrapPhrase([int]$code) {
     }
     return ''
 }
-$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_mut_oob' = 70; 'sec_mut_oob_neg' = 70; 'sec_overflow' = 74; 'sec_stack' = 75; 'sec_recursion' = 75; 'sec_arena' = 73; 'sec_null' = 76; 'sec_double_free' = 77; 'sec_null_call' = 76; 'sec_free_only' = 77; 'sec_bad_capacity' = 77; 'sec_zero_capacity' = 77; 'sec_zero_capacity_realloc' = 77; 'sec_forged_free' = 77; 'sec_forged_alloc' = 77; 'sec_forged_alloc_small' = 77; 'sec_forged_realloc' = 77; 'sec_forged_capacity' = 77; 'sec_forged_capacity_neg' = 77; 'sec_forged_capacity_odd' = 77; 'sec_forged_capacity_realloc' = 77; 'sec_forged_capacity_coalesce' = 77; 'sec_forged_capacity_live' = 77; 'sec_forged_cycle' = 77; 'sec_forged_cycle_calloc' = 77; 'sec_forged_cycle_free' = 77; 'sec_forged_cycle_free_self' = 77 }
+$traps = [ordered]@{ 'sec_index_text' = 70; 'sec_oob' = 70; 'sec_oob_neg' = 70; 'sec_div0' = 71; 'sec_shift' = 72; 'sec_div0_const' = 71; 'sec_rem0_const' = 71; 'sec_shift_const' = 72; 'sec_min_div' = 71; 'sec_const_oob' = 70; 'sec_const_oob_neg' = 70; 'sec_idx_overflow' = 70; 'sec_compound_div0' = 71; 'sec_compound_shift' = 72; 'sec_int_oob' = 70; 'sec_int_oob_neg' = 70; 'sec_int_store_oob' = 70; 'sec_mut_oob' = 70; 'sec_mut_oob_neg' = 70; 'sec_overflow' = 74; 'sec_stack' = 75; 'sec_recursion' = 75; 'sec_arena' = 73; 'sec_null' = 76; 'sec_double_free' = 77; 'sec_null_call' = 76; 'sec_free_only' = 77; 'sec_bad_capacity' = 77; 'sec_zero_capacity' = 77; 'sec_zero_capacity_realloc' = 77; 'sec_forged_free' = 77; 'sec_forged_alloc' = 77; 'sec_forged_alloc_small' = 77; 'sec_forged_realloc' = 77; 'sec_forged_capacity' = 77; 'sec_forged_capacity_neg' = 77; 'sec_forged_capacity_odd' = 77; 'sec_forged_capacity_realloc' = 77; 'sec_forged_capacity_coalesce' = 77; 'sec_forged_capacity_live' = 77; 'sec_forged_cycle' = 77; 'sec_forged_cycle_calloc' = 77; 'sec_forged_cycle_free' = 77; 'sec_forged_cycle_free_self' = 77; 'sec_abs_overflow' = 74 }
 foreach ($name in $traps.Keys) {
     $exe = Join-Path $out "$name.exe"
     $c = Compile (Join-Path $tests "security/$name.lsg") $exe
@@ -422,6 +425,48 @@ foreach ($name in $traps.Keys) {
     Check "$name prints one message" (($r.Err -ne '') -and ($r.Err -notmatch "`n")) ("lines=" + ($r.Err -split "`n").Count)
     Check "$name trap message" (($r.Err -match '^error: ') -and ($r.Err -match [regex]::Escape((TrapPhrase $traps[$name])))) $r.Err
 }
+
+# Trap messages must carry the failing line and task (abs overflow used to
+# print a bare 'integer overflow').
+$absExe = Join-Path $out 'sec_abs_overflow.exe'
+if (Test-Path $absExe) {
+    $r = RunExe $absExe
+    Check 'sec_abs_overflow names line and task' ($r.Err -match 'integer overflow \(line 4 in task main\)') $r.Err
+} else { Check 'sec_abs_overflow names line and task' $false 'sec_abs_overflow.exe missing' }
+
+Write-Host '== diagnostic wording (win-x64) =='
+$kwProg = Join-Path $out 'type_kw.lsg'
+foreach ($kw in @('let', 'var', 'if', 'else', 'return', 'si')) {
+    Set-Content -Encoding Ascii -Path $kwProg -Value @('task main()', "    make x: $kw = 5", 'end')
+    $c = Compile $kwProg (Join-Path $out 'type_kw.exe')
+    Check "type keyword $kw is rejected" ($c.Code -eq 1) ("code=" + $c.Code)
+    $okHelp = ($c.Text -match 'help: use a type name') -and ($c.Text -notmatch 'replace') -and ($c.Text -notmatch "use 'make' to declare") -and ($c.Text -notmatch "use 'when'") -and ($c.Text -notmatch "use 'give'") -and ($c.Text -notmatch "use 'otherwise'")
+    Check "type keyword $kw help names types" $okHelp $c.Text
+}
+# The bytes[1] read_line hint must talk about the minimum buffer size, not
+# about switching away from text (the buffer is already bytes[1]).
+$c = Compile (Join-Path $tests 'security/sec_read_line_buffer.lsg') (Join-Path $out 'rl_hint.exe')
+Check 'read_line bytes[1] hint names bytes[2]' (($c.Text -match 'declare the buffer with at least') -and ($c.Text -notmatch 'instead of')) $c.Text
+$nulProg = Join-Path $out 'nul_text.lsg'
+Set-Content -Encoding Ascii -Path $nulProg -Value @('task main()', '    say("a\x00b")', 'end')
+$c = Compile $nulProg (Join-Path $out 'nul_text.exe')
+Check 'NUL in text still suggests bytes[N]' ($c.Text -match 'bytes\[N\]') $c.Text
+$c = Compile (Join-Path $tests 'security/sec_enum_member.lsg') (Join-Path $out 'enum_member.exe')
+Check 'enum member diagnostic names enum and member' (($c.Text -match 'unknown enum value Color\.b') -and ($c.Text -match 'has no member')) $c.Text
+# Giant CLI option values and paths must keep stderr under 2 KiB. Kept
+# shorter than on Linux to stay well inside the 32 KiB Windows command line.
+$kwArg = QuoteArg $kwProg
+$longTarget = ('x ' * 8000)
+$r = RunProcess $lsgc ($kwArg + ' --target=' + $longTarget) 30000
+Check 'giant --target= exits with 2' ($r.Code -eq 2) "code=$($r.Code)"
+Check 'giant --target= stderr under 2 KiB' ($r.Err.Length -lt 2048) ("bytes=" + $r.Err.Length)
+$longTarget = ("x`n" * 8000)
+$r = RunProcess $lsgc ($kwArg + ' --target=' + $longTarget) 30000
+Check 'giant --target= with newlines stderr under 2 KiB' ($r.Err.Length -lt 2048) ("bytes=" + $r.Err.Length)
+$longPath = 'tests/out/' + ('z' * 8000)
+$r = RunProcess $lsgc ((QuoteArg (Join-Path $tests 'lang/flow.lsg')) + ' --target win-x64 -o ' + $longPath) 30000
+Check 'giant -o path exits with 1' ($r.Code -eq 1) "code=$($r.Code)"
+Check 'giant -o path stderr under 2 KiB' ($r.Err.Length -lt 2048) ("bytes=" + $r.Err.Length)
 
 Write-Host '== syntax tests (win-x64) =='
 $syn = [ordered]@{

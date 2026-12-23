@@ -32,8 +32,9 @@ impl Span {
 /// malformed span from an internal caller can never panic the compiler.
 pub fn format_error(source: &str, span: Span, message: &str) -> String {
     // A huge identifier must not turn a diagnostic into a megabyte dump:
-    // identifiers in messages are capped at 64 characters plus "...".
-    let message = truncate_long_words(message);
+    // identifiers in messages are capped at 64 characters plus "..." and
+    // the whole message at MAX_DIAGNOSTIC_BYTES.
+    let message = truncate_message(message);
     let message = message.as_str();
     let start = clamp_to_char_boundary(source, span.start.min(source.len()));
     let end = clamp_to_char_boundary(source, span.end.max(start).min(source.len()));
@@ -196,11 +197,29 @@ fn char_cells(c: char) -> usize {
     }
 }
 
-/// Cap identifier-like runs in a plain message. CLI argument errors and
-/// other strings that never pass through `format_error` use this too, so a
-/// 1 MiB option value cannot dump a megabyte to stderr.
+/// Hard upper bound, in bytes, for one diagnostic message produced by
+/// `truncate_message`. Chosen so that any single error line printed by the
+/// CLI stays well under 2 KiB even with wrapper text around it.
+pub const MAX_DIAGNOSTIC_BYTES: usize = 1024;
+
+/// Cap identifier-like runs and the total length of a plain message. CLI
+/// argument errors and other strings that never pass through
+/// `format_error` use this too, so a 1 MiB option value (or 40 000 short
+/// words separated by spaces or newlines) cannot dump a megabyte to stderr.
 pub fn truncate_message(message: &str) -> String {
-    truncate_long_words(message)
+    let capped = truncate_long_words(message);
+    if capped.len() <= MAX_DIAGNOSTIC_BYTES {
+        return capped;
+    }
+    let mut out = String::with_capacity(MAX_DIAGNOSTIC_BYTES);
+    for ch in capped.chars() {
+        if out.len() + ch.len_utf8() + 3 > MAX_DIAGNOSTIC_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push_str("...");
+    out
 }
 
 /// Cap every identifier-like run (ASCII alphanumerics and `_`) in a message
@@ -248,9 +267,12 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
 
     // The lexer's keyword hints already name the replacement:
     // "use 'make' to declare a variable" on the token `let`. A keyword used
-    // as a name is not misplaced statement syntax, so never suggest swapping
-    // it for another keyword there.
-    let name_position = lower.contains("as a name") || lower.contains("builtin name");
+    // as a name or as a type is not misplaced statement syntax, so never
+    // suggest swapping it for another keyword there (make x: let = 5 used
+    // to suggest replacing `let` with `make`).
+    let name_position = lower.contains("as a name")
+        || lower.contains("builtin name")
+        || lower.contains("as a type");
     if let Some(token) = token {
         if !name_position {
             if let Some(hint) = crate::lexer::old_keyword_hint(token) {
@@ -267,6 +289,20 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
             }
         }
         return Some(message.to_string());
+    }
+
+    if lower.starts_with("unknown enum value ") {
+        let rest = message
+            .split_once("unknown enum value ")
+            .map(|(_, r)| r.trim())
+            .unwrap_or("");
+        let (ename, member) = rest.split_once('.').unwrap_or((rest, ""));
+        if !ename.is_empty() && !member.is_empty() {
+            return Some(format!(
+                "`{ename}` has no member `{member}`; use one of its declared enum values"
+            ));
+        }
+        return Some("use a member declared in that enum".to_string());
     }
 
     if lower.starts_with("unknown function:") {
@@ -466,7 +502,17 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
     if lower.contains("unicode escape") || lower.contains("unicode code point") {
         return Some("write a valid code point as `\\u{XXXX}`, for example `\\u{41}`".to_string());
     }
-    if message.contains("NUL") {
+    // A `read_line`/`read_password` buffer that is too small is already a
+    // bytes[N]: the useful hint is the minimum size, not switching to bytes.
+    if lower.contains("needs a buffer of at least bytes[") {
+        return Some(
+            "declare the buffer with at least `bytes[2]` (one character plus the terminator)"
+                .to_string(),
+        );
+    }
+    // Only NUL-in-text errors suggest switching to a bytes buffer: the word
+    // "NUL" alone also appears in the read_line capacity message above.
+    if lower.contains("nul byte") || lower.contains("nul cannot appear") {
         return Some("use a `bytes[N]` buffer for binary data instead of `text`".to_string());
     }
     if lower.contains("global pointer needs") {
@@ -518,6 +564,14 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         return Some("add at least `task main()`".to_string());
     }
     if lower.contains("reserved") {
+        if lower.contains("as a type") {
+            // A keyword in type position is not a statement keyword to swap
+            // for another keyword: name the types that are accepted.
+            return Some(
+                "use a type name such as `integer`, `real`, `boolean`, `text`, `bytes[N]`, `integer[N]`, a record, an enum or `nothing`"
+                    .to_string(),
+            );
+        }
         if lower.contains("as a name") || lower.contains("builtin name") {
             return Some("rename it; keywords and built-in names cannot be reused".to_string());
         }

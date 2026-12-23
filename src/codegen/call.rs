@@ -12,12 +12,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if args.is_empty() {
             return Err(self
                 .c
-                .err(span, "print/println expects at least 1 argument"));
+                .err(span, &format!("{name} expects at least 1 argument")));
         }
         if args.len() > 4 {
             return Err(self
                 .c
-                .err(span, "print/println accepts at most 4 arguments"));
+                .err(span, &format!("{name} accepts at most 4 arguments")));
         }
         for (i, arg) in args.iter().enumerate() {
             let t = self.compile_expr(arg)?;
@@ -110,7 +110,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Type::Array(_) | Type::IntArray(_) => {
                     return Err(self.c.err(
                         arg.span(),
-                        "print/println expects integer, boolean or text; index the array or use 'len'/'to_text'",
+                        &format!(
+                            "{name} expects integer, boolean or text; index the array or use 'len'/'to_text'"
+                        ),
                     ));
                 }
                 Type::Struct(_, _) => {
@@ -220,7 +222,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_ri(regs[reg_i], *cap as i64);
                 }
             }
-            self.c.used.insert(b);
+            if b != Builtin::Abs {
+                // `abs` is emitted inline below so its trap carries the call
+                // site; the shared __rt_abs helper is not used.
+                self.c.used.insert(b);
+            }
             if matches!(
                 b,
                 Builtin::Malloc | Builtin::Calloc | Builtin::Free | Builtin::Realloc
@@ -230,8 +236,32 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 // is used.
                 self.c.traps.insert(TrapKind::BadFree);
             }
-            if matches!(b, Builtin::Abs) {
-                self.c.traps.insert(TrapKind::Overflow);
+            if b == Builtin::Abs {
+                // |x| is computed here instead of calling the shared helper so
+                // the overflow trap carries this call's line and task, like
+                // every other trap (the shared helper has no call site).
+                let ok = self.c.next_label("abs_ok");
+                let bad = self.c.next_label("abs_bad");
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.c.asm.test_rr(Reg::Rax, Reg::Rax);
+                self.c.asm.jcc(Cond::Ge, &ok);
+                self.c.asm.neg_r(Reg::Rax);
+                self.c.asm.jcc(Cond::O, &bad);
+                self.c.asm.jmp_label(&ok);
+                self.c.asm.label(&bad);
+                let msg = self.c.trap_label(
+                    TrapKind::Overflow,
+                    self.c.line_of(span),
+                    &self.sig.name,
+                );
+                self.c
+                    .asm
+                    .mov_ri(Reg::Rcx, crate::runtime::trap_code(TrapKind::Overflow));
+                self.c.asm.lea(Reg::Rdx, Mem::rip(&msg));
+                self.call_label("__rt_trap");
+                self.c.asm.ud2();
+                self.c.asm.label(&ok);
+                return Ok(spec.ret.clone());
             }
             if matches!(
                 b,

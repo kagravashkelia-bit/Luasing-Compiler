@@ -234,3 +234,76 @@ Windows `FAIL no orphan tests -> attack/zz_orphan, security/flow,
 uefi/zz_orphan, vault/zz_orphan` (438 passed, 1 failed). After removing them:
 Linux 486 passed / 0 failed, Windows 439 passed / 0 failed — same counts as
 before the change.
+
+---
+
+## W06 [R] Residual diagnostics
+
+### 1. Giant CLI option / path dumped megabytes to stderr
+
+`truncate_long_words` only capped runs of identifier characters, so
+`--target=` followed by 40 000 `"x "` pairs wrote 80 087 bytes to stderr
+(same with `\n` or `-` separators). And the compile-error path in `main.rs`
+(`eprintln!("error: {e}")`) never truncated at all: a 100 000-character
+`-o` path produced 100 059 bytes on stderr.
+
+Fix: `diag::truncate_message` now also enforces a hard total limit,
+`MAX_DIAGNOSTIC_BYTES = 1024` (UTF-8 aware, appends `...`). `format_error`
+uses it, and `main.rs` routes compile errors and warnings through it too.
+Measured after the fix (Linux): `--target=` + 40 000 `"x "` → 1058 bytes,
+newline variant → 1058, dash variant → 1058; `-o /zzz…(100 000)` → 126
+bytes; `--output=zzz…` → 125; long directory component → 134. Exit codes
+unchanged (2 for usage errors, 1 for compile errors).
+
+### 2. Keyword in type position suggested another keyword
+
+`make x: let = 5` said `'let' is a reserved word and cannot be used as a
+type` but helped with `replace 'let' with 'make'` (and `var`, `if`, `else`,
+`return`, `si` suggested `make` / `when` / `otherwise` / `give`). `suggest_fix`
+only suppressed the swap for name positions.
+
+Fix: `suggest_fix` treats `as a type` like name position, and the
+`reserved` branch answers `as a type` with the list of accepted type names
+instead of a keyword hint. All six keywords now end with
+`help: use a type name such as integer, real, boolean, text, bytes[N], ...`.
+
+### 3. `read_line(bytes[1])` suggested switching away from text
+
+The `bytes[1]` message contains the word "NUL", and the generic
+`message.contains("NUL")` rule answered with `use a bytes[N] buffer ... instead
+of text` although the buffer already is `bytes[1]`.
+
+Fix: the hint is now keyed on the actual NUL-in-text wordings
+(`nul byte` / `nul cannot appear`), and a dedicated rule answers
+`needs a buffer of at least bytes[` with
+``declare the buffer with at least `bytes[2]` (one character plus the terminator)``.
+NUL-in-text errors (checked by compiling `say("a\x00b")` and `fuzz_nul_str`)
+still suggest `bytes[N]`.
+
+### 4. Wording and missing context
+
+- `say()` reported `print/println expects at least 1 argument` (old names);
+  `compile_print` now interpolates the name actually written, e.g.
+  `say expects at least 1 argument` (and the argument-type message too).
+- `Color.b` (nonexistent enum member) reported `unknown field base type`;
+  the parser now recognizes an enum-typed base and reports
+  `unknown enum value Color.b` with
+  `help: Color has no member b; use one of its declared enum values`.
+- `abs(MIN)` trapped 74 with a bare `integer overflow`: the runtime helper
+  `__rt_abs` has no call site. `abs` is now emitted inline at the call site,
+  so the overflow trap uses the per-site message label:
+  `error: integer overflow (line 4 in task main)`.
+
+**Tests added** (wired into both runners): `tests/security/sec_abs_overflow.lsg`
+(trap 74 + explicit line/task check), `sec_type_keyword.lsg`,
+`sec_say_empty.lsg`, `sec_enum_member.lsg` in the rejection tables, a
+per-keyword type-position loop (`let var if else return si`) asserting no
+keyword-swap hint, the `bytes[1]` hint check, the NUL-in-text hint check, the
+enum-member naming check, and four bounded-stderr checks (giant `--target=`
+with spaces and with newlines, giant `-o` path: exit code and stderr < 2 KiB).
+The Windows runner uses 8000 repetitions instead of 40 000 / 100 000 to stay
+inside the 32 KiB Windows command-line limit.
+
+**Verified.** Linux suite 513 passed / 0 failed; Windows suite 466 passed /
+0 failed; `cargo test --release` 25 + 1 passed. All probes re-run on Linux
+x86-64 (WSL, release build).

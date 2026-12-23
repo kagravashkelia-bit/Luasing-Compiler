@@ -1,0 +1,4 @@
+# Calling say() with no arguments names the builtin the program used.
+task main()
+    say()
+end

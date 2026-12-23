@@ -168,10 +168,19 @@ CLI details:
   existing output becomes a regular file (its old inode and permissions are
   not preserved; linux-x64 outputs are made 0755).
 - Diagnostics cap identifier-like runs in messages at 64 characters plus
-  `...`, so even a 1 MiB function name produces a bounded error. The same
-  cap applies to usage errors from the argument parser (`unknown option`,
-  `unknown target`, bad paths), which keeps exit-2 stderr under 2 KiB even
-  for very long option values.
+  `...` and every message at 1024 bytes (`diag::MAX_DIAGNOSTIC_BYTES`), so
+  even a 1 MiB function name, or 40 000 short words separated by spaces or
+  newlines, produces a bounded error. The same cap applies to usage errors
+  from the argument parser (`unknown option`, `unknown target`, bad paths)
+  and to compile errors that embed an output path, which keeps stderr under
+  2 KiB for any option or path length.
+- Keyword hints never suggest replacing a keyword in name or type position
+  (`make x: let = 5` reports a type error and lists the accepted type names);
+  `read_line`/`read_password` with `bytes[1]` asks for a larger buffer
+  instead of suggesting `bytes[N]`; `abs(MIN)` traps 74 with the usual
+  `(line N in task ...)` suffix; a missing enum member reports
+  `unknown enum value Color.b` and names the enum and the member in the
+  help line.
 
 ## Targets
 
