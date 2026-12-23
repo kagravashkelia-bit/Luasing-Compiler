@@ -75,9 +75,12 @@ Verified for Luasing 0.3.2:
 - Not covered by these checks: UEFI firmware other than OVMF/EDK2 in QEMU,
   `read_password` on a real TTY, and executing the arm64 compiler binaries on
   real arm64 hardware. The Linux arm64 asset is executed under
-  `qemu-aarch64` on the ubuntu runner when QEMU is available (it compiles a
-  hello program, which then runs natively); the Windows arm64 asset is only
-  inspected statically (PE machine type and import table), never executed.
+  `qemu-aarch64` on the ubuntu runner: the release build step installs
+  `qemu-user-static` (falling back to `qemu-user`) and **fails the job** if
+  no `qemu-aarch64` is available, and `scripts/smoke_linux.sh` fails rather
+  than skipping when the emulator is missing (it compiles a hello program,
+  which then runs natively). The Windows arm64 asset is only inspected
+  statically (PE machine type and import table), never executed.
 
 ## Download
 
@@ -1012,6 +1015,28 @@ a read-only task, local `const` buffer to `to_text`), and the rejections
 `tests/security/sec_readonly_to_mut.lsg`, `sec_readonly_readline.lsg` and
 `sec_const_array_to_mut.lsg`, wired into both runners. Linux suite 535
 checks, Windows suite 486 checks, all passing.
+
+### X03 — the linux-arm64 release asset is really executed under qemu (or the job fails)
+
+Before: in the v0.3.2 release runs the `linux-arm64` build job passed with
+the annotation `qemu-user-static unavailable; arm64 asset inspected but not
+executed`: the `apt-get install qemu-user-static` line degraded to a warning
+and `scripts/smoke_linux.sh` printed a SKIP and exited 0. No arm64 asset was
+ever executed, while the notes claimed it was.
+
+Changed: the release workflow installs `qemu-user-static` and falls back to
+`qemu-user`; if neither provides `qemu-aarch64-static` or `qemu-aarch64` the
+step emits an error and fails the job. `scripts/smoke_linux.sh` fails (exit
+1) for an arm64 asset when no qemu is present instead of skipping, and its
+header says so. `docs/W-pass-notes.md` now records that the v0.3.2 arm64
+asset was not executed and corrects the earlier claim, and the README status
+describes what the workflow does (install, fallback, hard failure).
+
+Verified: `scripts/smoke_linux.sh` on a linux-x86_64 build prints `smoke: OK
+x86_64 (native)` and exits 0; with `arm64` on a machine without qemu it
+prints `smoke: FAIL arm64 execution` and exits 1. The workflow change itself
+is verified by inspection only until the next release run (each run's log
+line `smoke: OK arm64 (under qemu-...)` is the proof).
 
 ## Limitations
 

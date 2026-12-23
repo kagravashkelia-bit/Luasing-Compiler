@@ -251,8 +251,20 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ matrix.arch }}" = "arm64" ]; then
+            # The arm64 asset must actually run under qemu on the runner, not
+            # just be inspected: install the emulator from whichever package
+            # this image carries and fail the job when neither provides
+            # qemu-aarch64 (smoke_linux.sh also fails, never skips, for an
+            # arm64 asset without qemu).
             sudo apt-get update
-            sudo apt-get install -y qemu-user-static || echo "::warning::qemu-user-static unavailable; arm64 asset inspected but not executed"
+            if ! sudo apt-get install -y qemu-user-static; then
+              echo "qemu-user-static unavailable; trying qemu-user"
+              sudo apt-get install -y qemu-user
+            fi
+            if ! command -v qemu-aarch64-static >/dev/null 2>&1                 && ! command -v qemu-aarch64 >/dev/null 2>&1; then
+              echo "::error::no qemu-aarch64 on this runner; the arm64 asset cannot be executed"
+              exit 1
+            fi
           fi
           bash scripts/smoke_linux.sh "$ASSET" "${{ matrix.arch }}" "$VERSION"
       - name: Smoke test Windows asset

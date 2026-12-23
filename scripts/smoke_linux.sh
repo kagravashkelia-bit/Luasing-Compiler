@@ -2,9 +2,9 @@
 # Smoke test a Linux lsgc release asset:
 #   scripts/smoke_linux.sh <asset> <x86_64|arm64> <expected-version>
 # Runs `--version` and compiles + runs a small hello program with the asset.
-# The arm64 asset runs under qemu-aarch64 when the runner has it; without
-# QEMU the execution part is reported as a skip (the static ELF checks in
-# scripts/verify_asset.py still ran).
+# The arm64 asset runs under qemu-aarch64; if no qemu-aarch64 binary is on
+# the machine the script FAILS instead of skipping, so an arm64 release can
+# never be published as executed when it was only inspected.
 set -u
 asset="$1"
 arch="$2"
@@ -28,8 +28,8 @@ if [ "$arch" = "arm64" ]; then
         if command -v "$c" >/dev/null 2>&1; then qemu="$c"; break; fi
     done
     if [ -z "$qemu" ]; then
-        echo "smoke: SKIP arm64 execution (no qemu-aarch64 on this runner)"
-        exit 0
+        echo "smoke: FAIL arm64 execution (no qemu-aarch64-static or qemu-aarch64 on this machine)" >&2
+        exit 1
     fi
 fi
 

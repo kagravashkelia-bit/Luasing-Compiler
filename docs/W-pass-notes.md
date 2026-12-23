@@ -171,10 +171,17 @@ for an already published tag died on `gh release create`.
 - `scripts/smoke_linux.sh` / `scripts/smoke_windows.ps1`: run `--version`
   (must print `lsgc <version>`), compile a hello program for `linux-x64` /
   `win-x64` and run it, expecting `hola` / `5`. The x86-64 assets run
-  natively; the Linux arm64 asset runs under `qemu-aarch64` when the runner
-  has it (`qemu-user-static` installed in the step) and reports an explicit
-  SKIP otherwise; the Windows arm64 asset reports an explicit SKIP because
-  the runner cannot execute it.
+  natively; the Linux arm64 asset was meant to run under `qemu-aarch64`
+  (`qemu-user-static` installed in the step) with an explicit SKIP when the
+  emulator is missing, and the Windows arm64 asset reports an explicit SKIP
+  because the runner cannot execute it. **Correction (X03):** the v0.3.2
+  runs `51232516320` and `51233239200` both hit the SKIP — the
+  `qemu-user-static` install degrades to a warning and `smoke_linux.sh`
+  exits 0 without running the asset — so **no linux-arm64 asset has been
+  executed on the runner for v0.3.2**; it was only inspected. Since X03 the
+  step installs `qemu-user-static` with a `qemu-user` fallback, fails the
+  job when no `qemu-aarch64` is available, and `smoke_linux.sh` fails (never
+  skips) for an arm64 asset without qemu.
 - `build` gained an `arch` matrix field and `VERSION` in `GITHUB_ENV`; the
   verify and smoke steps run on the just-built asset, before upload.
 - `release`: asserts the four expected names exist and that there are exactly
@@ -478,8 +485,11 @@ static-only check unless it says so.
   - `windows-arm64.exe`: same four imports (704 000 bytes).
 - `bash scripts/smoke_linux.sh <asset> x86_64 0.3.2`: `--version` prints
   `lsgc 0.3.2`, compiles a hello and it prints `hola` / `5`. The arm64 asset
-  reports an explicit SKIP locally (no `qemu-aarch64` in this WSL); on the
-  runner it was executed under `qemu-aarch64-static` in its build job.
+  is not executed locally (no `qemu-aarch64` in this WSL) and was **not
+  executed on the runner either** for v0.3.2: the run logged `qemu-user-static
+  unavailable; arm64 asset inspected but not executed` and the smoke script
+  skipped it (see X03). The earlier sentence in this file claiming it ran
+  under `qemu-aarch64-static` was wrong.
 - The Windows x86_64 asset was smoke-tested by the workflow on
   `windows-latest` (`smoke: OK windows-x86_64`).
 
@@ -493,7 +503,7 @@ static-only check unless it says so.
 | `tests/run_tests_linux.sh` | — | run, 516/0 | run on ubuntu-latest, 516/0 |
 | `verify_asset.py` on v0.3.2 assets | run | run | run per asset in the build job |
 | `smoke_windows.ps1` | run (on v0.3.1 asset) | — | run on both Windows assets (arm64 SKIP) |
-| `smoke_linux.sh` | — | run (x86_64; arm64 SKIP) | run on x86_64; arm64 under qemu-aarch64 |
+| `smoke_linux.sh` | — | run (x86_64; arm64 not run, no qemu) | run on x86_64; arm64 NOT executed on the v0.3.2 runner (qemu install failed, smoke skipped — fixed in X03) |
 | UEFI QEMU boot (`uefi_input`) | run, passed | not applicable | skipped on the runner (no QEMU) |
 | Windows arm64 asset executed | no | no | no (inspected only) |
 
