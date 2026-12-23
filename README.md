@@ -53,16 +53,17 @@ Verified for Luasing 0.4.0:
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
   Release workflow only, so a tag does not run the suites twice), builds
-  with `RUSTFLAGS=-D warnings` and verifies the exact commit SHA. The two
-  jobs are green on `cb00bab` (v0.4.0, run
-  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51254091530>;
-  the v0.3.3 run on `aef26e8` was
-  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250035581>).
+  with `RUSTFLAGS=-D warnings`, checking out the exact commit under test
+  with `actions/checkout`. The two jobs were green on `88dad03` (v0.4.0) and
+  `1cf7ee1` (v0.3.3) in the pre-migration SHA-256 repository
+  (<https://github.com/kagravashkelia-bit/Luasing-Compiler-sha256/actions/runs/51254091530>
+  and
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler-sha256/actions/runs/51250035581>).
   The workflow has `contents: read` only,
   installs the exact toolchain with `rustup` directly (no third-party
-  actions: the only `uses:` steps are GitHub's own `actions/upload-artifact`
-  and `actions/download-artifact`, pinned by commit SHA, v7.0.2 and v8.0.2
-  on Node 24). Job timeouts are 40 min (Linux) and 60 min (Windows). Each
+  actions: the only `uses:` steps are GitHub's own `actions/checkout`,
+  `actions/upload-artifact` and `actions/download-artifact`, pinned by
+  commit SHA, v7.0.1, v7.0.2 and v8.0.2 on Node 24). Job timeouts are 40 min (Linux) and 60 min (Windows). Each
   child process (compiler, CLI, program, QEMU) is started with its own
   timeout and its whole process tree is killed when it expires, and the
   Windows runner also bounds its output readers and QEMU monitor connection;
@@ -90,9 +91,9 @@ Verified for Luasing 0.4.0:
   The workflow itself is read-only; only the `release` job gets
   `contents: write`, and its test jobs upload their suite logs as artifacts
   on every outcome. Both the v0.3.3 run
-  (<https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250699221>)
+  (<https://github.com/kagravashkelia-bit/Luasing-Compiler-sha256/actions/runs/51250699221>)
   and the v0.4.0 run
-  (<https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51254540676>)
+  (<https://github.com/kagravashkelia-bit/Luasing-Compiler-sha256/actions/runs/51254540676>)
   went through `gh release create`; the re-run (`--clobber`) path has not
   been exercised by a CI run yet and is verified by reading the script until
   the workflow is re-run for a published tag.
@@ -1039,7 +1040,7 @@ no fallback to the other candidates once `LSGC` is set. Run
 
 ## X pass fixes (0.3.3)
 
-The X pass closed the tasks from the fifth audit of `e1174fe` (v0.3.2). Each
+The X pass closed the tasks from the fifth audit of `32496c4` (v0.3.2). Each
 entry says what was wrong, what changed, and how it was verified.
 
 ### X01 — task-pointer types carry the `mut` flags of their parameters
@@ -1258,11 +1259,11 @@ both runners. Linux suite 551 checks, Windows suite 502 checks, all passing.
   clean with `RUSTFLAGS=-D warnings`.
 - Local suites: Linux 551 checks, 0 failed (WSL, native `linux-x64` build);
   Windows 502 checks, 0 failed, 0 skipped (QEMU/EDK2 installed locally).
-- CI on `aef26e8`: run
-  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250035581>
+- CI on `1cf7ee1`: run
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler-sha256/actions/runs/51250035581>
   — `linux` and `windows` jobs both success.
-- Release on tag `v0.3.3` (`aef26e8`): run
-  <https://github.com/kagravashkelia-bit/Luasing-Compiler/actions/runs/51250699221>
+- Release on tag `v0.3.3` (`1cf7ee1`): run
+  <https://github.com/kagravashkelia-bit/Luasing-Compiler-sha256/actions/runs/51250699221>
   — `version`, `linux-test`, `windows-test`, all four `build` jobs and
   `release` succeeded. Published release:
   <https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.3.3>

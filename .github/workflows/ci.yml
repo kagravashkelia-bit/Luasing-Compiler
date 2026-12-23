@@ -24,30 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      # This repository uses the SHA-256 object format. actions/checkout
-      # initializes an empty SHA-1 repository and fails to fetch it, so
-      # create a SHA-256 repository and fetch the exact commit under test.
-      # On pull_request, github.sha is the merge commit (refs/pull/N/merge);
-      # on push it is the pushed commit. The checked-out HEAD is compared
-      # with that SHA so a run can never validate a different commit.
-      - name: Check out the exact commit
-        shell: bash
-        env:
-          TARGET_SHA: ${{ github.sha }}
-          TARGET_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
-        run: |
-          set -euo pipefail
-          git init -q --object-format=sha256 .
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
-            git fetch --depth 1 origin "$TARGET_REF"
-          fi
-          git checkout -q FETCH_HEAD
-          actual="$(git rev-parse HEAD)"
-          if [ "$actual" != "$TARGET_SHA" ]; then
-            echo "checked out $actual but the run is for $TARGET_SHA" >&2
-            exit 1
-          fi
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The toolchain comes from rustup directly: no third-party action to
       # pin, and the exact version is the one in env.RUST_TOOLCHAIN.
       - name: Install Rust toolchain
@@ -80,24 +58,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - name: Check out the exact commit
-        shell: bash
-        env:
-          TARGET_SHA: ${{ github.sha }}
-          TARGET_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
-        run: |
-          set -euo pipefail
-          git init -q --object-format=sha256 .
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          if ! git fetch --depth 1 origin "$TARGET_SHA"; then
-            git fetch --depth 1 origin "$TARGET_REF"
-          fi
-          git checkout -q FETCH_HEAD
-          actual="$(git rev-parse HEAD)"
-          if [ "$actual" != "$TARGET_SHA" ]; then
-            echo "checked out $actual but the run is for $TARGET_SHA" >&2
-            exit 1
-          fi
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
         run: |
           rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
