@@ -16,11 +16,13 @@ const HELP: &str = concat!(
     "  lsgc <file.lsg>... [options]\n\n",
     "OPTIONS:\n",
     "  -o, --output <path>    Output executable path (also --output=<path>).\n",
-    "  --target <target>      win-x64, linux-x64, uefi-x64 or native.\n",
+    "  --target <target>      win-x64, linux-x64, uefi-x64, baremetal-x64 or native.\n",
     "                         Default: the OS lsgc runs on (native).\n",
-    "  --emit-object          Emit a relocatable object file (linux-x64 ELF .o)\n",
-    "                         instead of a self-contained executable. No main is\n",
-    "                         required; export/foreign task are allowed.\n",
+    "                         baremetal-x64 requires --emit-object.\n",
+    "  --emit-object          Emit a relocatable object file (ELF .o on Linux\n",
+    "                         and baremetal-x64, COFF .obj on win-x64) instead of\n",
+    "                         a self-contained executable. No main is required;\n",
+    "                         export/foreign task are allowed.\n",
     "  --emit-header <path>   Also write a C/C++ header for the exported tasks\n",
     "                         (luasing_init plus prototypes; ABI C v1).\n",
     "  --include-path <dir>   Add a directory after the including file's own\n",
@@ -36,6 +38,7 @@ const HELP: &str = concat!(
     "  lsgc vault.lsg -o vault.exe\n",
     "  lsgc hello.lsg --target linux-x64 -o hello\n",
     "  lsgc boot.lsg --target uefi-x64 -o boot.efi\n",
+    "  lsgc kernel.lsg --target baremetal-x64 --emit-object -o kernel.o\n",
 );
 
 #[derive(Debug)]

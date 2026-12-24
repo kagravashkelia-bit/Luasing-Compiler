@@ -5,14 +5,18 @@
 
 # Luasing
 
-Luasing (`lsgc`) is a dependency-free Rust compiler for the Luasing language. It
-compiles `.lsg` source files directly to native x86-64 images: PE32+ for Windows
-and UEFI, and static ELF64 for Linux. No external assembler, linker, runtime, or
-Rust crate is used.
+Luasing (`lsgc`) is a dependency-free Rust compiler for the Luasing language.
+It compiles `.lsg` source files directly to native x86-64 images: PE32+ for
+Windows and UEFI, static ELF64 for Linux, and freestanding `baremetal-x64`
+objects for kernels with no OS underneath. In direct mode there is no LLVM,
+no external assembler, no linker and no runtime.
 
-The language has a compact, English-like syntax and low-level systems features:
-typed pointers, a heap allocator, records, unions, enums, aliases, explicit
-casts, function pointers, mutable globals, and Windows DLL imports.
+The language has a compact, English-like syntax and low-level systems
+features: typed pointers, a heap allocator, records, unions, enums, aliases,
+explicit casts, function pointers, mutable globals, Windows DLL imports,
+C ABI object interop, libraries with hand-written `.lsgh` headers and
+optional namespaces, and baremetal hardware access (volatile MMIO, port I/O,
+interrupts) through the freestanding target.
 
 ## Contents
 
@@ -78,15 +82,15 @@ Verified for Luasing 0.5.2:
   a compile fails, so its check count does not change when tests fail.
 - Releases are built from their tag by `.github/workflows/release.yml`: it
   first refuses a tag that does not match the `Cargo.toml` version, runs
-  both suites on the tagged commit, builds the four assets, verifies and
+  both suites on the tagged commit, builds the platform assets, MSI and installer, verifies and
   smoke-tests each asset (`scripts/verify_asset.py`, `scripts/smoke_linux.sh`,
-  `scripts/smoke_windows.ps1`), and publishes exactly four assets with
+  `scripts/smoke_windows.ps1`), and publishes the platform assets, MSI and installer with
   `SHA256SUMS.txt` (see [Download](#download)). Re-running the workflow for a
   tag that is already published replaces the assets (`gh release upload
-  --clobber`), deletes any asset that is not one of the five expected files,
+  --clobber`), deletes any asset that is not one of the seven expected files,
   publishes the release if it is still a draft (`gh release edit
   --draft=false`), rewrites the notes and then asserts that the release
-  carries exactly the four assets plus `SHA256SUMS.txt`. A `gh release view`
+  carries exactly the six assets plus `SHA256SUMS.txt`. A `gh release view`
   failure other than "release not found" (network, auth) fails the job instead
   of being taken for a missing release, and a workflow-level `concurrency`
   group serialises re-runs of the same tag without cancelling one in flight.
@@ -101,7 +105,7 @@ Verified for Luasing 0.5.2:
   the workflow is re-run for a published tag.
 - The published v0.3.3 and v0.4.0 releases
   (<https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.4.0>)
-  hold the four assets and `SHA256SUMS.txt`.
+  hold the platform assets and `SHA256SUMS.txt`.
 - Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
   Windows suite on real Windows, both locally and on CI. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
@@ -131,8 +135,10 @@ stripped), after the Linux and Windows suites passed on the same commit.
 | `windows-arm64.exe` | Windows 11 on ARM64 | Same static CRT and the same four imports as the x86-64 asset. It has only been inspected statically, never executed: Windows 10 on ARM64 (1709+) is not claimed as tested. |
 | `linux-x86_64` | Linux x86-64 | Static musl binary: no shared libraries and no glibc version requirement. Run `chmod +x lsgc-<version>-linux-x86_64` after downloading. |
 | `linux-arm64` | Linux ARM64 | Static musl binary: no shared libraries. Run `chmod +x lsgc-<version>-linux-arm64` after downloading. |
+| `windows-x86_64.msi` | Windows x86-64 | MSI installer that places `lsgc.exe` in `Program Files\Luasing` and adds it to `PATH`. |
+| `install.sh` | Linux x86-64 / ARM64 | Installer script that downloads the matching binary for this machine and installs `lsgc` to `~/.local/bin`. |
 
-Every asset is the `lsgc` compiler. It runs natively on the platform named in
+Every binary asset is the `lsgc` compiler. It runs natively on the platform named in
 the table and emits x86-64 output for the `win-x64`, `linux-x64` and
 `uefi-x64` targets; the Windows ARM64 and Linux ARM64 assets run on ARM64
 hosts and compile x86-64 programs.

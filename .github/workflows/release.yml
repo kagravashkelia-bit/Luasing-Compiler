@@ -240,24 +240,61 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Build MSI and Linux installer assets
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          sudo apt-get update
+          sudo apt-get install -y msitools
+          cat > dist/luasing.wxs <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="7E2D3B0F-6C4F-4A5E-9D2B-3F1A8C6E4D21"
+                     Name="Luasing Compiler $version"
+                     Language="1033" Version="$version"
+                     Manufacturer="Luasing" UpgradeCode="C2B5F4A1-8D3E-4C6B-A7F9-1E2D3C4B5A69">
+              <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/>
+              <Media Id="1" Cabinet="product.cab" EmbedCab="yes"/>
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFiles64Folder">
+                  <Directory Id="INSTALLFOLDER" Name="Luasing">
+                    <Component Id="LsgiExe" Guid="B4A6C8D0-1E2F-4A5B-8C9D-0E1F2A3B4C5D">
+                      <File Id="LsgiExe" Source="dist/lsgc-$version-windows-x86_64.exe" KeyPath="yes"/>
+                      <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]"
+                                   Permanent="no" Part="last" Action="set" System="yes"/>
+                    </Component>
+                  </Directory>
+                </Directory>
+              </Directory>
+              <Feature Id="ProductFeature" Title="Luasing" Level="1">
+                <ComponentRef Id="LsgiExe"/>
+              </Feature>
+            </Product>
+          </Wix>
+          EOF
+          wixl -a x64 -o "dist/lsgc-$version-windows-x86_64.msi" dist/luasing.wxs
+          sed "s/@VERSION@/$version/g" scripts/install_linux.sh > "dist/lsgc-$version-install.sh"
+          chmod +x "dist/lsgc-$version-install.sh"
+          ls -l dist
       - name: Write checksums
         run: |
           set -euo pipefail
           cd dist
           ls -l
           version="${GITHUB_REF_NAME#v}"
-          # Exactly the four platform assets must be present, each one under
-          # its expected name, before any checksum is written.
+          # Exactly the platform, MSI and installer assets must be present,
+          # each one under its expected name, before any checksum is written.
           for asset in "lsgc-$version-linux-x86_64" "lsgc-$version-linux-arm64" \
-              "lsgc-$version-windows-x86_64.exe" "lsgc-$version-windows-arm64.exe"; do
+              "lsgc-$version-windows-x86_64.exe" "lsgc-$version-windows-arm64.exe" \
+              "lsgc-$version-windows-x86_64.msi" "lsgc-$version-install.sh"; do
             if [ ! -f "$asset" ]; then
               echo "::error::missing release asset: $asset" >&2
               exit 1
             fi
           done
           count="$(ls -1 lsgc-* | wc -l)"
-          if [ "$count" -ne 4 ]; then
-            echo "::error::expected 4 release assets, found $count" >&2
+          if [ "$count" -ne 6 ]; then
+            echo "::error::expected 6 release assets, found $count" >&2
             ls -l >&2
             exit 1
           fi
@@ -284,6 +321,8 @@ jobs:
           | \`lsgc-$version-windows-arm64.exe\` | Windows 11 on ARM64 | same static CRT and same four imports as the x86-64 asset |
           | \`lsgc-$version-linux-x86_64\` | Linux x86-64 | static musl binary, no runtime dependencies; run \`chmod +x\` after downloading |
           | \`lsgc-$version-linux-arm64\` | Linux ARM64 | static musl binary, no runtime dependencies; run \`chmod +x\` after downloading |
+          | \`lsgc-$version-windows-x86_64.msi\` | Windows x86-64 | MSI installer for \`lsgc.exe\` with PATH setup (Program Files\Luasing) |
+          | \`lsgc-$version-install.sh\` | Linux x86-64 / ARM64 | installer script that downloads and installs \`lsgc\` to \`~/.local/bin\` |
 
           Every asset is the \`lsgc\` compiler. It runs natively on the platform named in
           the table and targets \`win-x64\`, \`linux-x64\` and \`uefi-x64\` (x86-64 code);
@@ -303,12 +342,13 @@ jobs:
           expected="$(printf '%s\n' \
             "lsgc-$version-linux-x86_64" "lsgc-$version-linux-arm64" \
             "lsgc-$version-windows-x86_64.exe" "lsgc-$version-windows-arm64.exe" \
+            "lsgc-$version-windows-x86_64.msi" "lsgc-$version-install.sh" \
             SHA256SUMS.txt | sort | paste -sd ' ' -)"
           view_out="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1)" && view_rc=0 || view_rc=$?
           if [ "$view_rc" -eq 0 ]; then
             echo "release $TAG exists; replacing its assets and notes"
             gh release upload "$TAG" dist/lsgc-* dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
-            # The release must end with exactly the four assets and the
+            # The release must end with exactly the six assets and the
             # checksum file: delete anything else (an older name, a leftover
             # from an earlier version, a hand-uploaded file).
             for name in $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
@@ -331,7 +371,7 @@ jobs:
             echo "::error::gh release view failed for $TAG: $view_out"
             exit 1
           fi
-          # Post-condition: the published release carries exactly the five
+          # Post-condition: the published release carries exactly the seven
           # expected files, so a clobber run and a fresh run end up identical.
           actual="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort | paste -sd ' ' -)"
           echo "release assets: $actual"
