@@ -977,6 +977,47 @@ else
     echo "  SKIP interop C/C++/asm compile and link checks (gcc/g++ not installed; CI runs them)"
 fi
 
+# ---- baremetal-x64 freestanding profile (AA01) ----
+echo '== baremetal-x64 profile (AA01) =='
+bm="$out/baremetal"
+mkdir -p "$bm"
+timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_min.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/kernel.o")" >"$bm/kernel.log" 2>&1
+check "baremetal minimal kernel object compiles" 0 "$?"
+if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
+    check "baremetal object is an ELF relocatable" ok "$(readelf -h "$bm/kernel.o" 2>/dev/null | grep -q 'Type:.*REL' && echo ok || echo missing)"
+    check "baremetal exports kernel_main" ok "$(nm "$bm/kernel.o" | grep -q ' T kernel_main$' && echo ok || echo missing)"
+    check "baremetal has no hosted luasing_init" ok "$(nm "$bm/kernel.o" | grep -q ' luasing_init$' && echo missing || echo ok)"
+    check "baremetal has no heap/arena symbols" "" "$(nm "$bm/kernel.o" | grep -E ' (T|t|b|B|d|D) __rt_(arena|heap)' | head -3)"
+fi
+timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_min.lsg")" --target baremetal-x64 -o "$(hostpath "$bm/kernel.bin")" >"$bm/direct.log" 2>&1
+check "baremetal direct mode is rejected" 1 "$?"
+check "baremetal direct message names the command" ok "$(grep -q 'emit-object' "$bm/direct.log" && echo ok || echo missing)"
+check "baremetal direct message names baremetal-x64" ok "$(grep -q 'baremetal-x64' "$bm/direct.log" && echo ok || echo missing)"
+timeout 60s "$LSGC" "$(hostpath "$tests/security/baremetal_main.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/main.o")" >"$bm/main.log" 2>&1
+check "baremetal rejects a process main" 1 "$?"
+check "baremetal main message explains the entry" ok "$(grep -q 'no special meaning' "$bm/main.log" && echo ok || echo missing)"
+declare -A bare_rejects=(
+    [baremetal_say]='needs a console'
+    [baremetal_read_line]='needs console input'
+    [baremetal_file]='needs a filesystem'
+    [baremetal_env]='needs an environment'
+    [baremetal_time]='needs a clock/timer service'
+    [baremetal_arg]='needs process arguments'
+    [baremetal_vault]='needs an OS keystore'
+    [baremetal_heap]='uses the heap, which is off by default'
+    [baremetal_arena]='allocates text in the hosted arena'
+    [baremetal_dll]='there is no dynamic loader'
+)
+for name in "${!bare_rejects[@]}"; do
+    rm -f "$bm/$name.o"
+    timeout 60s "$LSGC" "$(hostpath "$tests/security/$name.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/$name.o")" >"$bm/$name.log" 2>&1
+    code=$?
+    if [ "$code" -eq 1 ] && [ ! -e "$bm/$name.o" ] && grep -qF "${bare_rejects[$name]}" "$bm/$name.log" && grep -q '^help:' "$bm/$name.log"; then
+        check "baremetal rejects $name" ok ok
+    else
+        check "baremetal rejects $name" "${bare_rejects[$name]} + help" "code=$code msg=$(head -1 "$bm/$name.log")"
+    fi
+done
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
 if compile "$root/examples/hola.lsg" "$out/hola"; then
@@ -1033,6 +1074,10 @@ direct_linux=(
     syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
     interop/obj_exports interop/obj_empty interop/obj_foreign
     interop/c_boundary interop/luasing_main interop/callback
+    interop/baremetal_min security/baremetal_main security/baremetal_say
+    security/baremetal_read_line security/baremetal_file security/baremetal_env
+    security/baremetal_time security/baremetal_arg security/baremetal_vault
+    security/baremetal_heap security/baremetal_arena security/baremetal_dll
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done

@@ -451,6 +451,17 @@ impl<'a> RuntimeGen<'a> {
     }
 
     pub(crate) fn emit_trap(&mut self) -> Result<(), String> {
+        if self.target == Target::BaremetalX64 {
+            // Freestanding: a trap cannot print or exit to an OS. Stop the CPU
+            // in an interrupt-disabled halt loop (AA04 will route it through
+            // `luasing_trap` when the kernel declares one).
+            self.asm.label("__rt_trap");
+            self.asm.label("__rt_trap_hang");
+            self.asm.cli();
+            self.asm.hlt();
+            self.asm.jmp_label("__rt_trap_hang");
+            return Ok(());
+        }
         self.ensure("__rt_strlen_bytes")?;
         self.ensure("__rt_write_stderr")?;
         self.asm.label("__rt_trap");

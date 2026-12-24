@@ -440,6 +440,25 @@ impl Builtin {
     pub fn available(self, target: Target) -> bool {
         match target {
             Target::WinX64 => true,
+            Target::BaremetalX64 => matches!(
+                self,
+                Builtin::Abs
+                    | Builtin::Min
+                    | Builtin::Max
+                    | Builtin::StrLen
+                    | Builtin::StrEq
+                    | Builtin::StartsWith
+                    | Builtin::EndsWith
+                    | Builtin::Contains
+                    | Builtin::IndexOf
+                    | Builtin::ParseInt
+                    | Builtin::LenBytes
+                    | Builtin::StrCmp
+                    | Builtin::MemCopy
+                    | Builtin::MemSet
+                    | Builtin::PtrToInt
+                    | Builtin::IntToPtr
+            ),
             Target::LinuxX64 => matches!(
                 self,
                 Builtin::Print
@@ -886,6 +905,7 @@ impl<'a> RuntimeGen<'a> {
         self.asm.mov_rr(Reg::Rbp, Reg::Rsp);
         self.asm.sub_rsp(32);
         match self.target {
+            Target::BaremetalX64 => unreachable!("baremetal-x64 is object mode only: no hosted entry"),
             Target::WinX64 => {
                 // 8 MiB stack reserve in the PE header; leave headroom for
                 // the trap printer and the runtime helpers.

@@ -1,0 +1,4 @@
+export task kernel_main(boot: pointer) -> nothing
+    make p: pointer = malloc(16)
+    free(p)
+end

@@ -1,0 +1,3 @@
+export task kernel_main(boot: pointer) -> nothing
+    say("hola")
+end

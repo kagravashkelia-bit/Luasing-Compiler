@@ -33,6 +33,10 @@ pub enum Target {
     WinX64,
     UefiX64,
     LinuxX64,
+    /// Freestanding x86-64: no OS, no firmware, no console. Object mode only
+    /// (`--emit-object`); `baremetal` and `bare-metal` are aliases of this
+    /// target (they used to alias `uefi-x64` before 0.6.0).
+    BaremetalX64,
 }
 
 impl Target {
@@ -40,8 +44,9 @@ impl Target {
         match value {
             "native" => Self::host(),
             "win-x64" | "windows" => Some(Target::WinX64),
-            "uefi-x64" | "uefi" | "baremetal" | "bare-metal" => Some(Target::UefiX64),
+            "uefi-x64" | "uefi" => Some(Target::UefiX64),
             "linux-x64" | "linux" | "elf" => Some(Target::LinuxX64),
+            "baremetal-x64" | "baremetal" | "bare-metal" => Some(Target::BaremetalX64),
             _ => None,
         }
     }
@@ -63,6 +68,7 @@ impl Target {
             Target::WinX64 => "exe",
             Target::UefiX64 => "efi",
             Target::LinuxX64 => "",
+            Target::BaremetalX64 => "o",
         }
     }
 
@@ -71,6 +77,7 @@ impl Target {
             Target::WinX64 => "win-x64",
             Target::UefiX64 => "uefi-x64",
             Target::LinuxX64 => "linux-x64",
+            Target::BaremetalX64 => "baremetal-x64",
         }
     }
 }
@@ -93,6 +100,13 @@ pub fn compile_source_with_warnings(
             source,
             crate::diag::Span::new(0, 0),
             "source file exceeds the 8 MiB limit",
+        ));
+    }
+    if target == Target::BaremetalX64 {
+        return Err(crate::diag::format_error(
+            source,
+            crate::diag::Span::new(0, 0),
+            "the baremetal-x64 target only produces relocatable objects, never a direct executable; compile with: lsgc <file.lsg> --target baremetal-x64 --emit-object -o kernel.o",
         ));
     }
     let tokens = lexer::lex(source)?;

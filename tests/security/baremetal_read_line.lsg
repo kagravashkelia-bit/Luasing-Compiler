@@ -1,0 +1,4 @@
+export task kernel_main(boot: pointer) -> nothing
+    make b: bytes[8] = zero
+    read_line(b)
+end

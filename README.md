@@ -40,16 +40,16 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 
 ## Status
 
-Verified for Luasing 0.5.0:
+Verified for Luasing 0.5.1:
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **625 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **645 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **544 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **559 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 542 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 557 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -143,12 +143,12 @@ running it:
 # Linux (in the directory with the downloaded assets)
 sha256sum -c SHA256SUMS.txt --ignore-missing
 chmod +x lsgc-*-linux-*
-./lsgc-0.5.0-linux-x86_64 --version
+./lsgc-0.5.1-linux-x86_64 --version
 ```
 
 ```powershell
 # Windows PowerShell: compare with the matching line of SHA256SUMS.txt
-Get-FileHash .\lsgc-0.5.0-windows-x86_64.exe -Algorithm SHA256
+Get-FileHash .\lsgc-0.5.1-windows-x86_64.exe -Algorithm SHA256
 ```
 
 ## Quick start
@@ -165,14 +165,14 @@ end
 With a downloaded release asset (Windows):
 
 ```powershell
-.\lsgc-0.5.0-windows-x86_64.exe hello.lsg -o hello.exe
+.\lsgc-0.5.1-windows-x86_64.exe hello.lsg -o hello.exe
 .\hello.exe
 ```
 
-Or on Linux (after `chmod +x lsgc-0.5.0-linux-x86_64`):
+Or on Linux (after `chmod +x lsgc-0.5.1-linux-x86_64`):
 
 ```bash
-./lsgc-0.5.0-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
+./lsgc-0.5.1-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
 ```
 
 Or build from source (Rust 1.100.1, the toolchain CI and releases use):
@@ -255,9 +255,22 @@ CLI details:
 | `win-x64` | PE32+ console executable | Windows runtime APIs emitted by the compiler; filesystem/env/time builtins; Windows vault; foreign DLL tasks. |
 | `linux-x64` | Static ELF64 executable | Raw Linux syscalls, no libc; filesystem/env/time builtins; no foreign tasks. |
 | `uefi-x64` | PE32+ UEFI application | Entry point and console services emitted by the compiler; no filesystem/process/argument/env/random/clock/vault builtins; no foreign tasks. |
+| `baremetal-x64` (`baremetal`, `bare-metal`) | ELF64 relocatable object (`.o`) with `--emit-object` | Freestanding: no OS, no firmware, no console. Indexed in [docs/baremetal.md](docs/baremetal.md). **Breaking change:** before 0.6.0 `baremetal` and `bare-metal` were aliases of `uefi-x64`; they now select this freestanding target, and a direct executable is rejected with the `--emit-object` command. |
 
 All targets support the core language: pointers, heap, records, unions, enums,
 aliases, casts, task pointers, and mutable globals.
+
+### baremetal-x64 (freestanding)
+
+`lsgc kernel.lsg --target baremetal-x64 --emit-object -o kernel.o` emits a
+relocatable ELF64 object for a kernel: no process `main`, no `luasing_init()`,
+SysV wrappers for `export task`, `foreign task` symbols resolved by the
+linker, a `cli; hlt` trap path and a freestanding profile that rejects the
+OS/firmware builtins (`say`, `read_line`, files, environment, time, process
+arguments, vault, `foreign "dll"`, heap and the hosted text arena) with a
+diagnostic and a help line naming the real alternative. The audited list of
+allowed pure builtins and the difference with `uefi-x64` are in
+[docs/baremetal.md](docs/baremetal.md).
 
 ## Syntax
 

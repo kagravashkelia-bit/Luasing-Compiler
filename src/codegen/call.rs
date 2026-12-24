@@ -2,6 +2,11 @@ use super::*;
 
 impl<'a, 'b> FnCompiler<'a, 'b> {
     pub(crate) fn compile_print(&mut self, name: &str, args: &[Expr], span: Span) -> Result<Type, String> {
+        if self.c.target == crate::Target::BaremetalX64 {
+            if let Some(why) = baremetal_builtin_reason(name) {
+                return Err(self.c.err(span, &format!("`{name}` {why}")));
+            }
+        }
         let (newline, err) = match name {
             "print" | "show" => (false, false),
             "println" | "say" => (true, false),
@@ -141,6 +146,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         if let Some(b) = Builtin::from_name(name) {
             if !b.available(self.c.target) {
+                if self.c.target == crate::Target::BaremetalX64 {
+                    let why = baremetal_builtin_reason(name)
+                        .unwrap_or("is not available on the baremetal-x64 target");
+                    return Err(self.c.err(span, &format!("`{name}` {why}")));
+                }
                 return Err(self.c.err(
                     span,
                     &format!("function {} is not available for the selected target", name),
@@ -1000,5 +1010,49 @@ fn arguments_word(n: usize) -> &'static str {
         "argument"
     } else {
         "arguments"
+    }
+}
+
+/// Why a builtin is rejected in the baremetal-x64 freestanding profile, with
+/// the real alternative in the help line. Audited allowlist: only pure
+/// in-program builtins (math, text scanning, mem_copy/mem_set, pointer casts)
+/// stay available; see docs/baremetal.md.
+pub(crate) fn baremetal_builtin_reason(name: &str) -> Option<&'static str> {
+    match name {
+        "print" | "show" | "println" | "say" | "eprint" | "eprintln" | "print_int"
+        | "println_int" | "print_real" | "println_real" | "eprint_int" | "eprintln_int"
+        | "eprint_real" | "eprintln_real" => {
+            Some("needs a console, which the baremetal-x64 target does not have")
+        }
+        "read_line" | "read_password" => {
+            Some("needs console input, which the baremetal-x64 target does not have")
+        }
+        "read_file" | "write_file" | "file_exists" | "read_text" | "write_text_file"
+        | "append_text" | "list_dir" | "mkdir" | "remove" => {
+            Some("needs a filesystem, which the baremetal-x64 target does not have")
+        }
+        "getenv" => Some("needs an environment, which the baremetal-x64 target does not have"),
+        "sleep" | "time_ms" => {
+            Some("needs a clock/timer service, which the baremetal-x64 target does not have")
+        }
+        "argc" | "arg" => {
+            Some("needs process arguments, which the baremetal-x64 target does not have")
+        }
+        "create_vault" | "enter_vault" => {
+            Some("needs an OS keystore, which the baremetal-x64 target does not have")
+        }
+        "system" => Some("needs an OS shell, which the baremetal-x64 target does not have"),
+        "exit" => Some("needs a process to exit, which the baremetal-x64 target does not have"),
+        "random_integer" => {
+            Some("needs OS randomness, which the baremetal-x64 target does not have")
+        }
+        "malloc" | "calloc" | "realloc" | "free" => {
+            Some("uses the heap, which is off by default on the baremetal-x64 target")
+        }
+        "to_text" | "concat" | "to_string" | "substr" | "slice" | "split_into" | "to_hex"
+        | "to_bin" | "write_text" => Some(
+            "allocates text in the hosted arena, which the baremetal-x64 target does not provide",
+        ),
+        _ => None,
     }
 }

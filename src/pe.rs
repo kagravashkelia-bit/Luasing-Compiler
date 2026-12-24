@@ -284,12 +284,12 @@ pub fn build(
 
     let image_base: u64 = match target {
         Target::WinX64 => 0x1_4000_0000,
-        Target::UefiX64 => 0x1000_0000,
+        Target::UefiX64 | Target::BaremetalX64 => 0x1000_0000,
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let subsystem: u16 = match target {
         Target::WinX64 => 3,
-        Target::UefiX64 => 10,
+        Target::UefiX64 | Target::BaremetalX64 => 10,
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let dll_chars: u16 = match target {
@@ -297,17 +297,17 @@ pub fn build(
         Target::WinX64 => 0x0160,
         // NX_COMPAT | DYNAMIC_BASE: the code is position independent
         // (RIP-relative) and the image needs no executable data/stack.
-        Target::UefiX64 => 0x0140,
+        Target::UefiX64 | Target::BaremetalX64 => 0x0140,
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let (os_major, os_minor, sub_major, sub_minor) = match target {
         Target::WinX64 => (6u16, 0u16, 6u16, 0u16),
-        Target::UefiX64 => (0u16, 0u16, 0u16, 0u16),
+        Target::UefiX64 | Target::BaremetalX64 => (0u16, 0u16, 0u16, 0u16),
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let stack_reserve: u64 = match target {
         Target::WinX64 => 8 * 1024 * 1024,
-        Target::UefiX64 => 1024 * 1024,
+        Target::UefiX64 | Target::BaremetalX64 => 1024 * 1024,
         Target::LinuxX64 => unreachable!("the ELF writer handles linux-x64"),
     };
     let stack_commit: u64 = 64 * 1024;

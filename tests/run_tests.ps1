@@ -991,6 +991,42 @@ if ($coffc.Ok) {
     }
 }
 
+# ---- baremetal-x64 freestanding profile (AA01) ----
+Write-Host '== baremetal-x64 profile (AA01) =='
+$bmdir = Join-Path $out 'baremetal'
+New-Item -ItemType Directory -Force -Path $bmdir | Out-Null
+$bmobj = Join-Path $bmdir 'kernel.obj'
+$bmc = Compile (Join-Path $tests 'interop/baremetal_min.lsg') $bmobj 'baremetal-x64' '--emit-object'
+Check 'baremetal minimal kernel object compiles' $bmc.Ok $bmc.Text
+if ($bmc.Ok) {
+    $bmbytes = [System.IO.File]::ReadAllBytes($bmobj)
+    $isElf = ($bmbytes.Length -gt 4 -and $bmbytes[0] -eq 0x7F -and $bmbytes[1] -eq 0x45 -and $bmbytes[2] -eq 0x4C -and $bmbytes[3] -eq 0x46)
+    Check 'baremetal object is an ELF relocatable' $isElf 'not ELF'
+}
+$bmd = Compile (Join-Path $tests 'interop/baremetal_min.lsg') (Join-Path $bmdir 'kernel.bin') 'baremetal-x64'
+Check 'baremetal direct mode is rejected' ((-not $bmd.Ok) -and ($bmd.Code -eq 1)) ("code=" + $bmd.Code)
+Check 'baremetal direct message names emit-object' ($bmd.Text -match 'emit-object') $bmd.Text
+$bmmain = Compile (Join-Path $tests 'security/baremetal_main.lsg') (Join-Path $bmdir 'main.obj') 'baremetal-x64' '--emit-object'
+Check 'baremetal rejects a process main' ((-not $bmmain.Ok) -and ($bmmain.Text -match 'no special meaning')) $bmmain.Text
+$bmrej = [ordered]@{
+    'baremetal_say' = 'needs a console';
+    'baremetal_read_line' = 'needs console input';
+    'baremetal_file' = 'needs a filesystem';
+    'baremetal_env' = 'needs an environment';
+    'baremetal_time' = 'needs a clock/timer service';
+    'baremetal_arg' = 'needs process arguments';
+    'baremetal_vault' = 'needs an OS keystore';
+    'baremetal_heap' = 'uses the heap, which is off by default';
+    'baremetal_arena' = 'allocates text in the hosted arena';
+    'baremetal_dll' = 'there is no dynamic loader'
+}
+foreach ($name in $bmrej.Keys) {
+    $c = Compile (Join-Path $tests "security/$name.lsg") (Join-Path $bmdir "$name.obj") 'baremetal-x64' '--emit-object'
+    $noOut = -not (Test-Path (Join-Path $bmdir "$name.obj"))
+    $msg = ($c.Text -match [regex]::Escape($bmrej[$name])) -and ($c.Text -match 'help:')
+    Check "baremetal rejects $name" (($c.Code -eq 1) -and $msg -and $noOut) ("code=" + $c.Code + " " + $c.Text)
+}
+
 # ---- callbacks with a trampoline (Z07) ----
 Write-Host '== callbacks (win-x64) =='
 $cbobj = Join-Path $out 'callback.obj'
@@ -1113,6 +1149,10 @@ $directWin = @(
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',
     'syntax/a4_text_index_trap',
     'attack/attack', 'uefi/uefi_input', 'uefi/uefi_pointers', 'interop/win_obj', 'interop/callback',
+    'interop/baremetal_min', 'security/baremetal_main', 'security/baremetal_say',
+    'security/baremetal_read_line', 'security/baremetal_file', 'security/baremetal_env',
+    'security/baremetal_time', 'security/baremetal_arg', 'security/baremetal_vault',
+    'security/baremetal_heap', 'security/baremetal_arena', 'security/baremetal_dll',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}

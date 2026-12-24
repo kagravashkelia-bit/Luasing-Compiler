@@ -606,6 +606,94 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         }
         return Some("rename it; keywords and built-in names cannot be reused".to_string());
     }
+    if lower.contains("baremetal-x64") {
+        if lower.contains("only produces relocatable objects") {
+            return Some(
+                "compile with `--emit-object` and link the object with the kernel stub"
+                    .to_string(),
+            );
+        }
+        if lower.contains("no special meaning") {
+            return Some(
+                "remove `main` and export the kernel entry task instead, for example `export task kernel_main(boot: pointer) -> nothing`"
+                    .to_string(),
+            );
+        }
+        if lower.contains("no dynamic loader") {
+            return Some(
+                "remove the quoted DLL name: `foreign task name(...) -> type` declares a symbol the linker resolves"
+                    .to_string(),
+            );
+        }
+        if lower.contains("console input") {
+            return Some(
+                "read input through your own `foreign task` or device driver; there is no console below a kernel"
+                    .to_string(),
+            );
+        }
+        if lower.contains("console") {
+            return Some(
+                "write to your own device through a `foreign task`; volatile MMIO and port builtins arrive with AA03"
+                    .to_string(),
+            );
+        }
+        if lower.contains("filesystem") {
+            return Some(
+                "keep data in memory; there is no filesystem in baremetal, talk to your own driver"
+                    .to_string(),
+            );
+        }
+        if lower.contains("environment") {
+            return Some(
+                "pass configuration in the `boot` pointer that `kernel_main` receives"
+                    .to_string(),
+            );
+        }
+        if lower.contains("clock/timer") {
+            return Some(
+                "program a timer through your own `foreign task` or MMIO register".to_string(),
+            );
+        }
+        if lower.contains("process arguments") {
+            return Some("use the `boot` pointer passed to `kernel_main`".to_string());
+        }
+        if lower.contains("keystore") {
+            return Some(
+                "vault builtins need an OS; store secrets in your own code or device".to_string(),
+            );
+        }
+        if lower.contains("os shell") {
+            return Some(
+                "there is no OS below baremetal; drive hardware through `foreign task`".to_string(),
+            );
+        }
+        if lower.contains("process to exit") {
+            return Some(
+                "return from `kernel_main` and let the stub stop the CPU (`cli; hlt`)"
+                    .to_string(),
+            );
+        }
+        if lower.contains("os randomness") {
+            return Some(
+                "use a hardware entropy source through `foreign task` or a kernel PRNG"
+                    .to_string(),
+            );
+        }
+        if lower.contains("uses the heap") {
+            return Some(
+                "the heap is off by default in baremetal; use a global `make` array until heap regions arrive (AA04)"
+                    .to_string(),
+            );
+        }
+        if lower.contains("hosted arena") {
+            return Some(
+                "write into a `bytes[N]` buffer you own instead of building text".to_string(),
+            );
+        }
+        return Some(
+            "baremetal-x64 is freestanding (no OS or firmware); see docs/baremetal.md".to_string(),
+        );
+    }
     if lower.contains("object mode") {
         if lower.contains("export task") {
             return Some(

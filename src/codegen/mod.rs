@@ -158,7 +158,7 @@ pub fn compile_object(
         return Err(format_error(
             source,
             Span::new(0, 0),
-            "--emit-object supports the linux-x64 (ELF .o) and win-x64 (COFF .obj) targets, not uefi-x64",
+            "--emit-object supports linux-x64 (ELF .o), win-x64 (COFF .obj) and baremetal-x64 (ELF .o), not uefi-x64",
         ));
     }
     compile_inner(program, source, target, triton, true)
@@ -236,6 +236,15 @@ fn compile_inner(
             ));
         }
     }
+    if target == Target::BaremetalX64 {
+        if let Some(m) = funcs.get("main") {
+            return Err(format_error(
+                source,
+                m.span,
+                "'main' has no special meaning on baremetal-x64; export the kernel entry instead (for example: export task kernel_main(boot: pointer) -> nothing)",
+            ));
+        }
+    }
     let mut records: HashMap<String, RecordDef> = HashMap::new();
     for r in program.records.iter() {
         records.insert(r.name.clone(), r.clone());
@@ -244,6 +253,13 @@ fn compile_inner(
     let mut foreign_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut foreign_undef: Vec<String> = Vec::new();
     for f in program.foreigns.iter() {
+        if target == Target::BaremetalX64 && f.dll.is_some() {
+            return Err(format_error(
+                source,
+                f.span,
+                "a foreign DLL import is not available on baremetal-x64: there is no dynamic loader; declare a plain foreign task so the linker resolves the symbol",
+            ));
+        }
         if object && f.dll.is_none() {
             // Object mode: an external symbol the system linker resolves.
             foreigns.insert(f.name.clone(), f.clone());
@@ -366,14 +382,39 @@ fn compile_inner(
         compile_function(&mut c, f, &sig, is_main)?;
     }
     if object {
-        emit_object_init_and_main(&mut c, &program, &order, target)?;
-        exported.push(("luasing_init".to_string(), "__exp_init".to_string()));
-        if let Some(m) = &main_sig {
-            let _ = m;
-            exported.push(("main".to_string(), "__exp_main".to_string()));
+        if target == Target::BaremetalX64 {
+            for (i, f) in program.functions.iter().enumerate() {
+                if f.exported {
+                    emit_export_wrapper(
+                        &mut c,
+                        &format!("__exp_{i}"),
+                        &order[i].label,
+                        &f.params,
+                        &f.ret,
+                    )?;
+                }
+            }
+        } else {
+            emit_object_init_and_main(&mut c, &program, &order, target)?;
+            exported.push(("luasing_init".to_string(), "__exp_init".to_string()));
+            if let Some(m) = &main_sig {
+                let _ = m;
+                exported.push(("main".to_string(), "__exp_main".to_string()));
+            }
         }
     }
     emit_callback_thunks(&mut c, target)?;
+    if target == Target::BaremetalX64 {
+        for b in &c.used {
+            if let Some(why) = crate::codegen::call::baremetal_builtin_reason(b.name()) {
+                return Err(format_error(
+                    source,
+                    Span::new(0, 0),
+                    &format!("the program needs `{}` {why}", b.name()),
+                ));
+            }
+        }
+    }
     let req = runtime::EmitRequest {
         target,
         used: c.used.clone(),
@@ -399,7 +440,7 @@ fn compile_inner(
         }
     }
     if object {
-        let object_bytes = if target == Target::LinuxX64 {
+        let object_bytes = if target == Target::LinuxX64 || target == Target::BaremetalX64 {
             crate::elf_obj::build_object(c.asm, c.data, &exported, &foreign_undef)?
         } else {
             // Map every IAT label the runtime/foreign code references to the
@@ -425,6 +466,7 @@ fn compile_inner(
     let image = match target {
         Target::LinuxX64 => elf::build(c.asm, c.data, target.name(), entry)?,
         Target::WinX64 | Target::UefiX64 => pe::build(c.asm, c.data, imports, target, entry)?,
+        Target::BaremetalX64 => unreachable!("baremetal-x64 is object mode only"),
     };
     Ok((image, c.warnings))
 }
@@ -1572,7 +1614,7 @@ fn emit_object_init_and_main(
     for (i, f) in program.functions.iter().enumerate() {
         if f.exported {
             match target {
-                Target::LinuxX64 => {
+                Target::LinuxX64 | Target::BaremetalX64 => {
                     emit_export_wrapper(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?
                 }
                 Target::WinX64 => {
@@ -1764,7 +1806,7 @@ fn emit_callback_thunks(c: &mut Compiler, target: Target) -> Result<(), String> 
             })
             .collect();
         match target {
-            Target::LinuxX64 => {
+            Target::LinuxX64 | Target::BaremetalX64 => {
                 emit_export_wrapper(c, &th.label, &th.target, &params, &th.ret)?
             }
             Target::WinX64 => {

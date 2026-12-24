@@ -1,0 +1,6 @@
+# AA01: minimal baremetal-x64 kernel object: an exported entry task, no
+# process main and no hosted runtime.
+export task kernel_main(boot: pointer) -> nothing
+    make x: integer = abs(-5)
+    x = x + 1
+end

@@ -1,0 +1,4 @@
+foreign "kernel32.dll" task GetCurrentProcessId() -> integer
+export task kernel_main(boot: pointer) -> nothing
+    make x: integer = GetCurrentProcessId()
+end

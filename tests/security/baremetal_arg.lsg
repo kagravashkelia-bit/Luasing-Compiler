@@ -1,0 +1,3 @@
+export task kernel_main(boot: pointer) -> nothing
+    make n: integer = argc()
+end

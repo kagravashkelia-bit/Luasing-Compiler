@@ -638,6 +638,10 @@ impl Asm {
     pub fn int3(&mut self) {
         self.code.push(0xCC);
     }
+    /// `cli`: disable maskable interrupts (freestanding halt loops).
+    pub fn cli(&mut self) {
+        self.code.push(0xFA);
+    }
     pub fn hlt(&mut self) {
         self.code.push(0xF4);
     }

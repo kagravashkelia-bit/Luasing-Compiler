@@ -1,0 +1,123 @@
+# Luasing baremetal-x64 (freestanding)
+
+`--target baremetal-x64` (aliases `baremetal`, `bare-metal`) builds a
+freestanding x86-64 kernel object: there is **no OS and no firmware below
+the program**. This is not `uefi-x64`: UEFI applications run on firmware
+services (console, input, memory map), while a baremetal object has none of
+those and must talk to the hardware itself.
+
+> Breaking change: in 0.5.0 and earlier `baremetal` and `bare-metal` were
+> aliases of `uefi-x64`. They now select the freestanding target. Use `--target uefi-x64`
+> for UEFI applications.
+
+## What this target is and is not
+
+- **Is**: a relocatable ELF64 object (`ET_REL`) for x86-64, produced with
+  `--emit-object`, that an external linker and an external assembly stub turn
+  into a kernel image (see AA05/AA06 for the boot stub and linker script).
+- **Is not**: an executable image by itself, a firmware application, an OS,
+  a bootloader or a linker. The compiler never writes a direct executable for
+  this target.
+- **Is not safe by default**: raw pointers, MMIO and I/O ports are the unsafe
+  boundary and can hang the machine.
+
+## Command line
+
+```sh
+lsgc kernel.lsg --target baremetal-x64 --emit-object -o kernel.o
+```
+
+Direct mode (without `--emit-object`) is rejected with the correct command in
+the message. `uefi-x64` stays as it was (`lsgc boot.lsg --target uefi-x64 -o
+boot.efi`).
+
+## Profile
+
+The freestanding profile is enforced at compile time with the usual Luasing
+diagnostics (line, column, source line and a help line that names the real
+alternative):
+
+- **Entry**: there is no process `main` and no hosted `luasing_init()`. A
+  task named `main` is rejected; the kernel exports its own entry, for
+  example:
+
+  ```lsg
+  export task kernel_main(boot: pointer) -> nothing
+      # boot is an opaque pointer to the boot information (AA05/AA06)
+  end
+  ```
+
+  Exported tasks are emitted as System V AMD64 wrappers (the same C ABI v1
+  boundary as `linux-x64`), so `kernel_main` receives `boot` in `rdi`.
+  Global initializers are not run automatically until the boot stub /
+  explicit init arrives (AA04/AA05): keep mutable globals zero-initialised
+  or constant for now.
+
+- **Boundary**: `foreign task name(...) -> type` declares an external symbol
+  the linker resolves (the ABI is the `linux-x64` SysV one); `foreign "dll"
+  task ...` is rejected because there is no dynamic loader.
+
+- **Traps**: a trap never prints or exits to an OS. The generated trap path
+  is an interrupt-disabled halt loop (`cli; hlt`). AA04 adds the
+  `luasing_trap(code)` hook when the kernel declares it.
+
+- **Heap**: off by default. `malloc`, `calloc`, `realloc` and `free` are
+  rejected until the program declares a heap region (AA04). No host-sized
+  arena is emitted.
+
+## Audited builtins
+
+Only pure, in-program builtins that do not touch an OS or firmware are
+allowed in `baremetal-x64`:
+
+| Builtin | Why it is allowed |
+|---|---|
+| `abs`, `min`, `max` | Pure arithmetic. |
+| `len`, `len_bytes`, `str_eq`, `str_cmp` | Text scan in memory. |
+| `starts_with`, `ends_with`, `contains`, `index_of` | Text scan in memory. |
+| `parse_int` | Pure decimal scan to `integer`. |
+| `mem_copy`, `mem_set` | Explicit memory writes. |
+| `pointer_to_integer`, `integer_to_pointer` | Address/value casts. |
+
+Everything else is rejected with a help line naming the alternative:
+
+| Rejected | Category | Alternative in the help |
+|---|---|---|
+| `print`, `show`, `println`, `say`, `eprint`, `eprintln` | console | your own `foreign task` / device (volatile MMIO and port builtins arrive with AA03) |
+| `read_line`, `read_password` | console input | your own driver |
+| `read_file`, `write_file`, `file_exists`, `read_text`, `write_text_file`, `append_text` | filesystem | memory + your own driver |
+| `list_dir`, `mkdir`, `remove` | filesystem | memory + your own driver |
+| `getenv` | environment | the `boot` pointer of `kernel_main` |
+| `sleep`, `time_ms` | clock/timer | your own timer via `foreign task`/MMIO |
+| `argc`, `arg` | process arguments | the `boot` pointer |
+| `create_vault`, `enter_vault` | OS keystore | your own storage |
+| `system` | OS shell | your own driver |
+| `exit` | process exit | return from `kernel_main`, the stub halts the CPU |
+| `random_integer` | OS randomness | hardware source via `foreign task` or a PRNG |
+| `malloc`, `calloc`, `realloc`, `free` | heap | a global `make` array until AA04 |
+| `to_text`, `concat`, `to_string`, `substr`, `slice`, `split_into`, `to_hex`, `to_bin`, `write_text` | hosted text arena | your own `bytes[N]` buffer |
+
+## Difference from `uefi-x64`
+
+| | `uefi-x64` | `baremetal-x64` |
+|---|---|---|
+| Output | PE32+ UEFI application (`.efi`) | ELF64 relocatable object (`.o`) |
+| Runs on | UEFI firmware (OVMF/EDK2, real firmware) | Bare metal via your own boot stub and linker script |
+| Console / input / timing | UEFI firmware services | None (talk to hardware) |
+| `foreign "dll"` | rejected | rejected |
+| `say` / `read_line` / `time_ms` / files | Supported on UEFI where applicable | Rejected |
+| Heap | Fixed 8 MiB arena in `.bss` | Rejected until declared (AA04) |
+| Entry | UEFI `EfiMain` via `task main` | Exported `kernel_main(boot: pointer)` called by the stub |
+
+## Status of the series
+
+- **AA01 (this phase)**: target, freestanding profile diagnostics, SysV
+  export wrappers, `cli; hlt` trap path, this document.
+- AA02: fixed-width integers and `packed record`.
+- AA03: `volatile_read*/write*`, `memory_barrier`, `port_in*/out*`,
+  `cpu_hlt/cli/sti/pause`.
+- AA04: heap opt-in declaration and `luasing_trap`.
+- AA05: boot stub, `BootInfo` and linker script.
+- AA06: example kernel booting in QEMU.
+- AA07: GDT/IDT and interrupts.
+- AA08: physical memory, paging and closing documentation.
