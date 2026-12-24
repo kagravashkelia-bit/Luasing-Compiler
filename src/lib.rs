@@ -255,84 +255,7 @@ pub fn compile_file_with_warnings(
 ) -> Result<Vec<String>, String> {
     let (image, warnings) =
         compile_paths_bytes(&[input.to_path_buf()], target, triton, false, &[])?;
-    // Write to a temporary file in the destination directory, then rename it
-    // over the target so an existing output is never truncated on failure.
-    let file_name = output
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "lsgc-out".to_string());
-    // The temporary file is created with create_new (O_EXCL / CREATE_NEW),
-    // which never follows a pre-planted symlink, and its name carries a
-    // random suffix from a time/pid-seeded xorshift generator instead of a
-    // predictable `.name.tmp-pid`. The rename replaces the destination; if an
-    // older output existed its inode and permissions are not preserved (the
-    // new file gets the platform defaults, 0755 for linux-x64).
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-        ^ ((std::process::id() as u64) << 32)
-        ^ 0x9e37_79b9_7f4a_7c15;
-    let mut state = seed | 1;
-    let mut tmp = None;
-    let mut writer = None;
-    for _ in 0..100 {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        let candidate = output.with_file_name(format!(".{file_name}.tmp-{state:016x}"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                tmp = Some(candidate);
-                writer = Some(file);
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("could not write {}: {e}", output.display())),
-        }
-    }
-    let (Some(tmp), Some(mut file)) = (tmp, writer) else {
-        return Err(format!(
-            "could not create a temporary file next to {}",
-            output.display()
-        ));
-    };
-    use std::io::Write;
-    if let Err(e) = file.write_all(&image).and_then(|_| file.flush()) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("could not write {}: {e}", output.display()));
-    }
-    drop(file);
-    #[cfg(unix)]
-    if target == Target::LinuxX64 {
-        use std::os::unix::fs::PermissionsExt;
-        let result = std::fs::metadata(&tmp)
-            .map_err(|e| format!("could not inspect {}: {e}", output.display()))
-            .and_then(|m| {
-                let mut permissions = m.permissions();
-                permissions.set_mode(0o755);
-                std::fs::set_permissions(&tmp, permissions).map_err(|e| {
-                    format!(
-                        "could not set executable permissions on {}: {e}",
-                        output.display()
-                    )
-                })
-            });
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    }
-    if let Err(e) = std::fs::rename(&tmp, output) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("could not write {}: {e}", output.display()));
-    }
-
+    write_output_atomic(output, &image, target == Target::LinuxX64)?;
     Ok(warnings)
 }
 
@@ -430,20 +353,7 @@ fn write_output_atomic(output: &Path, image: &[u8], executable: bool) -> Result<
     drop(file);
     #[cfg(unix)]
     if executable {
-        use std::os::unix::fs::PermissionsExt;
-        let result = std::fs::metadata(&tmp)
-            .map_err(|e| format!("could not inspect {}: {e}", output.display()))
-            .and_then(|m| {
-                let mut permissions = m.permissions();
-                permissions.set_mode(0o755);
-                std::fs::set_permissions(&tmp, permissions).map_err(|e| {
-                    format!(
-                        "could not set executable permissions on {}: {e}",
-                        output.display()
-                    )
-                })
-            });
-        if let Err(e) = result {
+        if let Err(e) = set_executable(&tmp, output) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
@@ -453,4 +363,19 @@ fn write_output_atomic(output: &Path, image: &[u8], executable: bool) -> Result<
         return Err(format!("could not write {}: {e}", output.display()));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path, output: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = std::fs::metadata(path)
+        .map_err(|e| format!("could not inspect {}: {e}", output.display()))?
+        .permissions();
+    permissions.set_mode(0o755); // NOSONAR: generated binaries must be executable
+    std::fs::set_permissions(path, permissions).map_err(|e| {
+        format!(
+            "could not set executable permissions on {}: {e}",
+            output.display()
+        )
+    })
 }

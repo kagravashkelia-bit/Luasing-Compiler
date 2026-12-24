@@ -27,16 +27,16 @@ pass=0
 fail=0
 failed=()
 
-if [ -z "${LSGC:-}" ]; then
+if [[ -z "${LSGC:-}" ]]; then
     for candidate in "$root/target/release/lsgc" "$root/target/release/lsgc.exe" \
         "$root/target/x86_64-pc-windows-gnu/release/lsgc.exe" \
         "$root/target/debug/lsgc" "$root/target/debug/lsgc.exe" \
         "$root/lsgc" "$root/lsgc.exe"; do
-        if [ -x "$candidate" ]; then LSGC="$candidate"; break; fi
+        if [[ -x "$candidate" ]]; then LSGC="$candidate"; break; fi
     done
 fi
-if [ -z "${LSGC:-}" ] || [ ! -x "$LSGC" ]; then
-    if [ -n "${LSGC:-}" ]; then
+if [[ -z "${LSGC:-}" ]] || [[ ! -x "$LSGC" ]]; then
+    if [[ -n "${LSGC:-}" ]]; then
         echo "LSGC=$LSGC is not an executable file" >&2
     else
         echo "lsgc not found; build it (cargo build --release) or set LSGC=..." >&2
@@ -53,9 +53,9 @@ cd "$root" || exit 2
 echo "compiler: $LSGC"
 
 win_compiler=0
-if [ "$(head -c 2 "$LSGC")" = "MZ" ]; then win_compiler=1; fi
+if [[ "$(head -c 2 "$LSGC")" = "MZ" ]]; then win_compiler=1; fi
 hostpath() {
-    if [ "$win_compiler" = 1 ] && command -v wslpath >/dev/null; then
+    if [[ "$win_compiler" = 1 ]] && command -v wslpath >/dev/null; then
         wslpath -w "$1"
     else
         printf '%s' "$1"
@@ -67,7 +67,7 @@ mkdir -p "$out"
 mkdir -p "$tests/out"
 
 check() { # name expected actual
-    if [ "$2" = "$3" ]; then
+    if [[ "$2" = "$3" ]]; then
         pass=$((pass + 1))
         printf '  OK   %s\n' "$1"
     else
@@ -82,7 +82,7 @@ check() { # name expected actual
 # and a literal '|' in program output are compared byte for byte with cmp.
 check_file() { # name out_file expected_pipe_string
     local exp="$out/.expected.txt"
-    if [ -n "$3" ]; then
+    if [[ -n "$3" ]]; then
         printf '%s' "$3" | tr '|' '\n' >"$exp"
         printf '\n' >>"$exp"
     else
@@ -436,16 +436,16 @@ for name in "${!rejects[@]}"; do
     compile "$tests/security/$name.lsg" "$out/$name"
     code=$?
     detail=""
-    if [ "$code" -eq 0 ]; then
+    if [[ "$code" -eq 0 ]]; then
         detail="compiled"
-    elif [ "$code" -ne 1 ]; then
+    elif [[ "$code" -ne 1 ]]; then
         detail="exit $code"
-    elif [ -e "$out/$name" ]; then
+    elif [[ -e "$out/$name" ]]; then
         detail="output file created"
     elif ! grep -qF "${rejects[$name]}" "$out/$name.log"; then
         detail="$(head -1 "$out/$name.log")"
     fi
-    if [ -z "$detail" ]; then
+    if [[ -z "$detail" ]]; then
         check "rejects $name" ok ok
     else
         check "rejects $name" "${rejects[$name]}" "$detail"
@@ -487,7 +487,7 @@ gen_warn() { # file blocks
  make b: boolean = true
 '
         i=0
-        while [ "$i" -lt "$2" ]; do
+        while [[ "$i" -lt "$2" ]]; do
             printf ' when b == 1
   say(0)
  end
@@ -504,7 +504,7 @@ code=$?
 check 'many warnings exit 0' 0 "$code"
 check 'many warnings capped at 20' 20 "$(grep -c '^warning: ' "$out/.run.err")"
 check 'many warnings summary names the rest' ok "$(grep -qF '... and 80 more warnings' "$out/.run.err" && echo ok || echo bad)"
-check 'many warnings stderr under 4 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 4096 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
+check 'many warnings stderr under 4 KiB' ok "$([[ "$(wc -c <"$out/.run.err")" -lt 4096 ]] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
 gen_warn "$out/three_warn.lsg" 3
 timeout 30s "$LSGC" "$(hostpath "$out/three_warn.lsg")" --target linux-x64 -o "$(hostpath "$out/three_warn")" >"$out/.run.out" 2>"$out/.run.err"
 code=$?
@@ -517,21 +517,21 @@ esc_target="$(printf '\033[2J\007x')"
 timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$esc_target" >"$out/.run.out" 2>"$out/.run.err"
 code=$?
 check 'control chars in --target= exit 2' 2 "$code"
-check 'control chars in --target= are escaped' ok "$(grep -qF '\x1b[2J\x07x' "$out/.run.err" && [ "$(tr -cd '\033\007' <"$out/.run.err" | wc -c | tr -d ' ')" = 0 ] && echo ok || echo bad)"
+check 'control chars in --target= are escaped' ok "$(grep -qF '\x1b[2J\x07x' "$out/.run.err" && [[ "$(tr -cd '\033\007' <"$out/.run.err" | wc -c | tr -d ' ')" = 0 ]] && echo ok || echo bad)"
 # Giant CLI option values and paths must keep stderr under 2 KiB.
 long_target="$(printf 'x %.0s' $(seq 1 40000))"
 timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$long_target" >"$out/.run.out" 2>"$out/.run.err"
 code=$?
 check 'giant --target= exits with 2' 2 "$code"
-check 'giant --target= stderr under 2 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 2048 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
+check 'giant --target= stderr under 2 KiB' ok "$([[ "$(wc -c <"$out/.run.err")" -lt 2048 ]] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
 long_target="$(printf 'x\n%.0s' $(seq 1 40000))"
 timeout 30s "$LSGC" "$out/type_kw.lsg" "--target=$long_target" >"$out/.run.out" 2>"$out/.run.err"
-check 'giant --target= with newlines stderr under 2 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 2048 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
+check 'giant --target= with newlines stderr under 2 KiB' ok "$([[ "$(wc -c <"$out/.run.err")" -lt 2048 ]] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
 long_path="$(printf 'z%.0s' $(seq 1 100000))"
 timeout 30s "$LSGC" "$tests/lang/flow.lsg" --target linux-x64 -o "/$long_path" >"$out/.run.out" 2>"$out/.run.err"
 code=$?
 check 'giant -o path exits with 1' 1 "$code"
-check 'giant -o path stderr under 2 KiB' ok "$([ "$(wc -c <"$out/.run.err")" -lt 2048 ] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
+check 'giant -o path stderr under 2 KiB' ok "$([[ "$(wc -c <"$out/.run.err")" -lt 2048 ]] && echo ok || echo "$(wc -c <"$out/.run.err") bytes")"
 
 # verify_asset.py: a PE that only delay-imports a forbidden DLL (or an
 # unknown DLL) is rejected, while a system DLL in the delay-import directory
@@ -654,7 +654,7 @@ fi
 echo '== read_line CRLF, LF and buffer full (linux-x64) =='
 if compile "$tests/lang/read_line.lsg" "$out/read_line"; then
     for feed in crlf lf; do
-        if [ "$feed" = crlf ]; then
+        if [[ "$feed" = crlf ]]; then
             (cd "$root" && printf 'uno\r\ndos\r\n' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
         else
             (cd "$root" && printf 'uno\ndos\n' | timeout 10s "$out/read_line" >"$out/.run.out" 2>"$out/.run.err")
@@ -772,7 +772,7 @@ rm -f "$out/sym_out"
 ln -s "$out/victim.bin" "$out/sym_out"
 lsgc_cli "$(hostpath "$out/cli_hello.lsg")" --target linux-x64 -o "$(hostpath "$out/sym_out")" >"$out/.run.out" 2>"$out/.run.err"
 check "cli writes over symlink output exit 0" 0 "$?"
-check "cli output becomes a regular file" ok "$([ -f "$out/sym_out" ] && [ ! -L "$out/sym_out" ] && echo ok || echo bad)"
+check "cli output becomes a regular file" ok "$([[ -f "$out/sym_out" ]] && [[ ! -L "$out/sym_out" ]] && echo ok || echo bad)"
 check "cli symlink target untouched" "KEEP" "$(cat "$out/victim.bin")"
 check "cli leaves no temp files" 0 "$(find "$out" -maxdepth 1 -name '.*.tmp-*' | wc -l | tr -d ' ')"
 printf 'task main()\n    say(' >"$out/huge_name.lsg"
@@ -780,7 +780,7 @@ head -c 1048576 /dev/zero | tr '\0' 'a' >>"$out/huge_name.lsg"
 printf '())\nend\n' >>"$out/huge_name.lsg"
 lsgc_cli "$(hostpath "$out/huge_name.lsg")" --target linux-x64 -o "$(hostpath "$out/huge_name")" >"$out/.run.out" 2>"$out/.run.err"
 check "cli huge identifier exit 1" 1 "$?"
-check "cli huge identifier diagnostic under 2 KiB" ok "$([ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ] && echo ok || echo big)"
+check "cli huge identifier diagnostic under 2 KiB" ok "$([[ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ]] && echo ok || echo big)"
 # Linux caps one argv entry at 128 KiB (MAX_ARG_STRLEN), so the largest
 # option a process can actually receive is just under that. Without the
 # diagnostic cap this would print ~100 KiB to stderr.
@@ -788,24 +788,24 @@ head -c 100000 /dev/zero | tr '\0' 'a' >"$out/big_option.txt"
 big_option="$(cat "$out/big_option.txt")"
 lsgc_cli "--target=$big_option" >"$out/.run.out" 2>"$out/.run.err"
 check "cli huge target value exit 2" 2 "$?"
-check "cli huge target value stderr under 2 KiB" ok "$([ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ] && echo ok || echo big)"
+check "cli huge target value stderr under 2 KiB" ok "$([[ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ]] && echo ok || echo big)"
 lsgc_cli "--$big_option" >"$out/.run.out" 2>"$out/.run.err"
 check "cli huge unknown option exit 2" 2 "$?"
-check "cli huge unknown option stderr under 2 KiB" ok "$([ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ] && echo ok || echo big)"
+check "cli huge unknown option stderr under 2 KiB" ok "$([[ "$(wc -c <"$out/.run.err" | tr -d ' ')" -lt 2048 ]] && echo ok || echo big)"
 lsgc_cli "$(hostpath "$out/cli_hello.lsg")" --target=win-x64 "--output=$(hostpath "$out/cli_hello.exe")" >"$out/.run.out" 2>"$out/.run.err"
 check "cli --output= compiles" 0 "$?"
 cp examples/hola.lsg "$out/ext_win.lsg"
-lsgc_cli "$(hostpath "$out/ext_win.lsg")" --target win-x64 >/dev/null 2>&1; check "cli default win extension" ok "$([ -f "$out/ext_win.exe" ] && echo ok || echo missing)"
+lsgc_cli "$(hostpath "$out/ext_win.lsg")" --target win-x64 >/dev/null 2>&1; check "cli default win extension" ok "$([[ -f "$out/ext_win.exe" ]] && echo ok || echo missing)"
 cp examples/hola.lsg "$out/ext_uefi.lsg"
-lsgc_cli "$(hostpath "$out/ext_uefi.lsg")" --target uefi-x64 >/dev/null 2>&1; check "cli default uefi extension" ok "$([ -f "$out/ext_uefi.efi" ] && echo ok || echo missing)"
+lsgc_cli "$(hostpath "$out/ext_uefi.lsg")" --target uefi-x64 >/dev/null 2>&1; check "cli default uefi extension" ok "$([[ -f "$out/ext_uefi.efi" ]] && echo ok || echo missing)"
 cp examples/hola.lsg "$out/ext_lin.lsg"
-lsgc_cli "$(hostpath "$out/ext_lin.lsg")" --target linux-x64 >/dev/null 2>&1; check "cli default linux extension" ok "$([ -f "$out/ext_lin" ] && echo ok || echo missing)"
+lsgc_cli "$(hostpath "$out/ext_lin.lsg")" --target linux-x64 >/dev/null 2>&1; check "cli default linux extension" ok "$([[ -f "$out/ext_lin" ]] && echo ok || echo missing)"
 head -c 9000000 /dev/zero | tr '\0' ' ' >"$out/huge.lsg"
 lsgc_cli "$(hostpath "$out/huge.lsg")" --target linux-x64 -o "$(hostpath "$out/huge")" >"$out/.run.out" 2>"$out/.run.err"; check "cli >8 MiB exit 1" 1 "$?"
 check "cli >8 MiB message" ok "$(grep -q '8 MiB' "$out/.run.err" && echo ok || echo missing)"
 cp examples/hola.lsg "$out/cli_src.lsg"
 ln "$out/cli_src.lsg" "$out/cli_hardlink" 2>/dev/null
-if [ -f "$out/cli_hardlink" ]; then
+if [[ -f "$out/cli_hardlink" ]]; then
     lsgc_cli "$(hostpath "$out/cli_src.lsg")" --target linux-x64 -o "$(hostpath "$out/cli_hardlink")" >"$out/.run.out" 2>"$out/.run.err"
     check "cli hardlink rejected" 2 "$?"
     check "cli hardlink source intact" ok "$(grep -q 'task main' "$out/cli_src.lsg" && echo ok || echo changed)"
@@ -814,7 +814,7 @@ else
     check "cli hardlink source intact" "ok" "ln failed"
 fi
 printf 'task main()\n    say(nope)\nend\n' >"$out/bad_cli.lsg"
-if [ -f "$out/cli_hello.exe" ]; then
+if [[ -f "$out/cli_hello.exe" ]]; then
     before="$(sha256sum "$out/cli_hello.exe" | cut -d' ' -f1)"
     lsgc_cli "$(hostpath "$out/bad_cli.lsg")" --target win-x64 -o "$(hostpath "$out/cli_hello.exe")" >/dev/null 2>&1
     after="$(sha256sum "$out/cli_hello.exe" | cut -d' ' -f1)"
@@ -852,7 +852,7 @@ compile "$out/bad_utf8.lsg" "$out/bad_utf8.exe"
 code=$?
 check "rejects non-UTF-8 source exit code" 1 "$code"
 check "rejects non-UTF-8 source message" ok "$(grep -q 'UTF-8' "$out/bad_utf8.exe.log" && echo ok || echo missing)"
-check "rejects non-UTF-8 source no output" "absent" "$([ -e "$out/bad_utf8.exe" ] && echo present || echo absent)"
+check "rejects non-UTF-8 source no output" "absent" "$([[ -e "$out/bad_utf8.exe" ]] && echo present || echo absent)"
 
 # pointer printing format: lowercase hex without a 0x prefix
 echo '== pointer print format (linux-x64) =='
@@ -1030,7 +1030,7 @@ for name in "${!bare_rejects[@]}"; do
     rm -f "$bm/$name.o"
     timeout 60s "$LSGC" "$(hostpath "$tests/security/$name.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/$name.o")" >"$bm/$name.log" 2>&1
     code=$?
-    if [ "$code" -eq 1 ] && [ ! -e "$bm/$name.o" ] && grep -qF "${bare_rejects[$name]}" "$bm/$name.log" && grep -q '^help:' "$bm/$name.log"; then
+    if [[ "$code" -eq 1 ]] && [[ ! -e "$bm/$name.o" ]] && grep -qF "${bare_rejects[$name]}" "$bm/$name.log" && grep -q '^help:' "$bm/$name.log"; then
         check "baremetal rejects $name" ok ok
     else
         check "baremetal rejects $name" "${bare_rejects[$name]} + help" "code=$code msg=$(head -1 "$bm/$name.log")"
@@ -1041,7 +1041,7 @@ echo '== baremetal hardware builtins (AA03) =='
 if command -v objdump >/dev/null 2>&1; then
     for extra in "" "--triton"; do
         tag="plain"
-        [ -n "$extra" ] && tag="triton"
+        [[ -n "$extra" ]] && tag="triton"
         timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_mmio.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/mmio_$tag.o")" $extra >"$bm/mmio_$tag.log" 2>&1
         check "AA03 mmio object compiles ($tag)" 0 "$?"
         dis="$(objdump -d "$bm/mmio_$tag.o" 2>/dev/null)"
@@ -1063,7 +1063,7 @@ echo '== baremetal runtime (AA04) =='
 if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_heap.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/heap.o")" >"$bm/heap.log" 2>&1
     check "AA04 heap-declared kernel compiles" 0 "$?"
-    if [ -f "$bm/heap.o" ]; then
+    if [[ -f "$bm/heap.o" ]]; then
         check "AA04 luasing_heap is a global object of the declared size" ok "$(readelf -s "$bm/heap.o" | grep -qE '65536 OBJECT  GLOBAL .* luasing_heap$' && echo ok || echo missing)"
         check "AA04 heap kernel carries the allocator" ok "$(nm "$bm/heap.o" | grep -q ' t __rt_heap_alloc$' && echo ok || echo missing)"
     else
@@ -1072,13 +1072,13 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     fi
     timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_trap.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/trap.o")" >"$bm/trap.log" 2>&1
     check "AA04 trap-hook kernel compiles" 0 "$?"
-    if [ -f "$bm/trap.o" ]; then
+    if [[ -f "$bm/trap.o" ]]; then
         check "AA04 trap hook is an undefined external symbol" ok "$(nm "$bm/trap.o" | grep -q ' U luasing_trap$' && echo ok || echo missing)"
         if command -v objdump >/dev/null 2>&1; then
             dis="$(objdump -dr "$bm/trap.o" 2>/dev/null)"
             check "AA04 trap with hook calls luasing_trap" ok "$(printf '%s' "$dis" | grep -A5 '<__rt_trap>:' | grep -q 'R_X86_64_PLT32.*luasing_trap' && echo ok || echo missing)"
             check "AA04 trap still halts after the hook" ok "$(printf '%s' "$dis" | grep -A8 '<__rt_trap>:' | grep -q '\bcli\b' && printf '%s' "$dis" | grep -A8 '<__rt_trap>:' | grep -q '\bhlt\b' && echo ok || echo missing)"
-            if [ -f "$bm/kernel.o" ]; then
+            if [[ -f "$bm/kernel.o" ]]; then
                 dis2="$(objdump -d "$bm/kernel.o" 2>/dev/null)"
                 check "AA04 trap without hook halts (cli; hlt)" ok "$(printf '%s' "$dis2" | grep -A6 '<__rt_trap>:' | grep -q '\bcli\b' && printf '%s' "$dis2" | grep -A6 '<__rt_trap>:' | grep -q '\bhlt\b' && echo ok || echo missing)"
                 check "AA04 trap without hook never calls luasing_trap" ok "$(printf '%s' "$dis2" | grep -q 'luasing_trap' && echo missing || echo ok)"
@@ -1098,7 +1098,7 @@ if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1 && command -v 
     check "AA05 boot stub assembles" 0 "$?"
     ld -T "$root/examples/baremetal/linker.ld" -z noexecstack -o "$bex/kernel.elf" "$bex/stub.o" "$bex/kernel.o" 2>"$bex/ld.log"
     check "AA05 kernel links with the script and stub" 0 "$?"
-    if [ -f "$bex/kernel.elf" ]; then
+    if [[ -f "$bex/kernel.elf" ]]; then
         check "AA05 linked image is an executable" ok "$(readelf -h "$bex/kernel.elf" | grep -q 'Type:.*EXEC' && echo ok || echo missing)"
         check "AA05 entry point is the _start symbol" "$(nm "$bex/kernel.elf" | awk '$3=="_start"{print $1}' | sed 's/^0*//')" "$(readelf -h "$bex/kernel.elf" | awk '/Entry point address/{print $4}' | sed 's/^0x0*//')"
         for s in .text .rodata .data .bss; do
@@ -1112,7 +1112,7 @@ if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1 && command -v 
         check "AA05 linked image has no undefined symbols" "" "$(nm -u "$bex/kernel.elf" 2>/dev/null | head -3)"
         check "AA05 stub halts after kernel_main returns" ok "$(objdump -d "$bex/kernel.elf" 2>/dev/null | grep -A3 '<_start>:' | grep -q 'cli' && echo ok || (command -v objdump >/dev/null 2>&1 && echo missing || echo ok))"
     fi
-    if [ -f "$bm/kernel.o" ]; then
+    if [[ -f "$bm/kernel.o" ]]; then
         ld -T "$root/examples/baremetal/linker.ld" -z noexecstack -o "$bex/min.elf" "$bex/stub.o" "$bm/kernel.o" 2>"$bex/ld_min.log"
         check "AA05 minimal kernel object also links" 0 "$?"
     fi
@@ -1122,7 +1122,7 @@ fi
 
 # ---- baremetal kernel booting in QEMU (AA06/AA07/AA08) ----
 echo '== baremetal kernel in QEMU (AA06/AA07/AA08) =='
-if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v objcopy >/dev/null 2>&1 && [ -f "$bex/kernel.elf" ]; then
+if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v objcopy >/dev/null 2>&1 && [[ -f "$bex/kernel.elf" ]]; then
     objcopy -O binary "$bex/kernel.elf" "$bex/kernel.bin" 2>"$bex/objcopy.log"
     check "AA06 flat image produced from the ELF" 0 "$?"
     rm -f "$bex/serial.txt"
@@ -1166,7 +1166,7 @@ timeout 60s "$LSGC" "$(hostpath "$tests/include/bad_main.lsg")" --target linux-x
 bad_code=$?
 check "include error exit code" 1 "$bad_code"
 check "include error points into the header" ok "$(grep -q 'bad.lsgh: line 2, column 10' "$inc/bad.log" && echo ok || echo missing)"
-check "include error creates no output" absent "$([ -e "$inc/bad.exe" ] && echo present || echo absent)"
+check "include error creates no output" absent "$([[ -e "$inc/bad.exe" ]] && echo present || echo absent)"
 
 # ---- AD04 --include-path ----
 search="$tests/include/search"
@@ -1179,7 +1179,7 @@ timeout 60s "$LSGC" "$(hostpath "$search/main42.lsg")" "$(hostpath "$searchinc/a
     -o "$(hostpath "$searchout/main42.exe")" >"$searchout/main42.log" 2>&1
 code=$?
 check "include path searches the second directory" 0 "$code"
-if [ "$code" = 0 ]; then
+if [[ "$code" = 0 ]]; then
     run_capture "$searchout/main42.exe"
     check_file "include path search output" "$out/.run.out" '42'
 else
@@ -1195,7 +1195,7 @@ fi
 ) >/dev/null 2>&1
 code=$?
 check "include path works from another cwd" 0 "$code"
-if [ "$code" = 0 ]; then
+if [[ "$code" = 0 ]]; then
     run_capture "$searchout/cwd.exe"
     check_file "include path other cwd output" "$out/.run.out" '42'
 else
@@ -1206,7 +1206,7 @@ timeout 60s "$LSGC" "$(hostpath "$search/dedupe.lsg")" "$(hostpath "$searchinc/a
     -o "$(hostpath "$searchout/dedupe.exe")" >"$searchout/dedupe.log" 2>&1
 code=$?
 check "include path reaches the same header by two routes" 0 "$code"
-if [ "$code" = 0 ]; then
+if [[ "$code" = 0 ]]; then
     run_capture "$searchout/dedupe.exe"
     check_file "include path canonical header output" "$out/.run.out" '42'
 else
@@ -1222,7 +1222,7 @@ check "include path missing header lists tried paths" ok \
        grep -Fq "$search/nothere.lsgh" "$searchout/missing.log" && \
        grep -Fq "$searchinc/nothere.lsgh" "$searchout/missing.log" && echo ok || echo missing)"
 check "include path missing header creates no output" absent \
-    "$([ -e "$searchout/missing.exe" ] && echo present || echo absent)"
+    "$([[ -e "$searchout/missing.exe" ]] && echo present || echo absent)"
 "$LSGC" --help >"$searchout/help.log" 2>&1
 check "include path is documented in --help" ok \
     "$(grep -q -- '--include-path' "$searchout/help.log" && echo ok || echo missing)"
@@ -1235,7 +1235,7 @@ mkdir -p "$modout"
 timeout 60s "$LSGC" "$(hostpath "$mod/main.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/main.exe")" >"$modout/main.log" 2>&1
 modcode=$?
 check "modules compile a namespaced library and consumer" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/main.exe"
     check "modules program exit code" 0 "$run_code"
     check_file "modules program output" "$out/.run.out" '7|15|3|3'
@@ -1245,7 +1245,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/double.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/double.exe")" >"$modout/double.log" 2>&1
 modcode=$?
 check "modules double include compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/double.exe"
     check_file "modules double include output" "$out/.run.out" '14'
 else
@@ -1254,7 +1254,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/unique.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/unique.exe")" >"$modout/unique.log" 2>&1
 modcode=$?
 check "modules unique unqualified call compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/unique.exe"
     check_file "modules unique unqualified call output" "$out/.run.out" '12'
 else
@@ -1263,7 +1263,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/alias.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/alias.exe")" >"$modout/alias.log" 2>&1
 modcode=$?
 check "modules include alias compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/alias.exe"
     check_file "modules include alias output" "$out/.run.out" '15|18'
 else
@@ -1272,7 +1272,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/local_override.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/local_override.exe")" >"$modout/local_override.log" 2>&1
 modcode=$?
 check "modules local definition compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/local_override.exe"
     check_file "modules local definition output" "$out/.run.out" '50|15'
 else
@@ -1281,7 +1281,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/vec_main.lsg")" "$(hostpath "$mod/vecalpha.lsg")" "$(hostpath "$mod/vecbeta.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_main.exe")" >"$modout/vec_main.log" 2>&1
 modcode=$?
 check "modules homonymous namespaced types compile" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/vec_main.exe"
     check_file "modules homonymous namespaced types output" "$out/.run.out" '5|20|7|9|0|1'
 else
@@ -1290,7 +1290,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/vec_typealias.lsg")" "$(hostpath "$mod/vecalpha.lsg")" "$(hostpath "$mod/vecbeta.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_typealias.exe")" >"$modout/vec_typealias.log" 2>&1
 modcode=$?
 check "modules homonymous namespaced aliases compile" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/vec_typealias.exe"
     check_file "modules homonymous namespaced aliases output" "$out/.run.out" '5|20'
 else
@@ -1299,7 +1299,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/vec_unique.lsg")" "$(hostpath "$mod/vecalpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_unique.exe")" >"$modout/vec_unique.log" 2>&1
 modcode=$?
 check "modules unique unqualified type compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/vec_unique.exe"
     check_file "modules unique unqualified type output" "$out/.run.out" '7|0'
 else
@@ -1308,7 +1308,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/vec_alias.lsg")" "$(hostpath "$mod/vecalpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_alias.exe")" >"$modout/vec_alias.log" 2>&1
 modcode=$?
 check "modules include alias type compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/vec_alias.exe"
     check_file "modules include alias type output" "$out/.run.out" '7|7'
 else
@@ -1317,7 +1317,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/vec_global_main.lsg")" "$(hostpath "$mod/vecalpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_global_main.exe")" >"$modout/vec_global_main.log" 2>&1
 modcode=$?
 check "modules global and namespaced homonymous types compile" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/vec_global_main.exe"
     check_file "modules global and namespaced homonymous types output" "$out/.run.out" '5|100|7'
 else
@@ -1326,7 +1326,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/paint_use.lsg")" --target linux-x64 -o "$(hostpath "$modout/paint_use.exe")" >"$modout/paint_use.log" 2>&1
 modcode=$?
 check "modules qualified namespaced enum member compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/paint_use.exe"
     check_file "modules qualified namespaced enum member output" "$out/.run.out" '1|10|10'
 else
@@ -1335,7 +1335,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/ops_use.lsg")" "$(hostpath "$mod/ops.lsg")" --target linux-x64 -o "$(hostpath "$modout/ops_use.exe")" >"$modout/ops_use.log" 2>&1
 modcode=$?
 check "modules namespaced task as value compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/ops_use.exe"
     check_file "modules namespaced task as value output" "$out/.run.out" '42|42|4|true'
 else
@@ -1345,12 +1345,12 @@ timeout 60s "$LSGC" "$(hostpath "$mod/includes_forward.lsg")" "$(hostpath "$mod/
 inc1=$?
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_reverse.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_reverse.exe")" >"$modout/includes_reverse.log" 2>&1
 inc2=$?
-if [ "$inc1" -eq 0 ] && [ "$inc2" -eq 0 ]; then
+if [[ "$inc1" -eq 0 ]] && [[ "$inc2" -eq 0 ]]; then
     check "modules include order compiles" 0 0
 else
     check "modules include order compiles" 0 "$inc1 $inc2"
 fi
-if [ "$inc1" -eq 0 ] && [ "$inc2" -eq 0 ]; then
+if [[ "$inc1" -eq 0 ]] && [[ "$inc2" -eq 0 ]]; then
     run_capture "$modout/includes_forward.exe"; o1="$run_out"
     run_capture "$modout/includes_reverse.exe"; o2="$run_out"
     check "modules include order output" '2|3|2|3' "$o1|$o2"
@@ -1360,7 +1360,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/counter_main.lsg")" "$(hostpath "$mod/counter.lsg")" --target linux-x64 -o "$(hostpath "$modout/counter.exe")" >"$modout/counter.log" 2>&1
 modcode=$?
 check "modules shared named global compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/counter.exe"
     check_file "modules shared named global output" "$out/.run.out" '1|1|1'
 else
@@ -1369,7 +1369,7 @@ fi
 timeout 60s "$LSGC" "$(hostpath "$mod/plain_main.lsg")" "$(hostpath "$mod/plain.lsg")" --target linux-x64 -o "$(hostpath "$modout/plain.exe")" >"$modout/plain.log" 2>&1
 modcode=$?
 check "modules no-namespace header compiles" 0 "$modcode"
-if [ "$modcode" -eq 0 ]; then
+if [[ "$modcode" -eq 0 ]]; then
     run_capture "$modout/plain.exe"
     check_file "modules no-namespace header output" "$out/.run.out" '49'
 else
@@ -1379,12 +1379,12 @@ timeout 60s "$LSGC" "$(hostpath "$mod/two_main.lsg")" "$(hostpath "$mod/alpha.ls
 order1=$?
 timeout 60s "$LSGC" "$(hostpath "$mod/two_main.lsg")" "$(hostpath "$mod/beta.lsg")" "$(hostpath "$mod/alpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/order2.exe")" >"$modout/order2.log" 2>&1
 order2=$?
-if [ "$order1" -eq 0 ] && [ "$order2" -eq 0 ]; then
+if [[ "$order1" -eq 0 ]] && [[ "$order2" -eq 0 ]]; then
     check "modules order-independent compilation" 0 0
 else
     check "modules order-independent compilation" 0 "$order1 $order2"
 fi
-if [ "$order1" -eq 0 ] && [ "$order2" -eq 0 ]; then
+if [[ "$order1" -eq 0 ]] && [[ "$order2" -eq 0 ]]; then
     run_capture "$modout/order1.exe"; o1="$run_out"
     run_capture "$modout/order2.exe"; o2="$run_out"
     check "modules order-independent output" '11|12|11|12' "$o1|$o2"
@@ -1405,7 +1405,7 @@ modfail() { # name message files...
     local code=$?
     local flat
     flat="$(tr '\n' ' ' <"$dst.log")"
-    if [ "$code" -ne 0 ] && printf '%s' "$flat" | grep -qF "$message" && ! printf '%s' "$flat" | grep -qF '#line' && [ ! -e "$dst" ]; then
+    if [[ "$code" -ne 0 ]] && printf '%s' "$flat" | grep -qF "$message" && ! printf '%s' "$flat" | grep -qF '#line' && [[ ! -e "$dst" ]]; then
         check "modules reject $name" ok ok
     else
         check "modules reject $name" ok "code=$code $flat"
@@ -1435,14 +1435,14 @@ ad05="$out/ad05"
 mkdir -p "$ad05"
 timeout 60s "$LSGC" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$ad05/zero.exe")" >"$ad05/zero.log" 2>&1
 zero_code=$?
-if [ "$zero_code" -eq 1 ] && grep -qF "missing 'task main'" "$ad05/zero.log" && ! grep -qF '#line' "$ad05/zero.log" && ! grep -qF -- '-->' "$ad05/zero.log"; then
+if [[ "$zero_code" -eq 1 ]] && grep -qF "missing 'task main'" "$ad05/zero.log" && ! grep -qF '#line' "$ad05/zero.log" && ! grep -qF -- '-->' "$ad05/zero.log"; then
     check "AD05 missing main has no fake location or #line" ok ok
 else
     check "AD05 missing main has no fake location or #line" ok "code=$zero_code $(tr '\n' ' ' <"$ad05/zero.log")"
 fi
 timeout 60s "$LSGC" "$(hostpath "$mod/neg_two_a.lsg")" "$(hostpath "$mod/neg_two_b.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$ad05/two.exe")" >"$ad05/two.log" 2>&1
 two_code=$?
-if [ "$two_code" -eq 1 ] && grep -qF 'neg_two_a.lsg: line 3' "$ad05/two.log" && grep -qF 'neg_two_b.lsg: line 3' "$ad05/two.log" && ! grep -qF '#line' "$ad05/two.log"; then
+if [[ "$two_code" -eq 1 ]] && grep -qF 'neg_two_a.lsg: line 3' "$ad05/two.log" && grep -qF 'neg_two_b.lsg: line 3' "$ad05/two.log" && ! grep -qF '#line' "$ad05/two.log"; then
     check "AD05 two main tasks report both real locations" ok ok
 else
     check "AD05 two main tasks report both real locations" ok "code=$two_code $(tr '\n' ' ' <"$ad05/two.log")"
@@ -1452,7 +1452,7 @@ printf '\357\273\277include "header.lsgh"\n\ntask main()\n    say(bomlib.BOM_VAL
 timeout 60s "$LSGC" "$(hostpath "$ad05/main.lsg")" --target linux-x64 -o "$(hostpath "$ad05/main.exe")" >"$ad05/main.log" 2>&1
 bom_code=$?
 check "AD05 BOM .lsg and .lsgh compile" 0 "$bom_code"
-if [ "$bom_code" -eq 0 ]; then
+if [[ "$bom_code" -eq 0 ]]; then
     run_capture "$ad05/main.exe"
     check "AD05 BOM program output" 7 "$run_out"
 else
@@ -1461,7 +1461,7 @@ fi
 printf '\357\273\277task main()\n    say(nope)\nend\n' >"$ad05/bad.lsg"
 timeout 60s "$LSGC" "$(hostpath "$ad05/bad.lsg")" --target linux-x64 -o "$(hostpath "$ad05/bad.exe")" >"$ad05/bad.log" 2>&1
 bad_code=$?
-if [ "$bad_code" -eq 1 ] && grep -qF 'line 2, column 9' "$ad05/bad.log"; then
+if [[ "$bad_code" -eq 1 ]] && grep -qF 'line 2, column 9' "$ad05/bad.log"; then
     check "AD05 BOM keeps diagnostic columns unshifted" ok ok
 else
     check "AD05 BOM keeps diagnostic columns unshifted" ok "code=$bad_code $(tr '\n' ' ' <"$ad05/bad.log")"
@@ -1469,7 +1469,7 @@ fi
 printf 'task main()\n    say(1)\n\357\273\277\n    say(2)\nend\n' >"$ad05/mid.lsg"
 timeout 60s "$LSGC" "$(hostpath "$ad05/mid.lsg")" --target linux-x64 -o "$(hostpath "$ad05/mid.exe")" >"$ad05/mid.log" 2>&1
 mid_code=$?
-if [ "$mid_code" -eq 1 ] && grep -qF 'unexpected character' "$ad05/mid.log" && ! grep -qF '#line' "$ad05/mid.log"; then
+if [[ "$mid_code" -eq 1 ]] && grep -qF 'unexpected character' "$ad05/mid.log" && ! grep -qF '#line' "$ad05/mid.log"; then
     check "AD05 rejects a BOM away from the start" ok ok
 else
     check "AD05 rejects a BOM away from the start" ok "code=$mid_code $(tr '\n' ' ' <"$ad05/mid.log")"
@@ -1497,7 +1497,7 @@ lsgc_cli "$(hostpath "$tests/security/sec_ffi_linux.lsg")" --target uefi-x64 -o 
 code=$?
 check "uefi-x64 rejects foreign tasks exit code" 1 "$code"
 check "uefi-x64 rejects foreign tasks message" ok "$(grep -q 'win-x64' "$out/ffi_uefi.log" && echo ok || echo missing)"
-check "uefi-x64 rejects foreign tasks no output" absent "$([ -e "$out/ffi_uefi.efi" ] && echo present || echo absent)"
+check "uefi-x64 rejects foreign tasks no output" absent "$([[ -e "$out/ffi_uefi.efi" ]] && echo present || echo absent)"
 
 echo
 # ---- orphan test guard ----
@@ -1564,7 +1564,7 @@ orphans=0
 while IFS= read -r f; do
     rel="${f#"$tests"/}"
     name="${rel%.lsg}"
-    if [ -n "${referenced_linux[$name]:-}" ] || [ -n "${excluded_linux[$name]:-}" ]; then
+    if [[ -n "${referenced_linux[$name]:-}" ]] || [[ -n "${excluded_linux[$name]:-}" ]]; then
         continue
     fi
     echo "  ORPHAN $rel is not run by this runner and has no exclusion reason"
@@ -1573,7 +1573,7 @@ done < <(find "$tests" -iname '*.lsg' -not -path "$tests/out/*" | sort)
 check "no orphan tests" 0 "$orphans"
 
 echo "result: $pass passed, $fail failed"
-if [ "$fail" -gt 0 ]; then
+if [[ "$fail" -gt 0 ]]; then
     for n in "${failed[@]}"; do echo "  failure: $n"; done
     exit 1
 fi

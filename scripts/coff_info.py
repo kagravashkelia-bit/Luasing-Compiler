@@ -13,7 +13,8 @@ def main():
     if len(sys.argv) != 2:
         print("usage: coff_info.py <file.obj>", file=sys.stderr)
         return 2
-    data = open(sys.argv[1], "rb").read()
+    with open(sys.argv[1], "rb") as handle:  # NOSONAR: local path from the test suite
+        data = handle.read()
     if len(data) < 20:
         print("error=file too short")
         return 1

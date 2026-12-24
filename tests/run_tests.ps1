@@ -906,7 +906,7 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
     Copy-Item 'C:\Program Files\qemu\share\edk2-i386-vars.fd' (Join-Path $out 'edk2-vars.fd') -Force
     $log = Join-Path $out 'uefi_serial.log'
     $port = Get-Random -Minimum 5600 -Maximum 5699
-    $args = @(
+    $qemuArgs = @(
         '-drive', ('if=pflash,format=raw,unit=0,readonly=on,file=' + (Join-Path $out 'edk2-code.fd')),
         '-drive', ('if=pflash,format=raw,unit=1,file=' + (Join-Path $out 'edk2-vars.fd')),
         '-drive', ('file=fat:rw:' + $boot + ',format=raw'),
@@ -918,7 +918,7 @@ if (-not ($efi.Ok -and $efi2.Ok)) {
     # is bounded (about 20 s) and the process tree is killed at the end, so a
     # stuck QEMU cannot keep the job alive or hold its log handles open.
     $qemuDeadline = (Get-Date).AddSeconds(45)
-    $p = Start-Process -FilePath $qemu -PassThru -WindowStyle Hidden -ArgumentList $args
+    $p = Start-Process -FilePath $qemu -PassThru -WindowStyle Hidden -ArgumentList $qemuArgs
     try {
         Start-Sleep -Seconds 10
         # Bound the monitor connection: a QEMU that never opens the monitor

@@ -204,7 +204,7 @@ def main(argv):
     if system not in ("windows", "linux") or arch not in ("x86_64", "arm64"):
         print("unknown system/arch: %s/%s" % (system, arch), file=sys.stderr)
         return 2
-    with open(path, "rb") as handle:
+    with open(path, "rb") as handle:  # NOSONAR: path is the release asset to verify
         data = handle.read()
     if len(data) < 1024:
         fail("asset is too small to be a compiler binary (%d bytes)" % len(data))

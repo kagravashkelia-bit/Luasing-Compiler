@@ -59,9 +59,9 @@ jobs:
           rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
           rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Unit tests
-        run: cargo test --release
+        run: cargo test --release --locked
       - name: Linux test suite
         shell: bash
         env:
@@ -91,9 +91,9 @@ jobs:
           rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
           rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Unit tests
-        run: cargo test --release
+        run: cargo test --release --locked
       - name: Windows test suite
         shell: pwsh
         run: |
@@ -165,7 +165,7 @@ jobs:
           else
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc
           fi
-          cargo build --release --target "$TARGET"
+          cargo build --release --locked --target "$TARGET"
           cp "target/$TARGET/release/lsgc" "$ASSET"
           chmod +x "$ASSET"
           file "$ASSET"
@@ -179,7 +179,7 @@ jobs:
           RUSTFLAGS: -D warnings -C target-feature=+crt-static
         run: |
           rustup target add $env:TARGET
-          cargo build --release --target $env:TARGET
+          cargo build --release --locked --target $env:TARGET
           Copy-Item "target/$($env:TARGET)/release/lsgc.exe" $env:ASSET
       # The asset that ships must be the binary that is inspected and run:
       # verify its imports / static linkage, then execute it where the runner

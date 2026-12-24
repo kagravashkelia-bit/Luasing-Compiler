@@ -33,9 +33,9 @@ jobs:
           rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
           rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Unit tests
-        run: cargo test --release
+        run: cargo test --release --locked
       - name: Linux test suite
         shell: bash
         env:
@@ -65,9 +65,9 @@ jobs:
           rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update
           rustup default ${{ env.RUST_TOOLCHAIN }}
       - name: Build release compiler
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Unit tests
-        run: cargo test --release
+        run: cargo test --release --locked
       # Without QEMU/EDK2 installed the two real UEFI boot checks are reported
       # as SKIP by the script; everything else (including vault and FFI) runs.
       - name: Windows test suite
