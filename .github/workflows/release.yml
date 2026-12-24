@@ -244,35 +244,29 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          sudo apt-get update
-          sudo apt-get install -y msitools
+          dotnet tool install --tool-path "$RUNNER_TEMP/wix" wix --version 5.0.2
           cat > dist/luasing.wxs <<EOF
-          <?xml version="1.0" encoding="utf-8"?>
-          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-            <Product Id="7E2D3B0F-6C4F-4A5E-9D2B-3F1A8C6E4D21"
-                     Name="Luasing Compiler $version"
-                     Language="1033" Version="$version"
-                     Manufacturer="Luasing" UpgradeCode="C2B5F4A1-8D3E-4C6B-A7F9-1E2D3C4B5A69">
-              <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/>
-              <Media Id="1" Cabinet="product.cab" EmbedCab="yes"/>
-              <Directory Id="TARGETDIR" Name="SourceDir">
-                <Directory Id="ProgramFiles64Folder">
-                  <Directory Id="INSTALLFOLDER" Name="Luasing">
-                    <Component Id="LsgiExe" Guid="B4A6C8D0-1E2F-4A5B-8C9D-0E1F2A3B4C5D">
-                      <File Id="LsgiExe" Source="dist/lsgc-$version-windows-x86_64.exe" KeyPath="yes"/>
-                      <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]"
-                                   Permanent="no" Part="last" Action="set" System="yes"/>
-                    </Component>
-                  </Directory>
+          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+            <Package Name="Luasing Compiler $version" Manufacturer="Luasing"
+                     Version="$version" UpgradeCode="c2b5f4a1-8d3e-4c6b-a7f9-1e2d3c4b5a69">
+              <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
+              <MediaTemplate EmbedCab="yes"/>
+              <StandardDirectory Id="ProgramFiles64Folder">
+                <Directory Id="INSTALLFOLDER" Name="Luasing">
+                  <Component Id="LsgiExe" Guid="b4a6c8d0-1e2f-4a5b-8c9d-0e1f2a3b4c5d">
+                    <File Id="LsgiExe" Source="dist/lsgc-$version-windows-x86_64.exe" KeyPath="yes"/>
+                    <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]"
+                                 Permanent="no" Part="last" Action="set" System="yes"/>
+                  </Component>
                 </Directory>
-              </Directory>
+              </StandardDirectory>
               <Feature Id="ProductFeature" Title="Luasing" Level="1">
                 <ComponentRef Id="LsgiExe"/>
               </Feature>
-            </Product>
+            </Package>
           </Wix>
           EOF
-          wixl -a x64 -o "dist/lsgc-$version-windows-x86_64.msi" dist/luasing.wxs
+          "$RUNNER_TEMP/wix/wix" build -arch x64 -o "dist/lsgc-$version-windows-x86_64.msi" dist/luasing.wxs
           sed "s/@VERSION@/$version/g" scripts/install_linux.sh > "dist/lsgc-$version-install.sh"
           chmod +x "dist/lsgc-$version-install.sh"
           ls -l dist
