@@ -950,6 +950,13 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         timeout 15s "$obj/callback" >"$obj/callback.out" 2>"$obj/callback.err"
         check "Z07 callback program exits 0" 0 "$?"
         check_file "Z07 callback output" "$obj/callback.out" 'cb=11105'
+        timeout 60s "$LSGC" "$(hostpath "$tests/modules/ops_callback_use.lsg")" "$(hostpath "$tests/modules/ops_callback.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/ops_callback.o")" >"$obj/ops_callback.log" 2>&1
+        check "AD03 namespaced callback object compiles" 0 "$?"
+        gcc -o "$obj/ops_callback" "$tests/interop/callback_main.c" "$obj/ops_callback.o" 2>"$obj/ops_callback_link.log"
+        check "AD03 namespaced callback C links with the trampoline" 0 "$?"
+        timeout 15s "$obj/ops_callback" >"$obj/ops_callback.out" 2>"$obj/ops_callback.err"
+        check "AD03 namespaced callback program exits 0" 0 "$?"
+        check_file "AD03 namespaced callback output" "$obj/ops_callback.out" 'cb=11105'
         timeout 60s "$LSGC" "$(hostpath "$tests/interop/luasing_main.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/luasing_main.o")" >"$obj/luasing_main.log" 2>&1
         check "Z03 object with Luasing main compiles" 0 "$?"
         check "Z03 object exports C main" ok "$(nm "$obj/luasing_main.o" | grep -q ' T main$' && echo ok || echo missing)"
@@ -1266,6 +1273,15 @@ if [ "$modcode" -eq 0 ]; then
 else
     check_file "modules qualified namespaced enum member output" "$out/.run.out" '1|10|10'
 fi
+timeout 60s "$LSGC" "$(hostpath "$mod/ops_use.lsg")" "$(hostpath "$mod/ops.lsg")" --target linux-x64 -o "$(hostpath "$modout/ops_use.exe")" >"$modout/ops_use.log" 2>&1
+modcode=$?
+check "modules namespaced task as value compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/ops_use.exe"
+    check_file "modules namespaced task as value output" "$out/.run.out" '42|42|4|true'
+else
+    check_file "modules namespaced task as value output" "$out/.run.out" '42|42|4|true'
+fi
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_forward.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_forward.exe")" >"$modout/includes_forward.log" 2>&1
 inc1=$?
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_reverse.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_reverse.exe")" >"$modout/includes_reverse.log" 2>&1
@@ -1342,6 +1358,8 @@ modfail "ambiguous implementation" "is ambiguous because included headers declar
 modfail "ambiguous type" "type 'Vec' is ambiguous because included headers declare it in" vec_ambig_type.lsg vecalpha.lsg vecbeta.lsg
 modfail "cross-namespace type" "expected vecalpha.Vec but got vecbeta.Vec" vec_cross.lsg vecalpha.lsg vecbeta.lsg
 modfail "unknown qualified enum member" "unknown enum value paint.Color.rojo" paint_bad.lsg
+modfail "task value signature mismatch" "expected task(text) -> integer but got task(integer) -> integer" ops_bad_sig.lsg ops.lsg
+modfail "private task as value" 'unknown name `ops` in `ops.secret`' ops_private.lsg ops.lsg
 modfail "duplicate input file" "passed more than once" main.lsg main.lsg math3d.lsg
 
 # ---- repository examples ----
@@ -1418,6 +1436,8 @@ direct_linux=(
     modules/vec_main modules/vec_typealias modules/vec_unique
     modules/vecalpha modules/vecbeta
     modules/paint_use modules/paint_bad
+    modules/ops modules/ops_use modules/ops_bad_sig modules/ops_private
+    modules/ops_callback modules/ops_callback_use
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done

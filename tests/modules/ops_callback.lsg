@@ -1,0 +1,10 @@
+include "ops_callback.lsgh"
+
+task cb(a: integer, x: real, mut out: integer) -> integer
+    out = a + 100
+    make bonus: integer = 0
+    when x == 1.5
+        bonus = 1
+    end
+    give a + a + bonus
+end

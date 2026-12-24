@@ -1,0 +1,9 @@
+include "ops.lsgh"
+
+task twice(x: integer) -> integer
+    give x * 2
+end
+
+task secret(x: integer) -> integer
+    give x + 1
+end

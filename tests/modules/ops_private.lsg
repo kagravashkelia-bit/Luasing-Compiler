@@ -1,0 +1,6 @@
+include "ops.lsgh"
+
+task main()
+    make f: task(integer) -> integer = ops.secret
+    say(f(21))
+end

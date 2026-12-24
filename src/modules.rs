@@ -493,6 +493,26 @@ fn resolve_unit(
         map.entry(raw.to_string()).or_default().push((label, target));
     };
 
+    // AD03: a namespaced task is also a value. Its value name resolves to the
+    // same symbol as a call, using the same qualified/unqualified precedence:
+    // a local implementation wins, then a unique header declaration, and two
+    // headers declaring the same name stay ambiguous.
+    for (raw, target) in &local_names {
+        add_candidate(raw, raw.clone(), target.clone(), &mut candidates);
+    }
+    for (ns, name, _) in &decls {
+        if local_names.contains_key(name) {
+            continue;
+        }
+        add_candidate(
+            name,
+            symbol_label(ns, name),
+            public_symbol(ns, name),
+            &mut candidates,
+        );
+    }
+    value_qualified.extend(qualified.iter().map(|(k, v)| (k.clone(), v.clone())));
+
     for (raw, namespaces) in &const_namespaces {
         if !local_const_names.contains(raw) {
             for ns in namespaces {

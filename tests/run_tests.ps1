@@ -1161,7 +1161,8 @@ $modtypecases = @(
     @{ Name = 'unique unqualified type'; Files = @('vec_unique.lsg', 'vecalpha.lsg'); Out = @('7', '0') },
     @{ Name = 'include alias type'; Files = @('vec_alias.lsg', 'vecalpha.lsg'); Out = @('7', '7') },
     @{ Name = 'global and namespaced homonymous types'; Files = @('vec_global_main.lsg', 'vecalpha.lsg'); Out = @('5', '100', '7') },
-    @{ Name = 'qualified namespaced enum member'; Files = @('paint_use.lsg'); Out = @('1', '10', '10') }
+    @{ Name = 'qualified namespaced enum member'; Files = @('paint_use.lsg'); Out = @('1', '10', '10') },
+    @{ Name = 'namespaced task as value'; Files = @('ops_use.lsg', 'ops.lsg'); Out = @('42', '42', '4', 'true') }
 )
 foreach ($case in $modtypecases) {
     $dst = Join-Path $modout (($case.Name -replace ' ', '_') + '.exe')
@@ -1234,6 +1235,8 @@ $modnegs = @(
     @{ Name = 'ambiguous type'; Files = @('vec_ambig_type.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Message = "type 'Vec' is ambiguous because included headers declare it in" };
     @{ Name = 'cross-namespace type'; Files = @('vec_cross.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Message = 'expected vecalpha.Vec but got vecbeta.Vec' };
     @{ Name = 'unknown qualified enum member'; Files = @('paint_bad.lsg'); Message = 'unknown enum value paint.Color.rojo' };
+    @{ Name = 'task value signature mismatch'; Files = @('ops_bad_sig.lsg', 'ops.lsg'); Message = 'expected task(text) -> integer but got task(integer) -> integer' };
+    @{ Name = 'private task as value'; Files = @('ops_private.lsg', 'ops.lsg'); Message = 'unknown name `ops` in `ops.secret`' };
     @{ Name = 'duplicate input file'; Files = @('main.lsg', 'main.lsg', 'math3d.lsg'); Message = 'passed more than once' }
 )
 foreach ($case in $modnegs) {
@@ -1276,6 +1279,33 @@ if ($cbcc -and $cbc.Ok) {
     }
 } else {
     Skip 'Z07 callback link and run (win-x64)' 'no C compiler (gcc/clang) found on this machine'
+}
+
+# ---- AD03: a namespaced library task crosses the C boundary as a callback ----
+Write-Host '== namespaced task callback (win-x64) =='
+$opsCbObj = Join-Path $out 'ops_callback.obj'
+$opsCbArgs = ((QuoteArg (Join-Path $mod 'ops_callback_use.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'ops_callback.lsg')) + ' --target win-x64 --emit-object -o ' + (QuoteArg $opsCbObj))
+$opsCbBuild = RunProcess $lsgc $opsCbArgs 60000
+Check 'AD03 namespaced callback object compiles (win-x64)' ($opsCbBuild.Code -eq 0) ("code=" + $opsCbBuild.Code + " " + (($opsCbBuild.Out + $opsCbBuild.Err) -replace '\s+', ' '))
+if ($cbcc -and $opsCbBuild.Code -eq 0) {
+    $opsCbExe = Join-Path $out 'ops_callback.exe'
+    Remove-Item $opsCbExe -Force -ErrorAction SilentlyContinue
+    & $cbcc (Join-Path $tests 'interop/callback_main.c') $opsCbObj -o $opsCbExe 2>&1 | Out-Null
+    Check 'AD03 namespaced callback links with the trampoline (win-x64)' ($LASTEXITCODE -eq 0) ("gcc exit=" + $LASTEXITCODE)
+    if (Test-Path $opsCbExe) {
+        $opsCbRun = RunExe $opsCbExe
+        Check 'AD03 namespaced callback program exits 0 (win-x64)' ($opsCbRun.Code -eq 0) ("code=" + $opsCbRun.Code + " " + $opsCbRun.Text)
+        CheckLines 'AD03 namespaced callback output (win-x64)' $opsCbRun.Out @('cb=11105')
+    } else {
+        Check 'AD03 namespaced callback program exits 0 (win-x64)' $false 'executable not created'
+        CheckLines 'AD03 namespaced callback output (win-x64)' '' @('cb=11105')
+    }
+} elseif (-not $cbcc) {
+    Skip 'AD03 namespaced callback link and run (win-x64)' 'no C compiler (gcc/clang) found on this machine'
+} else {
+    Check 'AD03 namespaced callback links with the trampoline (win-x64)' $false 'object did not compile'
+    Check 'AD03 namespaced callback program exits 0 (win-x64)' $false 'object did not compile'
+    CheckLines 'AD03 namespaced callback output (win-x64)' '' @('cb=11105')
 }
 
 # ---- Windows interop example: C, NASM assembly and C++ (Z06) ----
@@ -1385,6 +1415,8 @@ $directWin = @(
     'modules/vec_global_main', 'modules/vec_main', 'modules/vec_unique', 'modules/vec_alias',
     'modules/vec_typealias',
     'modules/paint_use', 'modules/paint_bad',
+    'modules/ops', 'modules/ops_use', 'modules/ops_bad_sig', 'modules/ops_private',
+    'modules/ops_callback', 'modules/ops_callback_use',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}

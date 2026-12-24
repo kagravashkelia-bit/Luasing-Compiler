@@ -1,0 +1,6 @@
+include "ops.lsgh"
+
+task main()
+    make f: task(text) -> integer = ops.twice
+    say(f("x"))
+end

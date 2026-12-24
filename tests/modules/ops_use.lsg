@@ -1,0 +1,15 @@
+include "ops.lsgh"
+
+task apply(f: task(integer) -> integer, n: integer) -> integer
+    give f(n)
+end
+
+task main()
+    make f: task(integer) -> integer = ops.twice
+    make g: task(integer) -> integer = twice
+    make empty: task(integer) -> integer = null
+    say(f(21))
+    say(g(21))
+    say(apply(twice, 2))
+    say(empty == null)
+end

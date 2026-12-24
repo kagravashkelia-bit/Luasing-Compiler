@@ -1,0 +1,9 @@
+include "ops_callback.lsgh"
+
+foreign task c_apply(f: task(integer, real, mut integer) -> integer, a: integer, x: real, out: pointer[integer]) -> integer
+
+export task run_callback() -> integer
+    make out: integer = 0
+    make r: integer = c_apply(ops.cb, 5, 1.5, &out)
+    give r * 1000 + out
+end
