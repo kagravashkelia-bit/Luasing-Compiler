@@ -20,6 +20,7 @@ otherwise. Standard library only: no third-party modules.
 
 import struct
 import sys
+from pathlib import Path
 
 # DLLs a crt-static MSVC build of lsgc is allowed to import. Anything else
 # (and in particular any CRT redistributable) fails the check.
@@ -200,11 +201,15 @@ def main(argv):
         print(__doc__.strip().splitlines()[0], file=sys.stderr)
         print("usage: verify_asset.py <asset> <windows|linux> <x86_64|arm64>", file=sys.stderr)
         return 2
-    path, system, arch = argv[1], argv[2], argv[3]
+    system, arch = argv[2], argv[3]
     if system not in ("windows", "linux") or arch not in ("x86_64", "arm64"):
         print("unknown system/arch: %s/%s" % (system, arch), file=sys.stderr)
         return 2
-    with open(path, "rb") as handle:  # NOSONAR: path is the release asset to verify
+    path = Path(argv[1]).resolve()
+    if not path.is_file():
+        print("not a readable file: %s" % argv[1], file=sys.stderr)
+        return 2
+    with open(path, "rb") as handle:
         data = handle.read()
     if len(data) < 1024:
         fail("asset is too small to be a compiler binary (%d bytes)" % len(data))

@@ -7,13 +7,18 @@ the external / static / undefined symbol names.
 """
 import struct
 import sys
+from pathlib import Path
 
 
 def main():
     if len(sys.argv) != 2:
         print("usage: coff_info.py <file.obj>", file=sys.stderr)
         return 2
-    with open(sys.argv[1], "rb") as handle:  # NOSONAR: local path from the test suite
+    path = Path(sys.argv[1]).resolve()
+    if not path.is_file():
+        print("error=not a file", file=sys.stderr)
+        return 1
+    with open(path, "rb") as handle:
         data = handle.read()
     if len(data) < 20:
         print("error=file too short")
