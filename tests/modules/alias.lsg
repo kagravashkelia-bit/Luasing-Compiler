@@ -1,0 +1,6 @@
+include "math3d.lsgh" as m3
+
+task main()
+    say(m3.scale(5))
+    say(scale(6))
+end

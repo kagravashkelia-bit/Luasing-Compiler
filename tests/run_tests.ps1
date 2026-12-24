@@ -1139,6 +1139,34 @@ if ($r.Code -eq 0) {
 } else {
     CheckLines 'modules unique unqualified call output' '' @('12')
 }
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'alias.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'math3d.lsg')) + ' -o ' + (QuoteArg (Join-Path $modout 'alias.exe')))) 60000
+Check 'modules include alias compiles' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe (Join-Path $modout 'alias.exe')
+    CheckLines 'modules include alias output' $rr.Out @('15', '18')
+} else {
+    CheckLines 'modules include alias output' '' @('15', '18')
+}
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'local_override.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'math3d.lsg')) + ' -o ' + (QuoteArg (Join-Path $modout 'local_override.exe')))) 60000
+Check 'modules local definition compiles' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe (Join-Path $modout 'local_override.exe')
+    CheckLines 'modules local definition output' $rr.Out @('50', '15')
+} else {
+    CheckLines 'modules local definition output' '' @('50', '15')
+}
+$modinc1 = Join-Path $modout 'includes_forward.exe'
+$modinc2 = Join-Path $modout 'includes_reverse.exe'
+$r1 = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'includes_forward.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'alpha.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'beta.lsg')) + ' -o ' + (QuoteArg $modinc1))) 60000
+$r2 = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'includes_reverse.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'alpha.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'beta.lsg')) + ' -o ' + (QuoteArg $modinc2))) 60000
+Check 'modules include order compiles' (($r1.Code -eq 0) -and ($r2.Code -eq 0)) (("forward=" + $r1.Code + " " + (($r1.Out + $r1.Err) -replace '\s+', ' ')) + " reverse=" + $r2.Code + " " + (($r2.Out + $r2.Err) -replace '\s+', ' '))
+if (($r1.Code -eq 0) -and ($r2.Code -eq 0)) {
+    $o1 = (RunExe $modinc1).Out
+    $o2 = (RunExe $modinc2).Out
+    CheckLines 'modules include order output' ($o1 + "`n" + $o2) @('2', '3', '2', '3')
+} else {
+    CheckLines 'modules include order output' '' @('2', '3', '2', '3')
+}
 $r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'counter_main.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'counter.lsg')) + ' -o ' + (QuoteArg (Join-Path $modout 'counter.exe')))) 60000
 Check 'modules shared named global compiles' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
 if ($r.Code -eq 0) {
@@ -1322,8 +1350,9 @@ $directWin = @(
     'security/baremetal_time', 'security/baremetal_arg', 'security/baremetal_vault',
     'security/baremetal_heap', 'security/baremetal_arena', 'security/baremetal_dll',
     'include/main', 'include/bad_main',
-    'modules/alpha', 'modules/beta', 'modules/counter', 'modules/counter_main',
-    'modules/double', 'modules/main', 'modules/math3d', 'modules/plain',
+    'modules/alias', 'modules/alpha', 'modules/beta', 'modules/counter', 'modules/counter_main',
+    'modules/double', 'modules/includes_forward', 'modules/includes_reverse',
+    'modules/local_override', 'modules/main', 'modules/math3d', 'modules/plain',
     'modules/plain_main', 'modules/unique', 'modules/two_main',
     'modules/neg_ambiguous', 'modules/neg_body', 'modules/neg_ns_impl', 'modules/neg_impl_ambiguous',
     'modules/neg_cycle', 'modules/neg_dup_a', 'modules/neg_dup_b', 'modules/neg_missing',

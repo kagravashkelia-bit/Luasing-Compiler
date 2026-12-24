@@ -298,6 +298,12 @@ allowed pure builtins and the difference with `uefi-x64` are in
   included header declares it). Declarations must have exactly one matching
   implementation, signatures must agree, private tasks cannot be accessed
   through the namespace, and the linked program has exactly one `main`.
+  `include "name.lsgh" as short` gives that header's namespace a second
+  qualifier (`short.task`). An unqualified mention that matches more than one
+  included declaration is rejected and lists the candidates; qualify it with a
+  namespace or alias. A definition local to the program's own file takes
+  precedence over an imported unqualified name, while the qualified form still
+  reaches the library.
 
 Old keywords (`fn`, `return`, `if`, `else`, `loop`, `var`, `variable`,
 `function`) and foreign type names are rejected: in statement or type
@@ -1489,7 +1495,8 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
   check order-independent and double-include linking, object emission, and
   reject missing or duplicate implementations, signature mismatches, private
   namespace access, include cycles, task bodies in namespaced headers, zero or
-  multiple `main` tasks, ambiguous unqualified calls, and duplicate inputs.
+  multiple `main` tasks, ambiguous unqualified calls, duplicate inputs, include
+  aliases, local definitions that shadow imports, and include-order stability.
 - `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
   (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
   are compiled, linked and run by the suites.

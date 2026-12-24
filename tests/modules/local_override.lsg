@@ -1,0 +1,10 @@
+include "math3d.lsgh"
+
+task scale(x: integer) -> integer
+    give x * 10
+end
+
+task main()
+    say(scale(5))
+    say(math3d.scale(5))
+end

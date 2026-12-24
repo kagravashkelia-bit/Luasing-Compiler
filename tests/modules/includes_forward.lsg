@@ -1,0 +1,7 @@
+include "alpha.lsgh"
+include "beta.lsgh"
+
+task main()
+    say(alpha.init(1))
+    say(beta.init(1))
+end

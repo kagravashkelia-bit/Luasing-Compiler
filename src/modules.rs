@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use crate::ast::*;
 use crate::diag::{format_error, Span};
 use crate::include;
-use crate::lexer;
+use crate::lexer::{self, TokenKind};
 use crate::parser;
 
 struct Unit {
     source: String,
     program: Program,
+    aliases: Vec<include::IncludeAlias>,
     index: usize,
     offset: usize,
 }
@@ -30,18 +31,20 @@ pub fn prepare(paths: &[PathBuf]) -> Result<(Program, String), String> {
     }
     let mut units = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
-        let source = include::expand_file(path)?;
+        let (source, aliases) = include::expand_file_with_aliases(path)?;
         let tokens = lexer::lex(&source)?;
         let program = parser::parse(tokens, &source)?;
         units.push(Unit {
             source,
             program,
+            aliases,
             index,
             offset: 0,
         });
     }
     let has_namespaces = units.iter().any(|u| {
-        u.program.functions.iter().any(|f| f.namespace.is_some())
+        !u.aliases.is_empty()
+            || u.program.functions.iter().any(|f| f.namespace.is_some())
             || u.program.consts.iter().any(|c| c.namespace.is_some())
             || u.program
                 .globals
@@ -309,44 +312,57 @@ fn resolve_unit(
     let mut mangled_publics: HashMap<String, (String, String)> = HashMap::new();
     let mut private_names: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // A definition in the program's own unit wins over an imported name. The
+    // separate library implementation still supplies the declared symbol, so
+    // the local task is left private instead of being treated as its body.
+    let unit_has_main = unit
+        .program
+        .functions
+        .iter()
+        .any(|f| !f.declared && !f.from_prelude && f.name == "main");
     for f in &mut unit.program.functions {
         if f.from_prelude || f.declared {
             continue;
         }
-        if let Some(namespaces) = public_for.get(&f.name) {
-            if namespaces.len() > 1 {
-                return Err(format_error(
-                    &unit.source,
-                    f.span,
-                    &format!(
-                        "task '{}' is ambiguous because included headers declare it in: {}",
-                        f.name,
-                        namespaces
-                            .iter()
-                            .map(|ns| symbol_label(ns, &f.name))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                ));
+        let consumer_local = unit_has_main
+            && f.name != "main"
+            && has_unqualified_call(&unit.source, &f.name);
+        if !consumer_local {
+            if let Some(namespaces) = public_for.get(&f.name) {
+                if namespaces.len() > 1 {
+                    return Err(format_error(
+                        &unit.source,
+                        f.span,
+                        &format!(
+                            "task '{}' is ambiguous because included headers declare it in: {}",
+                            f.name,
+                            namespaces
+                                .iter()
+                                .map(|ns| symbol_label(ns, &f.name))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                }
             }
-        }
-        if let Some(namespaces) = public_for.get(&f.name) {
-            if let [ns] = namespaces.as_slice() {
-                let name = f.name.clone();
-                let key = (ns.clone(), name.clone());
-                let mangled = public_names
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_else(|| public_symbol(ns, &name));
-                f.name = mangled.clone();
-                f.namespace = if ns.is_empty() {
-                    None
-                } else {
-                    Some(ns.clone())
-                };
-                local_names.insert(name.clone(), mangled.clone());
-                mangled_publics.insert(mangled, key);
-                continue;
+            if let Some(namespaces) = public_for.get(&f.name) {
+                if let [ns] = namespaces.as_slice() {
+                    let name = f.name.clone();
+                    let key = (ns.clone(), name.clone());
+                    let mangled = public_names
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| public_symbol(ns, &name));
+                    f.name = mangled.clone();
+                    f.namespace = if ns.is_empty() {
+                        None
+                    } else {
+                        Some(ns.clone())
+                    };
+                    local_names.insert(name.clone(), mangled.clone());
+                    mangled_publics.insert(mangled, key);
+                    continue;
+                }
             }
         }
         {
@@ -429,6 +445,16 @@ fn resolve_unit(
             qualified.insert(format!("{ns}.{name}"), format!("{ns}__{name}"));
         }
     }
+    for alias in &unit.aliases {
+        for (ns, name, _) in &decls {
+            if ns == &alias.namespace {
+                qualified.insert(
+                    format!("{}.{}", alias.name, name),
+                    public_symbol(ns, name),
+                );
+            }
+        }
+    }
     let unique_decl: HashMap<String, Vec<String>> = {
         let mut map: HashMap<String, Vec<String>> = HashMap::new();
         for (ns, name, _) in &decls {
@@ -477,11 +503,27 @@ fn resolve_unit(
         for ns in namespaces {
             value_qualified.insert(format!("{ns}.{raw}"), format!("{ns}__{raw}"));
         }
+        for alias in &unit.aliases {
+            if namespaces.iter().any(|ns| ns == &alias.namespace) {
+                value_qualified.insert(
+                    format!("{}.{}", alias.name, raw),
+                    format!("{}__{}", alias.namespace, raw),
+                );
+            }
+        }
     }
     for (raw, namespaces) in &global_for {
         for ns in namespaces {
             if !ns.is_empty() {
                 value_qualified.insert(format!("{ns}.{raw}"), format!("{ns}__{raw}"));
+            }
+        }
+        for alias in &unit.aliases {
+            if namespaces.iter().any(|ns| ns == &alias.namespace) {
+                value_qualified.insert(
+                    format!("{}.{}", alias.name, raw),
+                    public_symbol(&alias.namespace, raw),
+                );
             }
         }
         if let Some(target) = defined_globals.get(raw) {
@@ -547,6 +589,40 @@ fn resolve_unit(
         let _ = &private_names;
     }
     Ok(())
+}
+
+/// True when the source calls `name(...)` without a namespace qualifier.
+/// A declaration or definition header (`task name(`) is not a call.
+fn has_unqualified_call(source: &str, name: &str) -> bool {
+    let Ok(tokens) = lexer::lex(source) else {
+        return false;
+    };
+    for (index, token) in tokens.iter().enumerate() {
+        let TokenKind::Ident(word) = &token.kind else {
+            continue;
+        };
+        if word != name {
+            continue;
+        }
+        if !matches!(
+            tokens.get(index + 1).map(|t| &t.kind),
+            Some(TokenKind::LParen)
+        ) {
+            continue;
+        }
+        let previous = index
+            .checked_sub(1)
+            .and_then(|before| tokens.get(before))
+            .map(|t| &t.kind);
+        if matches!(previous, Some(TokenKind::Dot)) {
+            continue;
+        }
+        if matches!(previous, Some(TokenKind::Fn)) {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 fn symbol_label(namespace: &str, name: &str) -> String {

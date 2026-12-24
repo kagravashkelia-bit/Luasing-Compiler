@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! include "relative/path.lsgh"
+//! include "relative/path.lsgh" as alias
 //! ```
 //!
 //! Paths are resolved relative to the directory of the *including* file and
@@ -16,7 +17,7 @@
 //! lexer ignores them, and `diag::format_error` uses them to report original
 //! file names and line numbers.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::diag::{format_error, Span};
@@ -32,6 +33,15 @@ struct Directive {
     line: usize,
     path: String,
     path_span: Span,
+    alias: Option<String>,
+    alias_span: Span,
+}
+
+/// An `include "x.lsgh" as alias` directive: `alias` becomes another name for
+/// the header's namespace in this translation unit.
+pub struct IncludeAlias {
+    pub name: String,
+    pub namespace: String,
 }
 
 struct Expander {
@@ -39,6 +49,7 @@ struct Expander {
     /// Headers currently being expanded; a repeat here is a cycle, while a
     /// repeat in `seen` after the header closed is just a diamond.
     active: HashSet<PathBuf>,
+    aliases: HashMap<String, String>,
     files: usize,
     root_dir: PathBuf,
 }
@@ -48,6 +59,12 @@ struct Expander {
 /// The returned text may contain generated `#line` comments; the compiler's
 /// diagnostics understand them, and the lexer treats them as normal comments.
 pub fn expand_file(input: &Path) -> Result<String, String> {
+    expand_file_with_aliases(input).map(|(source, _)| source)
+}
+
+/// Like [`expand_file`], additionally returning the namespace aliases declared
+/// with `include "x.lsgh" as alias`.
+pub fn expand_file_with_aliases(input: &Path) -> Result<(String, Vec<IncludeAlias>), String> {
     let canonical = std::fs::canonicalize(input)
         .map_err(|e| format!("could not read {}: {e}", input.display()))?;
     if canonical.is_dir() {
@@ -64,6 +81,7 @@ pub fn expand_file(input: &Path) -> Result<String, String> {
     let mut expander = Expander {
         seen: HashSet::new(),
         active: HashSet::new(),
+        aliases: HashMap::new(),
         files: 1,
         root_dir,
     };
@@ -71,7 +89,12 @@ pub fn expand_file(input: &Path) -> Result<String, String> {
     expander.active.insert(canonical.clone());
     let mut out = String::new();
     expander.expand_into(&canonical, &source, 0, &mut out)?;
-    Ok(out)
+    let aliases = expander
+        .aliases
+        .into_iter()
+        .map(|(name, namespace)| IncludeAlias { name, namespace })
+        .collect();
+    Ok((out, aliases))
 }
 
 impl Expander {
@@ -154,27 +177,51 @@ impl Expander {
             if at_line_start {
                 if let TokenKind::Ident(name) = &token.kind {
                     if name == "include" {
-                        // Recognise `include "x"` only when it is the whole
-                        // line; `include` used as an identifier elsewhere is
-                        // left alone.
+                        // Recognise `include "x"` or `include "x" as alias`
+                        // only when it is the whole line; `include` used as an
+                        // identifier elsewhere is left alone.
                         let path = match tokens.get(i + 1).map(|t| &t.kind) {
-                            Some(TokenKind::Str(path))
-                                if matches!(
-                                    tokens.get(i + 2).map(|t| &t.kind),
-                                    Some(TokenKind::Newline) | Some(TokenKind::Eof) | None
-                                ) =>
-                            {
-                                path.clone()
-                            }
+                            Some(TokenKind::Str(path)) => path.clone(),
                             _ => {
                                 return Err(format_at(
                                     source,
                                     display,
                                     token.span,
-                                    "an include directive is written `include \"file.lsgh\"` on its own line",
+                                    "an include directive is written `include \"file.lsgh\"` or `include \"file.lsgh\" as alias` on its own line",
                                 ));
                             }
                         };
+                        let mut alias = None;
+                        let mut alias_span = token.span;
+                        let mut end_index = i + 2;
+                        if matches!(tokens.get(i + 2).map(|t| &t.kind), Some(TokenKind::As)) {
+                            match tokens.get(i + 3).map(|t| (&t.kind, t.span)) {
+                                Some((TokenKind::Ident(name), span)) => {
+                                    alias = Some(name.clone());
+                                    alias_span = span;
+                                    end_index = i + 4;
+                                }
+                                _ => {
+                                    return Err(format_at(
+                                        source,
+                                        display,
+                                        token.span,
+                                        "an include alias must be an identifier after `as`",
+                                    ));
+                                }
+                            }
+                        }
+                        if !matches!(
+                            tokens.get(end_index).map(|t| &t.kind),
+                            Some(TokenKind::Newline) | Some(TokenKind::Eof) | None
+                        ) {
+                            return Err(format_at(
+                                source,
+                                display,
+                                token.span,
+                                "an include directive is written `include \"file.lsgh\"` or `include \"file.lsgh\" as alias` on its own line",
+                            ));
+                        }
                         let line = line_number(source, token.span.start);
                         let line_start = source[..token.span.start]
                             .rfind('\n')
@@ -199,8 +246,10 @@ impl Expander {
                             line,
                             path,
                             path_span: path_token.span,
+                            alias,
+                            alias_span,
                         });
-                        i += 3;
+                        i = end_index + 1;
                         at_line_start = true;
                         continue;
                     }
@@ -270,9 +319,39 @@ impl Expander {
                 directive.path
             )));
         }
+        let header = match crate::read_source_limited(&canonical) {
+            Ok(header) => header,
+            Err(e) => {
+                return Err(fail(format!("could not read included header: {e}")));
+            }
+        };
+        if let Some(alias) = &directive.alias {
+            let Some(namespace) = header_namespace(&header) else {
+                return Err(format_at(
+                    source,
+                    display,
+                    directive.alias_span,
+                    "an include alias requires a header with a namespace",
+                ));
+            };
+            if let Some(existing) = self.aliases.get(alias) {
+                if existing != &namespace {
+                    return Err(format_at(
+                        source,
+                        display,
+                        directive.alias_span,
+                        &format!(
+                            "include alias '{alias}' is already used for namespace '{existing}'"
+                        ),
+                    ));
+                }
+            } else {
+                self.aliases.insert(alias.clone(), namespace);
+            }
+        }
         if !self.seen.insert(canonical.clone()) {
             // Include-once: a diamond after the header closed yields no new
-            // text.
+            // text, but its alias is still available in this unit.
             return Ok(());
         }
         if self.files >= MAX_INCLUDE_FILES {
@@ -282,13 +361,6 @@ impl Expander {
             )));
         }
         self.files += 1;
-        let header = match crate::read_source_limited(&canonical) {
-            Ok(header) => header,
-            Err(e) => {
-                self.seen.remove(&canonical);
-                return Err(fail(format!("could not read included header: {e}")));
-            }
-        };
         self.active.insert(canonical.clone());
         let result = self.expand_into(&canonical, &header, depth + 1, out);
         self.active.remove(&canonical);
@@ -322,6 +394,21 @@ fn format_at(source: &str, display: &str, span: Span, message: &str) -> String {
         Span::new(span.start + offset, span.end + offset),
         message,
     )
+}
+
+/// The namespace named by the first real declaration of a header, if any.
+fn header_namespace(source: &str) -> Option<String> {
+    let tokens = lex(source).ok()?;
+    let mut names = tokens
+        .iter()
+        .filter(|token| !matches!(token.kind, TokenKind::Newline | TokenKind::Eof));
+    match names.next()?.kind {
+        TokenKind::Ident(ref word) if word == "namespace" => match names.next()?.kind {
+            TokenKind::Ident(ref name) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// True when the first real top-level declaration of a header is `namespace`.

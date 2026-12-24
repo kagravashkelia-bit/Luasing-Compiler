@@ -1194,6 +1194,36 @@ if [ "$modcode" -eq 0 ]; then
 else
     check_file "modules unique unqualified call output" "$out/.run.out" '12'
 fi
+timeout 60s "$LSGC" "$(hostpath "$mod/alias.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/alias.exe")" >"$modout/alias.log" 2>&1
+modcode=$?
+check "modules include alias compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/alias.exe"
+    check_file "modules include alias output" "$out/.run.out" '15|18'
+else
+    check_file "modules include alias output" "$out/.run.out" '15|18'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/local_override.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/local_override.exe")" >"$modout/local_override.log" 2>&1
+modcode=$?
+check "modules local definition compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/local_override.exe"
+    check_file "modules local definition output" "$out/.run.out" '50|15'
+else
+    check_file "modules local definition output" "$out/.run.out" '50|15'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/includes_forward.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_forward.exe")" >"$modout/includes_forward.log" 2>&1
+inc1=$?
+timeout 60s "$LSGC" "$(hostpath "$mod/includes_reverse.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_reverse.exe")" >"$modout/includes_reverse.log" 2>&1
+inc2=$?
+check "modules include order compiles" 0 "$inc1 $inc2"
+if [ "$inc1" -eq 0 ] && [ "$inc2" -eq 0 ]; then
+    run_capture "$modout/includes_forward.exe"; o1="$run_out"
+    run_capture "$modout/includes_reverse.exe"; o2="$run_out"
+    check "modules include order output" '2|3|2|3' "$o1|$o2"
+else
+    check "modules include order output" '2|3|2|3' ''
+fi
 timeout 60s "$LSGC" "$(hostpath "$mod/counter_main.lsg")" "$(hostpath "$mod/counter.lsg")" --target linux-x64 -o "$(hostpath "$modout/counter.exe")" >"$modout/counter.log" 2>&1
 modcode=$?
 check "modules shared named global compiles" 0 "$modcode"
@@ -1319,8 +1349,9 @@ direct_linux=(
     security/baremetal_time security/baremetal_arg security/baremetal_vault
     security/baremetal_heap security/baremetal_arena security/baremetal_dll
     include/main include/bad_main
-    modules/alpha modules/beta modules/counter modules/counter_main modules/double
-    modules/main modules/math3d modules/plain modules/plain_main
+    modules/alias modules/alpha modules/beta modules/counter modules/counter_main
+    modules/double modules/includes_forward modules/includes_reverse
+    modules/local_override modules/main modules/math3d modules/plain modules/plain_main
     modules/unique modules/two_main modules/neg_ambiguous modules/neg_body modules/neg_ns_impl
     modules/neg_impl_ambiguous
     modules/neg_cycle modules/neg_dup_a modules/neg_dup_b modules/neg_missing
