@@ -225,7 +225,7 @@ jobs:
           $version = "${{ env.VERSION }}"
           $asset = "${{ env.ASSET }}"
           $msi = "lsgc-$version-windows-x86_64.msi"
-          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2
+          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.1
           @"
           <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
             <Package Name="Luasing Compiler $version" Manufacturer="Luasing"
