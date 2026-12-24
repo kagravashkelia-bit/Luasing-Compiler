@@ -1,0 +1,10 @@
+# AA04: opt-in heap. `heap <bytes>` declares the region: the object exports
+# `luasing_heap` (global, in .bss, size = declared bytes) for the linker
+# script to place, and malloc/calloc/realloc/free become available.
+heap 65536
+
+export task kernel_main(boot: pointer) -> nothing
+    make p: pointer = malloc(64)
+    mem_set(p, 7, 64)
+    free(p)
+end

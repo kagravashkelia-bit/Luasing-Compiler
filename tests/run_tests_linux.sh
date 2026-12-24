@@ -423,6 +423,7 @@ declare -A rejects=(
     [sec_fixed_boundary]='fixed-width integer cannot cross the C ABI v1 boundary'
     [sec_hosted_mmio]='only the baremetal-x64 target allows'
     [sec_hosted_port]='only the baremetal-x64 target allows'
+    [sec_hosted_heapdecl]='only valid on baremetal-x64'
     [sec_foreign_nodll]='`foreign task` without a DLL resolves through the system linker'
     [sec_export_record]='a record or array cannot cross the C ABI boundary by value'
     [sec_export_callback]='a task-pointer cannot cross from C into an exported task'
@@ -1050,6 +1051,35 @@ else
     echo "  SKIP AA03 disassembly checks (objdump not installed; CI runs them)"
 fi
 
+# ---- baremetal runtime: heap opt-in and traps (AA04) ----
+echo '== baremetal runtime (AA04) =='
+if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
+    timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_heap.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/heap.o")" >"$bm/heap.log" 2>&1
+    check "AA04 heap-declared kernel compiles" 0 "$?"
+    if [ -f "$bm/heap.o" ]; then
+        check "AA04 luasing_heap is a global object of the declared size" ok "$(readelf -s "$bm/heap.o" | grep -qE '65536 OBJECT  GLOBAL .* luasing_heap$' && echo ok || echo missing)"
+        check "AA04 heap kernel carries the allocator" ok "$(nm "$bm/heap.o" | grep -q ' t __rt_heap_alloc$' && echo ok || echo missing)"
+    else
+        check "AA04 luasing_heap is a global object of the declared size" ok missing
+        check "AA04 heap kernel carries the allocator" ok missing
+    fi
+    timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_trap.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/trap.o")" >"$bm/trap.log" 2>&1
+    check "AA04 trap-hook kernel compiles" 0 "$?"
+    if [ -f "$bm/trap.o" ]; then
+        check "AA04 trap hook is an undefined external symbol" ok "$(nm "$bm/trap.o" | grep -q ' U luasing_trap$' && echo ok || echo missing)"
+        if command -v objdump >/dev/null 2>&1; then
+            dis="$(objdump -dr "$bm/trap.o" 2>/dev/null)"
+            check "AA04 trap with hook calls luasing_trap" ok "$(printf '%s' "$dis" | grep -A5 '<__rt_trap>:' | grep -q 'R_X86_64_PLT32.*luasing_trap' && echo ok || echo missing)"
+            check "AA04 trap still halts after the hook" ok "$(printf '%s' "$dis" | grep -A8 '<__rt_trap>:' | grep -q '\bcli\b' && printf '%s' "$dis" | grep -A8 '<__rt_trap>:' | grep -q '\bhlt\b' && echo ok || echo missing)"
+            if [ -f "$bm/kernel.o" ]; then
+                dis2="$(objdump -d "$bm/kernel.o" 2>/dev/null)"
+                check "AA04 trap without hook halts (cli; hlt)" ok "$(printf '%s' "$dis2" | grep -A6 '<__rt_trap>:' | grep -q '\bcli\b' && printf '%s' "$dis2" | grep -A6 '<__rt_trap>:' | grep -q '\bhlt\b' && echo ok || echo missing)"
+                check "AA04 trap without hook never calls luasing_trap" ok "$(printf '%s' "$dis2" | grep -q 'luasing_trap' && echo missing || echo ok)"
+            fi
+        fi
+    fi
+fi
+
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
 if compile "$root/examples/hola.lsg" "$out/hola"; then
@@ -1106,7 +1136,7 @@ direct_linux=(
     syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
     interop/obj_exports interop/obj_empty interop/obj_foreign
     interop/c_boundary interop/luasing_main interop/callback
-    interop/baremetal_mmio
+    interop/baremetal_mmio interop/baremetal_heap interop/baremetal_trap
     interop/baremetal_min security/baremetal_main security/baremetal_say
     security/baremetal_read_line security/baremetal_file security/baremetal_env
     security/baremetal_time security/baremetal_arg security/baremetal_vault

@@ -1,0 +1,6 @@
+heap 4096
+
+task main()
+    make p: pointer = malloc(16)
+    free(p)
+end

@@ -159,7 +159,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
                 return self.compile_hardware_builtin(name, args, span);
             }
-            if !b.available(self.c.target) {
+            let heap_allowed_here = self.c.target == crate::Target::BaremetalX64
+                && self.c.heap_enabled
+                && matches!(name, "malloc" | "calloc" | "realloc" | "free");
+            if !b.available(self.c.target) && !heap_allowed_here {
                 if self.c.target == crate::Target::BaremetalX64 {
                     let why = baremetal_builtin_reason(name)
                         .unwrap_or("is not available on the baremetal-x64 target");

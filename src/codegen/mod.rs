@@ -236,6 +236,15 @@ fn compile_inner(
             ));
         }
     }
+    if let Some((_, hspan)) = &program.heap {
+        if target != Target::BaremetalX64 {
+            return Err(format_error(
+                source,
+                *hspan,
+                "a `heap` declaration is only valid on baremetal-x64; hosted targets have a built-in heap",
+            ));
+        }
+    }
     if target == Target::BaremetalX64 {
         if let Some(m) = funcs.get("main") {
             return Err(format_error(
@@ -344,6 +353,7 @@ fn compile_inner(
         extra_helpers: BTreeSet::new(),
         callback_thunks: Vec::new(),
         callback_count: 0,
+        heap_enabled: program.heap.is_some(),
     };
     // Emit only the prelude helpers that are reachable from user code.
     // User functions are always compiled (and type-checked) as before.
@@ -406,6 +416,11 @@ fn compile_inner(
     emit_callback_thunks(&mut c, target)?;
     if target == Target::BaremetalX64 {
         for b in &c.used {
+            if c.heap_enabled
+                && matches!(b.name(), "malloc" | "calloc" | "realloc" | "free")
+            {
+                continue;
+            }
             if let Some(why) = crate::codegen::call::baremetal_builtin_reason(b.name()) {
                 return Err(format_error(
                     source,
@@ -429,6 +444,9 @@ fn compile_inner(
             .map(|m| matches!(m.ret, Type::Void))
             .unwrap_or(false),
         extra_helpers: c.extra_helpers.clone(),
+        heap_size: program.heap.as_ref().map(|(sz, _)| *sz),
+        trap_hook: target == Target::BaremetalX64
+            && program.foreigns.iter().any(|f| f.name == "luasing_trap"),
     };
     let mut imports = runtime::emit(&mut c.asm, &mut c.data, &req)?;
     for (dll, funcs) in &c.foreign_imports {
@@ -441,7 +459,24 @@ fn compile_inner(
     }
     if object {
         let object_bytes = if target == Target::LinuxX64 || target == Target::BaremetalX64 {
-            crate::elf_obj::build_object(c.asm, c.data, &exported, &foreign_undef)?
+            let exported_data: Vec<(String, String, u64)> = program
+                .heap
+                .as_ref()
+                .map(|(sz, _)| {
+                    vec![(
+                        "luasing_heap".to_string(),
+                        "__rt_heap".to_string(),
+                        *sz as u64,
+                    )]
+                })
+                .unwrap_or_default();
+            crate::elf_obj::build_object(
+                c.asm,
+                c.data,
+                &exported,
+                &foreign_undef,
+                &exported_data,
+            )?
         } else {
             // Map every IAT label the runtime/foreign code references to the
             // real import-library symbol (`__imp_<Func>`), which the Windows
@@ -540,6 +575,8 @@ struct Compiler<'a> {
     /// arguments into the internal convention and call a Luasing task.
     callback_thunks: Vec<CallbackThunk>,
     callback_count: usize,
+    /// True when the baremetal program declared `heap <bytes>`.
+    heap_enabled: bool,
 }
 
 /// One pending callback trampoline, emitted after every task is compiled so

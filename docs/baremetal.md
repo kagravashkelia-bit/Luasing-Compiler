@@ -57,13 +57,27 @@ alternative):
   the linker resolves (the ABI is the `linux-x64` SysV one); `foreign "dll"
   task ...` is rejected because there is no dynamic loader.
 
-- **Traps**: a trap never prints or exits to an OS. The generated trap path
-  is an interrupt-disabled halt loop (`cli; hlt`). AA04 adds the
-  `luasing_trap(code)` hook when the kernel declares it.
+- **Traps**: a trap never prints or exits to an OS. Without a hook the trap
+  path is an interrupt-disabled halt loop (`cli; hlt`). If the program
+  declares `foreign task luasing_trap(code: integer) -> nothing`, every trap
+  calls it first (System V: `code` in `rdi`; the trap number, e.g. 73
+  division, 74 overflow, 75 stack, 76 null pointer, 77 bad free/header) and
+  halts if it returns. The hook is an undefined external symbol the linker
+  resolves.
 
-- **Heap**: off by default. `malloc`, `calloc`, `realloc` and `free` are
-  rejected until the program declares a heap region (AA04). No host-sized
-  arena is emitted.
+- **Heap (opt-in)**: off by default — `malloc`, `calloc`, `realloc` and
+  `free` are rejected with a diagnostic until the program declares a region
+  at the top level:
+
+  ```lsg
+  heap 65536   # bytes; 1..64 MiB
+  ```
+
+  The declaration emits a global `.bss` symbol `luasing_heap` sized to the
+  declared bytes (16-byte aligned) that the linker script places, and pulls
+  in the allocator (`__rt_heap_alloc`/`_free`/`_realloc`). A kernel without
+  `heap` carries no heap or arena data at all (`nm` shows no `__rt_heap` or
+  `__rt_arena`). `heap` is rejected on hosted targets.
 
 ## Audited builtins
 
@@ -123,7 +137,9 @@ Everything else is rejected with a help line naming the alternative:
   `hlt`, `cpu_cli()`/`cpu_sti()` → `cli`/`sti`, `cpu_pause()` → `pause`.
   The instructions are emitted inline as written, also with `--triton`; the
   Linux suite checks the disassembly of an emitted object.
-- AA04: heap opt-in declaration and `luasing_trap`.
+- **AA04 (done)**: opt-in `heap <bytes>` region (global `luasing_heap` in
+  `.bss`) and the `foreign task luasing_trap(code: integer) -> nothing` hook,
+  with `cli; hlt` as the fallback.
 - AA05: boot stub, `BootInfo` and linker script.
 - AA06: example kernel booting in QEMU.
 - AA07: GDT/IDT and interrupts.

@@ -46,11 +46,11 @@ Verified for Luasing 0.5.1:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **677 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **687 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **571 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **572 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 569 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 570 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the

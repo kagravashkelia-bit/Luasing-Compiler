@@ -1,0 +1,8 @@
+# AA04: trap hook. Declaring `foreign task luasing_trap(code: integer) ->
+# nothing` makes every trap call it (SysV: code in rdi) before halting.
+foreign task luasing_trap(code: integer) -> nothing
+
+export task kernel_main(boot: pointer) -> nothing
+    make d: integer = 0
+    make x: integer = 7 / d
+end

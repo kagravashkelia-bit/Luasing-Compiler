@@ -452,10 +452,16 @@ impl<'a> RuntimeGen<'a> {
 
     pub(crate) fn emit_trap(&mut self) -> Result<(), String> {
         if self.target == Target::BaremetalX64 {
-            // Freestanding: a trap cannot print or exit to an OS. Stop the CPU
-            // in an interrupt-disabled halt loop (AA04 will route it through
-            // `luasing_trap` when the kernel declares one).
+            // Freestanding: a trap cannot print or exit to an OS. With the
+            // external hook declared (`foreign task luasing_trap(code:
+            // integer) -> nothing`) the trap calls it (SysV: code in rdi);
+            // without it, or if the hook returns, the CPU stops in an
+            // interrupt-disabled halt loop.
             self.asm.label("__rt_trap");
+            if self.trap_hook {
+                self.asm.mov_rr(Reg::Rdi, Reg::Rcx);
+                self.asm.call_label("luasing_trap");
+            }
             self.asm.label("__rt_trap_hang");
             self.asm.cli();
             self.asm.hlt();

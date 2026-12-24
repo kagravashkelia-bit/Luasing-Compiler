@@ -216,6 +216,9 @@ pub struct Program {
     pub globals: Vec<GlobalItem>,
     /// `foreign "dll" task name(...) -> type` declarations.
     pub foreigns: Vec<ForeignItem>,
+    /// `heap <bytes>` declaration (baremetal-x64 only): the opt-in heap
+    /// region the linker places. `None` means the heap is off.
+    pub heap: Option<(usize, crate::diag::Span)>,
 }
 
 /// An external DLL function declaration (win-x64).

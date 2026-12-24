@@ -687,7 +687,7 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         }
         if lower.contains("uses the heap") {
             return Some(
-                "the heap is off by default in baremetal; use a global `make` array until heap regions arrive (AA04)"
+                "the heap is off by default in baremetal; declare a region at the top of the file (`heap 65536`) or use a global `make` array"
                     .to_string(),
             );
         }

@@ -88,6 +88,7 @@ pub fn build_object(
     data: DataSection,
     exported: &[(String, String)],
     foreigns: &[String],
+    exported_data: &[(String, String, u64)],
 ) -> Result<Vec<u8>, String> {
     code.check_errors()?;
     let mut text = code.code.clone();
@@ -197,6 +198,25 @@ pub fn build_object(
             shndx: 1,
             value: *off as u64,
             size: size_at(*off),
+        });
+        index_by_label.insert(label.clone(), idx);
+    }
+    // Exported data symbols (for example the baremetal `luasing_heap`
+    // region): global OBJECT symbols at the data label with an explicit size.
+    for (public, label, size) in exported_data {
+        let Some((sec, off)) = data_labels.get(label) else {
+            return Err(format!(
+                "internal error: exported data '{public}' has no label '{label}'"
+            ));
+        };
+        let idx = syms.len() as u32;
+        syms.push(Sym {
+            name: strtab.intern(public),
+            info: (STB_GLOBAL << 4) | STT_OBJECT,
+            other: 0,
+            shndx: section_index(*sec),
+            value: *off as u64,
+            size: *size,
         });
         index_by_label.insert(label.clone(), idx);
     }

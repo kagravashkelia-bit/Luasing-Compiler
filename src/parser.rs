@@ -738,6 +738,7 @@ impl<'a> Parser<'a> {
         let mut records = Vec::new();
         let mut globals = Vec::new();
         let mut foreigns = Vec::new();
+        let mut heap_decl: Option<(usize, Span)> = None;
         let mut top_names: std::collections::HashMap<String, DeclKind> =
             std::collections::HashMap::new();
         // Pre-register every record/union name in the file so fields can
@@ -777,6 +778,39 @@ impl<'a> Parser<'a> {
                 let k = self.const_item()?;
                 self.register_top_name(&mut top_names, &k.name, DeclKind::Const, k.span)?;
                 consts.push(k);
+                continue;
+            }
+            if self.is(&TokenKind::Heap) {
+                let hstart = self.advance().span;
+                if heap_decl.is_some() {
+                    return Err(
+                        self.err(hstart, "the program already declares a heap region")
+                    );
+                }
+                let tok = self.peek().clone();
+                let size = match tok.kind {
+                    TokenKind::Int(v) if v > 0 => v as usize,
+                    TokenKind::Int(_) => {
+                        return Err(
+                            self.err(tok.span, "the heap size must be greater than zero")
+                        )
+                    }
+                    _ => {
+                        return Err(self.err(
+                            tok.span,
+                            "expected the heap size in bytes after 'heap'",
+                        ))
+                    }
+                };
+                const MAX_HEAP: i64 = 64 * 1024 * 1024;
+                if size as i64 > MAX_HEAP {
+                    return Err(
+                        self.err(tok.span, "heap too large (compiler limit: 64 MiB)")
+                    );
+                }
+                self.advance();
+                self.line_end("after the heap declaration")?;
+                heap_decl = Some((size, hstart));
                 continue;
             }
             if self.is(&TokenKind::Packed) {
@@ -911,6 +945,7 @@ impl<'a> Parser<'a> {
             records,
             globals,
             foreigns,
+            heap: heap_decl,
         };
         resolve_program_sizes(&mut program, &self.records);
         Ok(program)
@@ -3566,6 +3601,7 @@ fn describe(kind: &TokenKind) -> String {
         return format!("'{name}'");
     }
     match kind {
+        TokenKind::Heap => "'heap'".into(),
         TokenKind::Packed => "'packed'".into(),
         TokenKind::Export => "'export'".into(),
         TokenKind::Ident(name) => format!("'{name}'"),

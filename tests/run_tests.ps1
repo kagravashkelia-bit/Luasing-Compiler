@@ -496,6 +496,7 @@ $rejects = [ordered]@{
     'sec_fixed_boundary' = 'fixed-width integer cannot cross the C ABI v1 boundary'
     'sec_hosted_mmio' = 'only the baremetal-x64 target allows'
     'sec_hosted_port' = 'only the baremetal-x64 target allows'
+    'sec_hosted_heapdecl' = 'only valid on baremetal-x64'
     'sec_foreign_nodll' = '`foreign task` without a DLL resolves through the system linker'
     'sec_export_record' = 'a record or array cannot cross the C ABI boundary by value'
     'sec_export_callback' = 'a task-pointer cannot cross from C into an exported task'
@@ -1159,7 +1160,8 @@ $directWin = @(
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',
     'syntax/a4_text_index_trap',
     'attack/attack', 'uefi/uefi_input', 'uefi/uefi_pointers', 'interop/win_obj', 'interop/callback',
-    'interop/baremetal_min', 'interop/baremetal_mmio', 'security/baremetal_main', 'security/baremetal_say',
+    'interop/baremetal_min', 'interop/baremetal_mmio', 'interop/baremetal_heap',
+    'interop/baremetal_trap', 'security/baremetal_main', 'security/baremetal_say',
     'security/baremetal_read_line', 'security/baremetal_file', 'security/baremetal_env',
     'security/baremetal_time', 'security/baremetal_arg', 'security/baremetal_vault',
     'security/baremetal_heap', 'security/baremetal_arena', 'security/baremetal_dll',

@@ -35,7 +35,9 @@ impl<'a> RuntimeGen<'a> {
     /// Returns 0 (null) when the size is negative, overflows or the heap is
     /// exhausted.
     pub(crate) fn emit_heap_alloc(&mut self) -> Result<(), String> {
-        let heap_size = if self.target == Target::UefiX64 {
+        let heap_size = if self.target == Target::BaremetalX64 {
+            self.heap_size
+        } else if self.target == Target::UefiX64 {
             UEFI_HEAP_SIZE
         } else {
             HEAP_SIZE
@@ -185,7 +187,9 @@ impl<'a> RuntimeGen<'a> {
     /// forged header.
     pub(crate) fn emit_heap_free(&mut self) -> Result<(), String> {
         self.ensure("__rt_trap")?;
-        let heap_size = if self.target == Target::UefiX64 {
+        let heap_size = if self.target == Target::BaremetalX64 {
+            self.heap_size
+        } else if self.target == Target::UefiX64 {
             UEFI_HEAP_SIZE
         } else {
             HEAP_SIZE

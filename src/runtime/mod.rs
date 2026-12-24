@@ -770,6 +770,11 @@ pub struct EmitRequest {
     /// output is an executable; object files carry no entry point.
     pub main_label: Option<String>,
     pub main_void: bool,
+    /// baremetal-x64 opt-in heap size (`heap <bytes>`); 0 means no heap.
+    pub heap_size: Option<usize>,
+    /// True when the program declares the external trap hook
+    /// `foreign task luasing_trap(code: integer) -> nothing`.
+    pub trap_hook: bool,
     /// Internal runtime helper labels requested directly by the code
     /// generator (for example `__rt_text_index` or `__rt_f64_to_str`).
     pub extra_helpers: BTreeSet<String>,
@@ -786,6 +791,8 @@ pub fn emit(
         imports: Imports::new(),
         target: req.target,
         emitted: HashSet::new(),
+        heap_size: req.heap_size.unwrap_or(0),
+        trap_hook: req.trap_hook,
     };
     g.add_data("__rt_newline", &[0x0A, 0], 1)?;
     g.add_data("__rt_empty", &[0], 1)?;
@@ -832,6 +839,10 @@ struct RuntimeGen<'a> {
     imports: Imports,
     target: Target,
     emitted: HashSet<String>,
+    /// Heap region size for baremetal-x64 (0 = heap not declared).
+    heap_size: usize,
+    /// Whether a trap calls the external `luasing_trap` hook.
+    trap_hook: bool,
 }
 
 
