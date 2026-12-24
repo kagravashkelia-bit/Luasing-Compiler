@@ -114,7 +114,7 @@ pub fn compile_source_with_warnings(
     }
     let tokens = lexer::lex(source)?;
     let program = parser::parse(tokens, source)?;
-    parser::check_direct_mode(&program, source)?;
+    parser::check_direct_mode(&program, source, target)?;
     codegen::compile_with_warnings(program, source, target, triton)
 }
 
@@ -160,7 +160,7 @@ fn compile_paths_bytes(
     if object {
         codegen::compile_object(program, &source, target, triton)
     } else {
-        parser::check_direct_mode(&program, &source)?;
+        parser::check_direct_mode(&program, &source, target)?;
         codegen::compile_with_warnings(program, &source, target, triton)
     }
 }

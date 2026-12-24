@@ -1345,7 +1345,11 @@ timeout 60s "$LSGC" "$(hostpath "$mod/includes_forward.lsg")" "$(hostpath "$mod/
 inc1=$?
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_reverse.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_reverse.exe")" >"$modout/includes_reverse.log" 2>&1
 inc2=$?
-check "modules include order compiles" 0 "$inc1 $inc2"
+if [ "$inc1" -eq 0 ] && [ "$inc2" -eq 0 ]; then
+    check "modules include order compiles" 0 0
+else
+    check "modules include order compiles" 0 "$inc1 $inc2"
+fi
 if [ "$inc1" -eq 0 ] && [ "$inc2" -eq 0 ]; then
     run_capture "$modout/includes_forward.exe"; o1="$run_out"
     run_capture "$modout/includes_reverse.exe"; o2="$run_out"
@@ -1375,7 +1379,11 @@ timeout 60s "$LSGC" "$(hostpath "$mod/two_main.lsg")" "$(hostpath "$mod/alpha.ls
 order1=$?
 timeout 60s "$LSGC" "$(hostpath "$mod/two_main.lsg")" "$(hostpath "$mod/beta.lsg")" "$(hostpath "$mod/alpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/order2.exe")" >"$modout/order2.log" 2>&1
 order2=$?
-check "modules order-independent compilation" 0 "$order1 $order2"
+if [ "$order1" -eq 0 ] && [ "$order2" -eq 0 ]; then
+    check "modules order-independent compilation" 0 0
+else
+    check "modules order-independent compilation" 0 "$order1 $order2"
+fi
 if [ "$order1" -eq 0 ] && [ "$order2" -eq 0 ]; then
     run_capture "$modout/order1.exe"; o1="$run_out"
     run_capture "$modout/order2.exe"; o2="$run_out"

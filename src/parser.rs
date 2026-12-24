@@ -249,13 +249,20 @@ fn c_boundary_type_error(ty: &Type) -> Option<&'static str> {
 /// in a relocatable object where an external linker resolves symbols. The
 /// direct mode writes a self-contained executable, so it rejects them with a
 /// diagnostic instead of silently ignoring the boundary markers.
-pub fn check_direct_mode(program: &Program, source: &str) -> Result<(), String> {
+pub fn check_direct_mode(
+    program: &Program,
+    source: &str,
+    target: crate::Target,
+) -> Result<(), String> {
+    let target = target.name();
     for f in &program.functions {
         if f.exported {
             return Err(crate::diag::format_error(
                 source,
                 f.span,
-                "`export task` is only valid in object mode; the direct mode writes a self-contained executable",
+                &format!(
+                    "`export task` is only valid in object mode; the direct {target} mode writes a self-contained executable (use `--emit-object` for an object file)"
+                ),
             ));
         }
     }
@@ -264,7 +271,9 @@ pub fn check_direct_mode(program: &Program, source: &str) -> Result<(), String> 
             return Err(crate::diag::format_error(
                 source,
                 f.span,
-                "`foreign task` without a DLL resolves through the system linker; it is only valid in object mode",
+                &format!(
+                    "`foreign task` without a DLL resolves through the system linker; it is only valid in object mode for {target}"
+                ),
             ));
         }
     }
