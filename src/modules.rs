@@ -26,12 +26,21 @@ struct Unit {
 /// Expand, parse and link all inputs. A single input without any namespaced
 /// header follows the old path untouched.
 pub fn prepare(paths: &[PathBuf]) -> Result<(Program, String), String> {
+    prepare_with_include_paths(paths, &[])
+}
+
+/// Like [`prepare`], with ordered fallback directories for `include` lookup.
+pub fn prepare_with_include_paths(
+    paths: &[PathBuf],
+    include_paths: &[PathBuf],
+) -> Result<(Program, String), String> {
     if paths.is_empty() {
         return Err("no input files".to_string());
     }
     let mut units = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
-        let (source, aliases) = include::expand_file_with_aliases(path)?;
+        let (source, aliases) =
+            include::expand_file_with_aliases_and_paths(path, include_paths)?;
         let tokens = lexer::lex(&source)?;
         let alias_map: HashMap<String, String> = aliases
             .iter()

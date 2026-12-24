@@ -152,8 +152,9 @@ fn compile_paths_bytes(
     target: Target,
     triton: bool,
     object: bool,
+    include_paths: &[PathBuf],
 ) -> Result<(Vec<u8>, Vec<String>), String> {
-    let (program, source) = modules::prepare(paths)?;
+    let (program, source) = modules::prepare_with_include_paths(paths, include_paths)?;
     if object {
         codegen::compile_object(program, &source, target, triton)
     } else {
@@ -179,7 +180,19 @@ pub fn compile_files_with_warnings(
     target: Target,
     triton: bool,
 ) -> Result<Vec<String>, String> {
-    let (image, warnings) = compile_paths_bytes(inputs, target, triton, false)?;
+    compile_files_with_include_paths(inputs, output, target, triton, &[])
+}
+
+/// Compile one or more `.lsg` inputs using ordered header search directories.
+pub fn compile_files_with_include_paths(
+    inputs: &[PathBuf],
+    output: &Path,
+    target: Target,
+    triton: bool,
+    include_paths: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    let (image, warnings) =
+        compile_paths_bytes(inputs, target, triton, false, include_paths)?;
     write_output_atomic(output, &image, target == Target::LinuxX64)?;
     Ok(warnings)
 }
@@ -191,7 +204,19 @@ pub fn compile_object_files(
     target: Target,
     triton: bool,
 ) -> Result<Vec<String>, String> {
-    let (object, warnings) = compile_paths_bytes(inputs, target, triton, true)?;
+    compile_object_files_with_include_paths(inputs, output, target, triton, &[])
+}
+
+/// Compile one or more `.lsg` inputs to an object using header search dirs.
+pub fn compile_object_files_with_include_paths(
+    inputs: &[PathBuf],
+    output: &Path,
+    target: Target,
+    triton: bool,
+    include_paths: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    let (object, warnings) =
+        compile_paths_bytes(inputs, target, triton, true, include_paths)?;
     write_output_atomic(output, &object, false)?;
     Ok(warnings)
 }
@@ -227,7 +252,7 @@ pub fn compile_file_with_warnings(
     triton: bool,
 ) -> Result<Vec<String>, String> {
     let (image, warnings) =
-        compile_paths_bytes(&[input.to_path_buf()], target, triton, false)?;
+        compile_paths_bytes(&[input.to_path_buf()], target, triton, false, &[])?;
     // Write to a temporary file in the destination directory, then rename it
     // over the target so an existing output is never truncated on failure.
     let file_name = output

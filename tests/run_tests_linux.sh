@@ -1168,6 +1168,65 @@ check "include error exit code" 1 "$bad_code"
 check "include error points into the header" ok "$(grep -q 'bad.lsgh: line 2, column 10' "$inc/bad.log" && echo ok || echo missing)"
 check "include error creates no output" absent "$([ -e "$inc/bad.exe" ] && echo present || echo absent)"
 
+# ---- AD04 --include-path ----
+search="$tests/include/search"
+searchinc="$search/inc2"
+searchout="$inc/search"
+mkdir -p "$searchout"
+timeout 60s "$LSGC" "$(hostpath "$search/main42.lsg")" "$(hostpath "$searchinc/answer.lsg")" \
+    --target linux-x64 --include-path "$(hostpath "$tests/include")" \
+    --include-path "$(hostpath "$searchinc")" \
+    -o "$(hostpath "$searchout/main42.exe")" >"$searchout/main42.log" 2>&1
+code=$?
+check "include path searches the second directory" 0 "$code"
+if [ "$code" = 0 ]; then
+    run_capture "$searchout/main42.exe"
+    check_file "include path search output" "$out/.run.out" '42'
+else
+    check_file "include path search output" "$out/.run.out" '42'
+fi
+# Resolution must not depend on the compiler's current working directory.
+(
+    cd "$tests/include" || exit 1
+    timeout 60s "$LSGC" "$(hostpath "$search/main42.lsg")" "$(hostpath "$searchinc/answer.lsg")" \
+        --target linux-x64 --include-path "$(hostpath "$tests/include")" \
+        --include-path "$(hostpath "$searchinc")" \
+        -o "$(hostpath "$searchout/cwd.exe")" >"$searchout/cwd.log" 2>&1
+) >/dev/null 2>&1
+code=$?
+check "include path works from another cwd" 0 "$code"
+if [ "$code" = 0 ]; then
+    run_capture "$searchout/cwd.exe"
+    check_file "include path other cwd output" "$out/.run.out" '42'
+else
+    check_file "include path other cwd output" "$out/.run.out" '42'
+fi
+timeout 60s "$LSGC" "$(hostpath "$search/dedupe.lsg")" "$(hostpath "$searchinc/answer.lsg")" \
+    --target linux-x64 --include-path="$(hostpath "$searchinc")" \
+    -o "$(hostpath "$searchout/dedupe.exe")" >"$searchout/dedupe.log" 2>&1
+code=$?
+check "include path reaches the same header by two routes" 0 "$code"
+if [ "$code" = 0 ]; then
+    run_capture "$searchout/dedupe.exe"
+    check_file "include path canonical header output" "$out/.run.out" '42'
+else
+    check_file "include path canonical header output" "$out/.run.out" '42'
+fi
+timeout 60s "$LSGC" "$(hostpath "$search/missing.lsg")" --target linux-x64 \
+    --include-path "$(hostpath "$searchinc")" \
+    -o "$(hostpath "$searchout/missing.exe")" >"$searchout/missing.log" 2>&1
+code=$?
+check "include path missing header exit code" 1 "$code"
+check "include path missing header lists tried paths" ok \
+    "$(grep -Fq 'tried:' "$searchout/missing.log" && \
+       grep -Fq "$search/nothere.lsgh" "$searchout/missing.log" && \
+       grep -Fq "$searchinc/nothere.lsgh" "$searchout/missing.log" && echo ok || echo missing)"
+check "include path missing header creates no output" absent \
+    "$([ -e "$searchout/missing.exe" ] && echo present || echo absent)"
+"$LSGC" --help >"$searchout/help.log" 2>&1
+check "include path is documented in --help" ok \
+    "$(grep -q -- '--include-path' "$searchout/help.log" && echo ok || echo missing)"
+
 # ---- AC01 namespaced modules and multiple inputs ----
 echo '== AC01 namespaced modules =='
 mod="$tests/modules"
@@ -1424,6 +1483,8 @@ direct_linux=(
     security/baremetal_time security/baremetal_arg security/baremetal_vault
     security/baremetal_heap security/baremetal_arena security/baremetal_dll
     include/main include/bad_main
+    include/search/main42 include/search/dedupe include/search/missing
+    include/search/inc2/answer
     modules/alias modules/alpha modules/beta modules/counter modules/counter_main
     modules/double modules/includes_forward modules/includes_reverse
     modules/local_override modules/main modules/math3d modules/plain modules/plain_main

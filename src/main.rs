@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use luasing::{
-    compile_files_with_warnings, compile_object_files, Target, MAX_WARNINGS, VERSION,
+    compile_files_with_include_paths, compile_object_files_with_include_paths, Target,
+    MAX_WARNINGS, VERSION,
 };
 const HELP: &str = concat!(
     "Luasing compiler (lsgc) ",
@@ -22,6 +23,9 @@ const HELP: &str = concat!(
     "                         required; export/foreign task are allowed.\n",
     "  --emit-header <path>   Also write a C/C++ header for the exported tasks\n",
     "                         (luasing_init plus prototypes; ABI C v1).\n",
+    "  --include-path <dir>   Add a directory after the including file's own\n",
+    "                         directory when resolving include directives.\n",
+    "                         Repeatable; directories are searched in order.\n",
     "  --triton               Extra optimizations. Off by default: magic-number\n",
     "                         division/remainder by a constant. Bounds checks\n",
     "                         are always preserved.\n",
@@ -42,6 +46,7 @@ struct Options {
     triton: bool,
     emit_object: bool,
     emit_header: Option<PathBuf>,
+    include_paths: Vec<PathBuf>,
 }
 
 enum Action {
@@ -118,9 +123,21 @@ fn main() {
         }
     }
     let compiled = if opts.emit_object {
-        compile_object_files(&opts.inputs, &output, opts.target, opts.triton)
+        compile_object_files_with_include_paths(
+            &opts.inputs,
+            &output,
+            opts.target,
+            opts.triton,
+            &opts.include_paths,
+        )
     } else {
-        compile_files_with_warnings(&opts.inputs, &output, opts.target, opts.triton)
+        compile_files_with_include_paths(
+            &opts.inputs,
+            &output,
+            opts.target,
+            opts.triton,
+            &opts.include_paths,
+        )
     };
     match compiled {
         Ok(warnings) => {
@@ -146,7 +163,11 @@ fn main() {
         if opts.inputs.len() > 1 {
             fail("--emit-header requires exactly one input file", 2);
         }
-        if let Err(e) = luasing::header::write_header_file(&opts.inputs[0], header) {
+        if let Err(e) = luasing::header::write_header_file_with_include_paths(
+            &opts.inputs[0],
+            header,
+            &opts.include_paths,
+        ) {
             fail(&e, 1);
         }
     }
@@ -176,6 +197,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     let mut triton = false;
     let mut emit_object = false;
     let mut emit_header: Option<PathBuf> = None;
+    let mut include_paths: Vec<PathBuf> = Vec::new();
     let mut help = false;
     let mut version = false;
     let mut end_of_options = false;
@@ -266,6 +288,29 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
                     return Err("option --emit-header was specified twice".to_string());
                 }
             }
+            "--include-path" => {
+                i += 1;
+                let value = args.get(i).ok_or("missing directory after --include-path")?;
+                let path = PathBuf::from(value);
+                let looks_like_option = path
+                    .to_str()
+                    .map(|v| v.starts_with('-'))
+                    .unwrap_or(false);
+                if path.as_os_str().is_empty() || looks_like_option {
+                    return Err(
+                        "missing directory after --include-path (a path cannot start with '-')"
+                            .to_string(),
+                    );
+                }
+                include_paths.push(path);
+            }
+            _ if text.starts_with("--include-path=") => {
+                let value = &text["--include-path=".len()..];
+                if value.is_empty() {
+                    return Err("option --include-path needs a non-empty directory".to_string());
+                }
+                include_paths.push(PathBuf::from(value));
+            }
             _ if text.starts_with("--target=") => {
                 set_target(&text["--target=".len()..], &mut target)?;
             }
@@ -309,6 +354,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
         triton,
         emit_object,
         emit_header,
+        include_paths,
     }))
 }
 

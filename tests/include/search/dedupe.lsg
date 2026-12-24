@@ -1,0 +1,6 @@
+include "answer.lsgh"
+include "inc2/answer.lsgh"
+
+task main()
+    say(answerlib.answer())
+end

@@ -1,0 +1,5 @@
+include "answer.lsgh"
+
+task main()
+    say(answerlib.answer())
+end

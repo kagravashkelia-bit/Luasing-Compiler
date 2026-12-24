@@ -92,14 +92,14 @@ function Stop-Tree([int]$targetPid) {
 # Every child process goes through RunProcess so nothing can hang the job:
 # a child that outlives its timeout is killed with its whole process tree
 # and reported with code -1.
-function RunProcess([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000) {
+function RunProcess([string]$exe, [string]$argLine = '', [int]$timeoutMs = 15000, [string]$workdir = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
     $psi.Arguments = $argLine
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
-    $psi.WorkingDirectory = $root
+    if ($workdir) { $psi.WorkingDirectory = $workdir } else { $psi.WorkingDirectory = $root }
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo = $psi
     [void]$p.Start()
@@ -1108,6 +1108,49 @@ Check 'include error exit code' ($incbad.Code -eq 1) ("code=" + $incbad.Code + "
 Check 'include error points into the header' ($incbad.Text -match 'bad\.lsgh: line 2, column 10') $incbad.Text
 Check 'include error creates no output' (-not (Test-Path (Join-Path $incdir 'bad.exe'))) 'output file created'
 
+# ---- AD04 --include-path ----
+$search = Join-Path $tests 'include/search'
+$searchInc = Join-Path $search 'inc2'
+$searchOut = Join-Path $incdir 'search'
+New-Item -ItemType Directory -Force -Path $searchOut | Out-Null
+$main42 = Join-Path $search 'main42.lsg'
+$answer = Join-Path $searchInc 'answer.lsg'
+$answerOut = Join-Path $searchOut 'main42.exe'
+$r = RunProcess $lsgc (((QuoteArg $main42) + ' ' + (QuoteArg $answer) + ' --include-path ' + (QuoteArg (Join-Path $tests 'include')) + ' --include-path ' + (QuoteArg $searchInc) + ' -o ' + (QuoteArg $answerOut))) 60000
+Check 'include path searches the second directory' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe $answerOut
+    CheckLines 'include path search output' $rr.Out @('42')
+} else {
+    CheckLines 'include path search output' '' @('42')
+}
+# Resolution must not depend on the compiler's current working directory.
+$cwdOut = Join-Path $searchOut 'cwd.exe'
+$r = RunProcess $lsgc (((QuoteArg $main42) + ' ' + (QuoteArg $answer) + ' --include-path ' + (QuoteArg (Join-Path $tests 'include')) + ' --include-path ' + (QuoteArg $searchInc) + ' -o ' + (QuoteArg $cwdOut))) 60000 (Join-Path $tests 'include')
+Check 'include path works from another cwd' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe $cwdOut
+    CheckLines 'include path other cwd output' $rr.Out @('42')
+} else {
+    CheckLines 'include path other cwd output' '' @('42')
+}
+$dedupeOut = Join-Path $searchOut 'dedupe.exe'
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $search 'dedupe.lsg')) + ' ' + (QuoteArg $answer) + ' --include-path=' + (QuoteArg $searchInc) + ' -o ' + (QuoteArg $dedupeOut))) 60000
+Check 'include path reaches the same header by two routes' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe $dedupeOut
+    CheckLines 'include path canonical header output' $rr.Out @('42')
+} else {
+    CheckLines 'include path canonical header output' '' @('42')
+}
+$missingOut = Join-Path $searchOut 'missing.exe'
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $search 'missing.lsg')) + ' --include-path ' + (QuoteArg $searchInc) + ' -o ' + (QuoteArg $missingOut))) 60000
+Check 'include path missing header exit code' ($r.Code -eq 1) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+Check 'include path missing header lists tried paths' (($r.Err -match 'tried:') -and $r.Err.Contains((Join-Path $search 'nothere.lsgh')) -and $r.Err.Contains((Join-Path $searchInc 'nothere.lsgh'))) $r.Err
+Check 'include path missing header creates no output' (-not (Test-Path $missingOut)) 'output file created'
+$r = RunProcess $lsgc '--help' 15000
+Check 'include path is documented in --help' (($r.Code -eq 0) -and $r.Out.Contains('--include-path')) (($r.Out + $r.Err) -replace '\s+', ' ')
+
 # ---- AC01 namespaced modules and multiple inputs ----
 Write-Host '== AC01 namespaced modules =='
 $mod = Join-Path $tests 'modules'
@@ -1403,6 +1446,8 @@ $directWin = @(
     'security/baremetal_time', 'security/baremetal_arg', 'security/baremetal_vault',
     'security/baremetal_heap', 'security/baremetal_arena', 'security/baremetal_dll',
     'include/main', 'include/bad_main',
+    'include/search/main42', 'include/search/dedupe', 'include/search/missing',
+    'include/search/inc2/answer',
     'modules/alias', 'modules/alpha', 'modules/beta', 'modules/counter', 'modules/counter_main',
     'modules/double', 'modules/includes_forward', 'modules/includes_reverse',
     'modules/local_override', 'modules/main', 'modules/math3d', 'modules/plain',

@@ -52,6 +52,7 @@ struct Expander {
     aliases: HashMap<String, String>,
     files: usize,
     root_dir: PathBuf,
+    include_paths: Vec<PathBuf>,
 }
 
 /// Expand the `include` directives of `input` into one source text.
@@ -65,6 +66,24 @@ pub fn expand_file(input: &Path) -> Result<String, String> {
 /// Like [`expand_file`], additionally returning the namespace aliases declared
 /// with `include "x.lsgh" as alias`.
 pub fn expand_file_with_aliases(input: &Path) -> Result<(String, Vec<IncludeAlias>), String> {
+    expand_file_with_aliases_and_paths(input, &[])
+}
+
+/// Like [`expand_file`], additionally returning the namespace aliases declared
+/// with `include "x.lsgh" as alias`.
+pub fn expand_file_with_include_paths(
+    input: &Path,
+    include_paths: &[PathBuf],
+) -> Result<String, String> {
+    expand_file_with_aliases_and_paths(input, include_paths).map(|(source, _)| source)
+}
+
+/// Like [`expand_file_with_aliases`], using `include_paths` as ordered fallback
+/// search directories for headers not found next to the including file.
+pub fn expand_file_with_aliases_and_paths(
+    input: &Path,
+    include_paths: &[PathBuf],
+) -> Result<(String, Vec<IncludeAlias>), String> {
     let canonical = std::fs::canonicalize(input)
         .map_err(|e| format!("could not read {}: {e}", input.display()))?;
     if canonical.is_dir() {
@@ -78,12 +97,27 @@ pub fn expand_file_with_aliases(input: &Path) -> Result<(String, Vec<IncludeAlia
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
     let source = crate::read_source_limited(&canonical)?;
+    // Make search directories absolute once, relative to the compiler's
+    // working directory. Resolution of an include then depends only on the
+    // including file and these directories, never on the process cwd.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let include_paths: Vec<PathBuf> = include_paths
+        .iter()
+        .map(|p| {
+            if p.is_absolute() {
+                p.clone()
+            } else {
+                cwd.join(p)
+            }
+        })
+        .collect();
     let mut expander = Expander {
         seen: HashSet::new(),
         active: HashSet::new(),
         aliases: HashMap::new(),
         files: 1,
         root_dir,
+        include_paths,
     };
     expander.seen.insert(canonical.clone());
     expander.active.insert(canonical.clone());
@@ -294,17 +328,39 @@ impl Expander {
         if !is_header {
             return Err(fail("include paths must name a .lsgh header".to_string()));
         }
-        let resolved = including
+        // Search order: next to the including file first, then each
+        // --include-path in the order given. Canonicalization both proves the
+        // candidate exists and gives every route to the same header one
+        // identity for include-once/diamond/cycle handling.
+        let mut attempted = Vec::new();
+        let relative = including
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(raw);
-        let canonical = match std::fs::canonicalize(&resolved) {
-            Ok(p) => p,
-            Err(_) => {
+        attempted.push(relative.clone());
+        let mut found = std::fs::canonicalize(&relative).ok();
+        if found.is_none() {
+            for dir in &self.include_paths {
+                let candidate = dir.join(raw);
+                attempted.push(candidate.clone());
+                if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+                    found = Some(canonical);
+                    break;
+                }
+            }
+        }
+        let canonical = match found {
+            Some(p) => p,
+            None => {
+                let tried = attempted
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return Err(fail(format!(
-                    "could not read included header '{}'",
+                    "could not read included header '{}'; tried: {tried}",
                     directive.path
-                )))
+                )));
             }
         };
         if canonical.is_dir() {

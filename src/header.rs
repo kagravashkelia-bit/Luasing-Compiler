@@ -1,7 +1,7 @@
 //! `--emit-header`: generate a C/C++ header for the exported tasks of a
 //! Luasing source file (C ABI v1, `docs/abi-c-v1.md`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::ast::{Function, Param, Program, Type};
 
@@ -108,7 +108,16 @@ pub fn header_from_source(source: &str, source_name: &str) -> Result<String, Str
 
 /// Generate a header file from a `.lsg` source file.
 pub fn write_header_file(input: &Path, output: &Path) -> Result<String, String> {
-    let source = crate::include::expand_file(input)?;
+    write_header_file_with_include_paths(input, output, &[])
+}
+
+/// Generate a header file from a `.lsg` source file, using header search dirs.
+pub fn write_header_file_with_include_paths(
+    input: &Path,
+    output: &Path,
+    include_paths: &[PathBuf],
+) -> Result<String, String> {
+    let source = crate::include::expand_file_with_include_paths(input, include_paths)?;
     let name = input
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

@@ -207,6 +207,9 @@ Options:
   COFF `.obj`) instead of a self-contained executable. No `main` is required
   and `export task` / `foreign task` (no DLL) are allowed; the system linker
   resolves the symbols. `uefi-x64` is rejected.
+- `--include-path <dir>`: add a directory searched for `include` headers after
+  the including file's own directory. Repeatable; directories are tried in
+  command-line order. `--include-path=<dir>` is also accepted.
 - `-h` / `--help`, `-V` / `--version`.
 
 If `-o` is omitted, the extension follows the target: `.exe` for Windows,
@@ -289,8 +292,13 @@ allowed pure builtins and the difference with `uefi-x64` are in
 - `include "name.lsgh"` at top level and column 1 pastes a C-style header:
   paths are relative to the including file, must end in `.lsgh`, may not be
   absolute, and a diamond is expanded once (include guards are not needed),
-  while a cycle is rejected. Diagnostics point at the header's own line and
-  column. The bundled `examples/baremetal/boot.lsgh` is a working header.
+  while a cycle is rejected. If a header is not next to the including file,
+  `--include-path <dir>` adds search directories in command-line order; a
+  missing header reports every path it tried. Header identity is its canonical
+  path, so reaching the same file through a relative path and an include path
+  includes it once. Resolution does not depend on the compiler's working
+  directory. Diagnostics point at the header's own line and column. The
+  bundled `examples/baremetal/boot.lsgh` is a working header.
 - A header whose first declaration is `namespace name` is a module interface:
   it may contain types, constants, globals, `foreign task` and bodyless `task`
   declarations. Compile implementations and consumers together as separate

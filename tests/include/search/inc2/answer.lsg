@@ -1,0 +1,5 @@
+include "answer.lsgh"
+
+task answer() -> integer
+    give 42
+end
