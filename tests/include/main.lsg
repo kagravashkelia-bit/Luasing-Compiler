@@ -1,0 +1,9 @@
+include "point.lsgh"
+include "nested.lsgh"
+include "point.lsgh"
+
+task main()
+    make p: Point = Point(20, 22)
+    say(point_sum(p))
+    say(nested_value())
+end

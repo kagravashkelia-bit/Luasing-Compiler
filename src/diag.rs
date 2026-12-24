@@ -55,6 +55,18 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
             i = next;
         }
     }
+    // Headers are textually included with generated `#line N "file"` comment
+    // lines. Translate the expanded position back to the file and line the
+    // programmer wrote. Sources without markers keep the historical
+    // "line N, column C" heading.
+    let origin = if source.contains("#line ") {
+        logical_origin(source, line_start)
+    } else {
+        None
+    };
+    if let Some((_, mapped_line)) = &origin {
+        line_no = *mapped_line;
+    }
     let mut line_end = source.len();
     {
         let mut j = line_start;
@@ -143,7 +155,10 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
     let mut out = String::new();
     out.push_str(message);
     out.push('\n');
-    out.push_str(&format!("  --> line {line_no}, column {col}\n"));
+    match &origin {
+        Some((file, _)) => out.push_str(&format!("  --> {file}: line {line_no}, column {col}\n")),
+        None => out.push_str(&format!("  --> line {line_no}, column {col}\n")),
+    }
     out.push_str(&format!("{pad} |\n{line_no:>gutter$} | {visible_line}\n"));
     out.push_str(&format!(
         "{pad} | {}{}\n",
@@ -154,6 +169,45 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
         out.push_str(&format!("help: {help}\n"));
     }
     out
+}
+
+/// Return the original `(file, line)` for an expanded-source line by reading
+/// the generated `#line` markers that precede it.
+pub(crate) fn logical_origin(source: &str, target_line_start: usize) -> Option<(String, usize)> {
+    let mut pos = 0usize;
+    let mut logical_line = 1usize;
+    let mut file: Option<String> = None;
+    while pos < target_line_start {
+        let rest = &source[pos..target_line_start];
+        let len = rest.find('\n').unwrap_or(rest.len());
+        let line = rest[..len].trim_end_matches('\r');
+        if let Some((number, name)) = parse_line_marker(line) {
+            logical_line = number;
+            file = Some(name);
+        } else {
+            logical_line += 1;
+        }
+        if len < rest.len() {
+            pos += len + 1;
+        } else {
+            break;
+        }
+    }
+    file.map(|name| (name, logical_line))
+}
+
+/// Parse a generated `#line N "file"` marker (the file name is stored
+/// without embedded quotes).
+fn parse_line_marker(line: &str) -> Option<(usize, String)> {
+    let rest = line.strip_prefix("#line ")?;
+    let (number, quoted) = rest.split_once(' ')?;
+    let number: usize = number.parse().ok()?;
+    let quoted = quoted.trim();
+    let quoted = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    if quoted.is_empty() {
+        return None;
+    }
+    Some((number, quoted.to_string()))
 }
 
 /// Render one source character into `out` at terminal column `*cursor`,

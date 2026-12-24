@@ -46,11 +46,11 @@ Verified for Luasing 0.5.1:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **712 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **725 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **572 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **592 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 570 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 590 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -285,6 +285,11 @@ allowed pure builtins and the difference with `uefi-x64` are in
   `for name in start..end` (exclusive upper bound).
 - `break` and `continue` work inside loops.
 - `match value` with `case` arms and optional `otherwise`.
+- `include "name.lsgh"` at top level and column 1 pastes a C-style header:
+  paths are relative to the including file, must end in `.lsgh`, may not be
+  absolute, and each file is expanded once (include guards are not needed).
+  Diagnostics point at the header's own line and column. The bundled
+  `examples/baremetal/boot.lsgh` is a working header.
 
 Old keywords (`fn`, `return`, `if`, `else`, `loop`, `var`, `variable`,
 `function`) and foreign type names are rejected: in statement or type
@@ -1457,14 +1462,21 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
   task name (or `null`) and gets a generated trampoline per signature; `mut`
   in the callback type crosses as a pointer.
 - `examples/baremetal/` has the Multiboot v1 boot stub (`stub.s`, 32→64-bit
-  trampoline), the versioned packed `BootInfo` contract, the linker script
-  (`linker.ld`, load address `0x100000`, exported `__text/__rodata/__data/
-  __bss` start/end symbols) and an example kernel that initialises COM1,
-  prints `Luasing baremetal OK` over serial and paints a framebuffer pattern
-  when BootInfo carries one. The Linux suite assembles and links it with the
-  system `as`/`ld`, inspects the image with `readelf`/`nm`, and boots the flat
-  binary in `qemu-system-x86_64`, asserting the exact serial line (explicit
-  SKIP when a tool is missing).
+  trampoline), the versioned packed `BootInfo`/`MemoryMapEntry` contract
+  (declared in the C-style header `boot.lsgh` and mirrored in assembly), the
+  linker script (`linker.ld`, load address `0x100000`, exported
+  `__text/__rodata/__data/__bss` start/end symbols) and an example kernel that
+  initialises COM1, reports the real Multiboot memory map, runs the AA08
+  bitmap page allocator self-test (reserved ranges preserved, free/reuse and
+  exhaustion), prints `Luasing interrupts OK` after the AA07 PIT handler, and
+  paints a framebuffer pattern when `BootInfo` carries one. The Linux suite
+  assembles and links it with the system `as`/`ld` and the Windows suite uses
+  `clang --target=x86_64-elf`/`ld.lld`; both inspect the image and boot the
+  flat binary in `qemu-system-x86_64`, asserting the full serial report
+  (explicit SKIP when a tool is missing).
+- C-style header tests (`tests/include/`) verify an include diamond in
+  `main.lsg` and a diagnostic reported inside `bad.lsgh` at line 2, column 10,
+  with no output file on failure.
 - `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
   (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
   are compiled, linked and run by the suites.

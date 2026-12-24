@@ -108,7 +108,7 @@ pub fn header_from_source(source: &str, source_name: &str) -> Result<String, Str
 
 /// Generate a header file from a `.lsg` source file.
 pub fn write_header_file(input: &Path, output: &Path) -> Result<String, String> {
-    let source = crate::read_source_limited(input)?;
+    let source = crate::include::expand_file(input)?;
     let name = input
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

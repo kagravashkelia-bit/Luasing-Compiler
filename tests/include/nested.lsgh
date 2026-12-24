@@ -1,0 +1,6 @@
+include "point.lsgh"
+
+task nested_value() -> integer
+    make q: Point = Point(1, 2)
+    give point_sum(q)
+end

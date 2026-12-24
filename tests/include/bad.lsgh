@@ -1,0 +1,3 @@
+task broken() -> integer
+    give "not an integer"
+end

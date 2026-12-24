@@ -6,12 +6,12 @@
 # 0x2BADB002 and %ebx = physical address of the Multiboot info structure.
 #
 #   _start (32-bit)  : clear .bss, save the Multiboot pointer, build minimal
-#                      identity page tables (2 MiB pages over the first 1 GiB),
+#                      identity page tables (one 1 GiB page over 0..1 GiB),
 #                      enable PAE + long mode, load the 64-bit GDT and jump
 #                      to long_mode_entry.
 #   long_mode_entry  : set the 16 KiB stack, fill the packed BootInfo packet
-#                      (memory map from the Multiboot mem_upper field when
-#                      present, else the static fallback map), call
+#                      (real Multiboot mmap when present, else mem_upper or the
+#                      static fallback), add kernel/module reservations, call
 #                      kernel_main(boot) with boot in %rdi (System V), and
 #                      halt with cli; hlt if it returns.
 #
@@ -100,40 +100,122 @@ long_mode_entry:
 
     # Fill the BootInfo packet (packed layout mirrored from kernel.lsg).
     lea boot_info(%rip), %rbx
-    lea memory_map(%rip), %rax
-    movq %rax, 8(%rbx)          # memory_map pointer
+    lea memory_map(%rip), %rdi
+    movq %rdi, 8(%rbx)          # memory_map pointer
     movq $24, 24(%rbx)          # memory_map_entry_size
     movq $0, 32(%rbx)           # framebuffer absent
     movq $0, 40(%rbx)           # width/height
     movq $0, 48(%rbx)           # pitch/bpp
 
-    # Use the Multiboot memory info when the loader provided it.
+    # Copy the Multiboot memory map when the loader provides one (flags bit 6).
+    # Each E820 entry is: u32 size (excluding itself), u64 base, u64 length,
+    # u32 type. Unknown types become "reserved"; only type 1 is usable RAM.
+    xorl %r8d, %r8d             # number of MemoryMapEntry records written
     movl mb_info_ptr(%rip), %ecx
     testl %ecx, %ecx
-    jz no_mbi
+    jz fallback_map
+    testl $0x40, (%ecx)
+    jz mem_upper_map
+    movl 44(%ecx), %r9d         # mmap_length
+    movl 48(%ecx), %esi         # mmap_addr
+mmap_loop:
+    testl %r9d, %r9d
+    jz mmap_done
+    cmpl $56, %r8d              # leave room for the kernel and modules
+    jae mmap_done
+    movl (%esi), %eax
+    cmpl $20, %eax              # standard E820 payload size
+    jne mmap_done
+    leal 4(%eax), %r10d
+    cmpl %r9d, %r10d
+    ja mmap_done                # malformed length: keep what we copied
+    movq 4(%esi), %r11
+    movq %r11, 0(%rdi)
+    movq 12(%esi), %r11
+    movq %r11, 8(%rdi)
+    movl 20(%esi), %r11d        # E820 type
+    cmpl $1, %r11d
+    je 1f
+    movl $2, %r11d              # reserved/firmware (ACPI, NVS, bad, ...)
+1:
+    movl %r11d, 16(%rdi)
+    movl $0, 20(%rdi)
+    addq $24, %rdi
+    incl %r8d
+    addl %r10d, %esi
+    subl %r10d, %r9d
+    jmp mmap_loop
+mmap_done:
+    testl %r8d, %r8d
+    jz mem_upper_map
+    jmp add_kernel
+mem_upper_map:
     testl $1, (%ecx)            # flags bit 0: mem_lower/mem_upper valid
-    jz no_mbi
+    jz fallback_map
     movl 8(%ecx), %eax          # mem_upper: KiB above 1 MiB
     shlq $10, %rax
     testq %rax, %rax
-    jnz 4f
-    movq $0x00100000, %rax
-4:
-    movq $0x00100000, memory_map(%rip)        # base
-    movq %rax, memory_map+8(%rip)             # length of usable RAM above 1 MiB
-    movl $1, memory_map+16(%rip)              # kind: usable
-    movl $0, memory_map+20(%rip)
-    lea __kernel_start(%rip), %rdx
-    lea __kernel_end(%rip), %rax
-    subq %rdx, %rax
-    movq %rdx, memory_map+24(%rip)            # kernel region base
-    movq %rax, memory_map+32(%rip)            # kernel region length
-    movl $3, memory_map+40(%rip)              # kind: kernel
-    movl $0, memory_map+44(%rip)
-    movq $2, 16(%rbx)                         # two entries
+    jz fallback_map
+    movq $0x00100000, 0(%rdi)
+    movq %rax, 8(%rdi)
+    movl $1, 16(%rdi)
+    movl $0, 20(%rdi)
+    addq $24, %rdi
+    incl %r8d
+add_kernel:
+    cmpl $63, %r8d
+    jae map_done
+    lea __kernel_start(%rip), %r10
+    lea __kernel_end(%rip), %r11
+    subq %r10, %r11
+    movq %r10, 0(%rdi)
+    movq %r11, 8(%rdi)
+    movl $3, 16(%rdi)
+    movl $0, 20(%rdi)
+    addq $24, %rdi
+    incl %r8d
+    # Boot modules (flags bit 3) are reserved too: mod_start/mod_end are u32.
+    testl $0x8, (%ecx)
+    jz map_done
+    movl 20(%ecx), %eax         # mods_count
+    testl %eax, %eax
+    jz map_done
+    movl 24(%ecx), %edx         # mods_addr
+module_loop:
+    testl %eax, %eax
+    jz map_done
+    cmpl $64, %r8d
+    jae map_done
+    movl (%edx), %r10d
+    movl 4(%edx), %r11d
+    cmpl %r11d, %r10d
+    jae module_next
+    movq %r10, 0(%rdi)
+    subq %r10, %r11
+    movq %r11, 8(%rdi)
+    movl $4, 16(%rdi)
+    movl $0, 20(%rdi)
+    addq $24, %rdi
+    incl %r8d
+module_next:
+    addl $12, %edx
+    decl %eax
+    jmp module_loop
+map_done:
+    movq %r8, 16(%rbx)
     jmp boot_ready
-no_mbi:
-    movq $2, 16(%rbx)                         # static fallback map
+fallback_map:
+    # No usable Multiboot map: reserve the kernel and offer RAM 16..128 MiB.
+    lea memory_map(%rip), %rdi
+    movq $0x00100000, 0(%rdi)
+    movq $0x00100000, 8(%rdi)
+    movl $3, 16(%rdi)
+    movl $0, 20(%rdi)
+    movq $0x01000000, 24(%rdi)
+    movq $0x07000000, 32(%rdi)
+    movl $1, 40(%rdi)
+    movl $0, 44(%rdi)
+    movq $2, 16(%rbx)
 boot_ready:
     lea boot_info(%rip), %rdi                 # first argument: boot pointer
     call kernel_main
@@ -372,17 +454,6 @@ boot_info:                  # packed BootInfo, 56 bytes
     .long 0                 # framebuffer_pitch
     .long 0                 # framebuffer_bpp
 
-    .align 8
-memory_map:                 # packed MemoryMapEntry[2], 48 bytes (fallback)
-    .quad 0x0000000000100000
-    .quad 0x0000000000100000
-    .long 3
-    .long 0
-    .quad 0x0000000001000000
-    .quad 0x0000000007000000
-    .long 1
-    .long 0
-
     .section .bss
     .align 16
 kernel_stack:
@@ -397,6 +468,9 @@ boot_pd:
     .align 8
 mb_info_ptr:
     .skip 8
+    .align 16
+memory_map:                 # packed MemoryMapEntry[64], 1536 bytes
+    .skip 64 * 24
 
     .align 16
 idt:

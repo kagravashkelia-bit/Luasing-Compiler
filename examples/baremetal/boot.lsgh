@@ -1,0 +1,24 @@
+# BootInfo packet shared by the assembly stub and the Luasing kernel.
+#
+# Layout is packed and mirrored byte for byte in stub.s. Offsets:
+#   0 magic, 4 version, 8 memory_map, 16 entry count, 24 entry size,
+#   32 framebuffer, 40 width, 44 height, 48 pitch, 52 bpp.
+packed record MemoryMapEntry
+    base: u64              # physical start address
+    length: u64            # bytes in the range
+    kind: u32              # 1 usable RAM, 2 reserved, 3 kernel, 4 boot module
+    reserved: u32
+end
+
+packed record BootInfo
+    magic: u32              # "LSBI" = 0x4942534C
+    version: u32            # 1
+    memory_map: pointer[MemoryMapEntry]
+    memory_map_entries: u64
+    memory_map_entry_size: u64
+    framebuffer: u64
+    framebuffer_width: u32
+    framebuffer_height: u32
+    framebuffer_pitch: u32
+    framebuffer_bpp: u32
+end

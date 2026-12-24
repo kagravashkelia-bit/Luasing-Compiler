@@ -595,9 +595,23 @@ impl<'a> Compiler<'a> {
     }
 
     /// 1-based line of a span in the source, for warnings and trap text.
+    /// Included headers add synthetic `#line` markers, so map the expanded
+    /// line back to the line the programmer wrote.
     fn line_of(&self, span: Span) -> usize {
         let pos = span.start.min(self.source.len());
-        self.line_starts.partition_point(|&start| start <= pos)
+        let physical = self.line_starts.partition_point(|&start| start <= pos);
+        if self.source.contains("#line ") {
+            if let Some((_, logical)) = crate::diag::logical_origin(
+                self.source,
+                self.line_starts
+                    .get(physical.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(0),
+            ) {
+                return logical;
+            }
+        }
+        physical
     }
 
     /// Record a deprecation warning once per (line, message).

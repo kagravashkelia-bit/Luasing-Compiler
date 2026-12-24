@@ -13,6 +13,7 @@ pub mod diag;
 pub mod elf;
 pub mod elf_obj;
 pub mod header;
+pub mod include;
 pub mod lexer;
 pub mod parser;
 pub mod pe;
@@ -154,7 +155,7 @@ pub fn compile_object_file(
     target: Target,
     triton: bool,
 ) -> Result<Vec<String>, String> {
-    let source = read_source_limited(input)?;
+    let source = include::expand_file(input)?;
     let (object, warnings) = compile_object_source_with_warnings(&source, target, triton)?;
     write_output_atomic(output, &object, false)?;
     Ok(warnings)
@@ -178,36 +179,7 @@ pub fn compile_file_with_warnings(
     target: Target,
     triton: bool,
 ) -> Result<Vec<String>, String> {
-    let metadata = std::fs::metadata(input)
-        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
-    if metadata.is_dir() {
-        return Err(format!(
-            "{} is a directory, not a .lsg source file",
-            input.display()
-        ));
-    }
-    const MAX_SOURCE: u64 = 8 * 1024 * 1024;
-    if metadata.len() > MAX_SOURCE {
-        return Err(format!(
-            "{}: source file exceeds the 8 MiB limit",
-            input.display()
-        ));
-    }
-    let file = std::fs::File::open(input)
-        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    file.take(MAX_SOURCE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("could not read {}: {e}", input.display()))?;
-    if bytes.len() as u64 > MAX_SOURCE {
-        return Err(format!(
-            "{}: source file exceeds the 8 MiB limit",
-            input.display()
-        ));
-    }
-    let source = String::from_utf8(bytes)
-        .map_err(|_| format!("{} is not valid UTF-8", input.display()))?;
+    let source = include::expand_file(input)?;
     let (image, warnings) = compile_source_with_warnings(&source, target, triton)?;
     // Write to a temporary file in the destination directory, then rename it
     // over the target so an existing output is never truncated on failure.

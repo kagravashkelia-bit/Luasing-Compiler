@@ -1,4 +1,4 @@
-# AA06 baremetal example kernel (x86-64, freestanding, no OS).
+# AA08 baremetal example kernel (x86-64, freestanding, no OS).
 #
 # Boot route: the image is a Multiboot v1 ELF (stub.s header) loaded at
 # 0x00100000 by QEMU `-kernel`. The stub leaves 32-bit mode, enters long
@@ -6,26 +6,11 @@
 # After that jump no firmware or OS service is used: the kernel talks to
 # the COM1 serial port with port I/O and, when BootInfo carries a
 # framebuffer, paints a simple pattern with volatile MMIO writes.
+#
+# The BootInfo/MemoryMapEntry layout lives in boot.lsgh, a C-style header
+# included once before parsing this file.
 
-packed record BootInfo
-    magic: u32              # offset 0:  "LSBI" = 0x4942534C
-    version: u32            # offset 4:  1
-    memory_map: u64         # offset 8:  pointer to MemoryMapEntry[]
-    memory_map_entries: u64 # offset 16: number of entries
-    memory_map_entry_size: u64 # offset 24: sizeof(MemoryMapEntry) = 24
-    framebuffer: u64        # offset 32: 0 when absent
-    framebuffer_width: u32  # offset 40
-    framebuffer_height: u32 # offset 44
-    framebuffer_pitch: u32  # offset 48: bytes per line
-    framebuffer_bpp: u32    # offset 52
-end
-
-packed record MemoryMapEntry
-    base: u64
-    length: u64
-    kind: u32               # 1 = usable RAM, 2 = reserved, 3 = kernel
-    reserved: u32
-end
+include "boot.lsgh"
 
 foreign task luasing_trap(code: integer) -> nothing
 foreign task luasing_arch_init() -> nothing
@@ -65,6 +50,269 @@ task serial_print(s: text)
     end
 end
 
+task serial_u64(value: u64)
+    when value == 0
+        serial_put(48 as u8)
+    otherwise
+        make digits: bytes[24] = zero
+        make n: integer = 0
+        make v: u64 = value
+        while v != 0
+            digits[n] = ((v % 10) + 48) as integer
+            n = n + 1
+            v = v / 10
+        end
+        while n > 0
+            n = n - 1
+            serial_put(digits[n] as u8)
+        end
+    end
+end
+
+task serial_hex64(value: u64)
+    serial_print("0x")
+    make shift: integer = 60
+    while shift >= 0
+        make nibble: u64 = (value >> shift) & 15
+        when nibble < 10
+            serial_put((nibble as integer + 48) as u8)
+        otherwise
+            serial_put((nibble as integer + 55) as u8)
+        end
+        shift = shift - 4
+    end
+end
+
+task serial_bool(ok: boolean)
+    when ok
+        serial_print("yes")
+    otherwise
+        serial_print("no")
+    end
+end
+
+task serial_newline()
+    serial_put(10 as u8)
+end
+
+# ---- AA08 physical page allocator -------------------------------------
+# One bit per 4 KiB page in [0, 1 GiB): bit = 1 means free. The boot page
+# table maps only the first 1 GiB identity, so giving out memory above that
+# would produce an inaccessible pointer. The bitmap starts at zero, which
+# means "reserved"; memory_init() frees only entries the boot map marks as
+# usable RAM (kind 1) and then clears the kernel and module ranges.
+const page_size: u64 = 4096
+const page_limit: u64 = 262144          # 1 GiB / 4 KiB
+const bitmap_bytes: integer = 32768
+make page_bitmap: bytes[32768] = zero
+make alloc_map: pointer[MemoryMapEntry] = null
+make alloc_entries: integer = 0
+make alloc_cursor: integer = 256        # never hand out the first 1 MiB
+
+task set_free_bit(page: integer)
+    make index: integer = page / 8
+    make bit: integer = page % 8
+    make old: integer = page_bitmap[index] as integer
+    page_bitmap[index] = old | (1 << bit)
+end
+
+task clear_free_bit(page: integer)
+    make index: integer = page / 8
+    make bit: integer = page % 8
+    make old: integer = page_bitmap[index] as integer
+    page_bitmap[index] = old & (255 - (1 << bit))
+end
+
+task is_free_bit(page: integer) -> boolean
+    make index: integer = page / 8
+    make bit: integer = page % 8
+    make old: integer = page_bitmap[index] as integer
+    give (old & (1 << bit)) != 0
+end
+
+task mark_usable(base: u64, length: u64)
+    when length != 0
+        make start: u64 = base + 4095
+        start = start / 4096
+        make finish: u64 = (base + length) / 4096
+        when start < 256
+            start = 256
+        end
+        when finish > page_limit
+            finish = page_limit as u64
+        end
+        when start < finish
+            make page: u64 = start
+            while page < finish
+                set_free_bit(page as integer)
+                page = page + 1
+            end
+        end
+    end
+end
+
+task reserve_range(base: u64, length: u64)
+    when length != 0
+        make start: u64 = (base + 4095) / 4096
+        make finish: u64 = (base + length + 4095) / 4096
+        when start < 256
+            start = 256
+        end
+        when finish > page_limit
+            finish = page_limit as u64
+        end
+        when start < finish
+            make page: u64 = start
+            while page < finish
+                clear_free_bit(page as integer)
+                page = page + 1
+            end
+        end
+    end
+end
+
+task page_in_kind(address: u64, kind: u32) -> boolean
+    make i: integer = 0
+    while i < alloc_entries
+        when alloc_map[i].kind == kind
+            make finish: u64 = alloc_map[i].base + alloc_map[i].length
+            when address >= alloc_map[i].base
+                when address < finish
+                    give true
+                end
+            end
+        end
+        i = i + 1
+    end
+    give false
+end
+
+task page_is_reserved(address: u64) -> boolean
+    when page_in_kind(address, 3)
+        give true
+    end
+    when page_in_kind(address, 4)
+        give true
+    end
+    give false
+end
+
+task page_has_non_usable(address: u64) -> boolean
+    make i: integer = 0
+    while i < alloc_entries
+        when alloc_map[i].kind != 1
+            make finish: u64 = alloc_map[i].base + alloc_map[i].length
+            when address >= alloc_map[i].base
+                when address < finish
+                    give true
+                end
+            end
+        end
+        i = i + 1
+    end
+    give false
+end
+
+task memory_init(info: pointer[BootInfo])
+    alloc_map = info[0].memory_map
+    alloc_entries = info[0].memory_map_entries as integer
+    alloc_cursor = 256
+    # Start from "everything reserved" and free exactly the usable entries.
+    make i: integer = 0
+    while i < bitmap_bytes
+        page_bitmap[i] = 0
+        i = i + 1
+    end
+    i = 0
+    while i < alloc_entries
+        when alloc_map[i].kind == 1
+            mark_usable(alloc_map[i].base, alloc_map[i].length)
+        end
+        i = i + 1
+    end
+    # Kernel image (including the stack and the page tables) and boot modules
+    # are inside usable entries, so clear their pages explicitly.
+    i = 0
+    while i < alloc_entries
+        make kind: u32 = alloc_map[i].kind
+        when kind == 3
+            reserve_range(alloc_map[i].base, alloc_map[i].length)
+        end
+        when kind == 4
+            reserve_range(alloc_map[i].base, alloc_map[i].length)
+        end
+        i = i + 1
+    end
+end
+
+task free_page_count() -> integer
+    make count: integer = 0
+    make i: integer = 0
+    while i < bitmap_bytes
+        make value: integer = page_bitmap[i] as integer
+        while value != 0
+            count = count + (value & 1)
+            value = value >> 1
+        end
+        i = i + 1
+    end
+    give count
+end
+
+export task alloc_page() -> integer
+    # Linear scan from the cursor, then wrap once. Each allocation advances
+    # the cursor, so filling the whole map is O(number of pages), not O(n^2).
+    make start: integer = alloc_cursor
+    make page: integer = start
+    while page < page_limit as integer
+        when is_free_bit(page)
+            clear_free_bit(page)
+            alloc_cursor = page + 1
+            give (page as integer) * 4096
+        end
+        page = page + 1
+    end
+    page = 256
+    while page < start
+        when is_free_bit(page)
+            clear_free_bit(page)
+            alloc_cursor = page + 1
+            give (page as integer) * 4096
+        end
+        page = page + 1
+    end
+    alloc_cursor = page_limit as integer
+    give 0
+end
+
+export task free_page(address: integer) -> boolean
+    when (address % 4096) != 0
+        give false
+    end
+    when address < 0x00100000
+        give false
+    end
+    when address >= 0x40000000
+        give false
+    end
+    make page: integer = address / 4096
+    when page_in_kind(address as u64, 1) == false
+        give false
+    end
+    when page_is_reserved(address as u64)
+        give false
+    end
+    when is_free_bit(page)
+        # Refuse a second free instead of silently corrupting the bitmap.
+        give false
+    end
+    set_free_bit(page)
+    when page < alloc_cursor
+        alloc_cursor = page
+    end
+    give true
+end
+
 task paint_framebuffer(info: pointer[BootInfo])
     make fb: u64 = info[0].framebuffer
     make width: u32 = info[0].framebuffer_width
@@ -98,6 +346,74 @@ task timer_handler(vector: integer) -> nothing
     end
 end
 
+task memory_report(info: pointer[BootInfo])
+    memory_init(info)
+    make free_before: integer = free_page_count()
+    serial_print("memory map entries: ")
+    serial_u64(info[0].memory_map_entries)
+    serial_newline()
+    serial_print("free pages: ")
+    serial_u64(free_before as u64)
+    serial_newline()
+
+    make kernel_base: u64 = 0
+    make i: integer = 0
+    while i < info[0].memory_map_entries as integer
+        when info[0].memory_map[i].kind == 3
+            kernel_base = info[0].memory_map[i].base
+        end
+        i = i + 1
+    end
+    serial_print("free kernel page: ")
+    serial_bool(free_page(kernel_base as integer))
+    serial_newline()
+
+    make a: integer = alloc_page()
+    make b: integer = alloc_page()
+    serial_print("alloc a: ")
+    serial_hex64(a as u64)
+    serial_newline()
+    serial_print("alloc b: ")
+    serial_hex64(b as u64)
+    serial_newline()
+    serial_print("alloc a reserved range: ")
+    serial_bool(page_has_non_usable(a as u64))
+    serial_newline()
+    serial_print("alloc b reserved range: ")
+    serial_bool(page_has_non_usable(b as u64))
+    serial_newline()
+    serial_print("free a: ")
+    serial_bool(free_page(a))
+    serial_newline()
+    make a2: integer = alloc_page()
+    serial_print("realloc a: ")
+    serial_hex64(a2 as u64)
+    serial_newline()
+    serial_print("reused a: ")
+    serial_bool(a2 == a)
+    serial_newline()
+
+    # Negative path: consume every free page until alloc_page() reports the
+    # map empty, then restore the bitmap and check the count matches the map.
+    memory_init(info)
+    make count: integer = 0
+    make p: integer = alloc_page()
+    while p != 0
+        count = count + 1
+        p = alloc_page()
+    end
+    serial_print("exhausted pages: ")
+    serial_u64(count as u64)
+    serial_newline()
+    serial_print("pages match usable: ")
+    serial_bool(count == free_before)
+    serial_newline()
+    serial_print("out of pages again: ")
+    serial_bool(alloc_page() == 0)
+    serial_newline()
+    memory_init(info)
+end
+
 export task kernel_main(boot: pointer) -> nothing
     make info: pointer[BootInfo] = boot
     serial_init()
@@ -105,6 +421,7 @@ export task kernel_main(boot: pointer) -> nothing
         when info[0].version == 1
             serial_print("Luasing baremetal OK")
             serial_put(10 as u8)
+            memory_report(info)
         end
     end
     luasing_arch_init()

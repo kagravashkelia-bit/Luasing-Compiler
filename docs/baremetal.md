@@ -31,6 +31,30 @@ Direct mode (without `--emit-object`) is rejected with the correct command in
 the message. `uefi-x64` stays as it was (`lsgc boot.lsg --target uefi-x64 -o
 boot.efi`).
 
+## C-style headers (`include`)
+
+A top-level line at column 1 includes another source file:
+
+```lsg
+include "boot.lsgh"
+```
+
+- The directive must be the whole line; `include` inside a task or indented is
+  an ordinary identifier/token and does not include anything.
+- The path is relative to the **including** file, never the current
+  directory, and must end in `.lsgh`. Absolute paths are rejected.
+- A file is expanded at most once per translation unit, so diamonds and
+  include cycles terminate without guard macros. Limits: depth 32, 256 files
+  and 8 MiB of expanded source.
+- Expanded files get generated `#line` markers. Diagnostics therefore report
+  the header's own name, line and column. The text is included before lexing,
+  so a header can contain records, tasks, constants and other declarations —
+  not statements outside a task.
+
+`examples/baremetal/boot.lsgh` is the reference example: `kernel.lsg` uses it
+for the packed `BootInfo`/`MemoryMapEntry` declarations while `stub.s` mirrors
+the same bytes in assembly.
+
 ## Profile
 
 The freestanding profile is enforced at compile time with the usual Luasing
@@ -79,6 +103,54 @@ alternative):
   `heap` carries no heap or arena data at all (`nm` shows no `__rt_heap` or
   `__rt_arena`). `heap` is rejected on hosted targets.
 
+## Memory map, allocator and paging (AA08)
+
+The example does not guess memory. The boot stub reads the Multiboot v1
+`mmap` (flag bit 6): each entry with E820 type 1 becomes kind 1 and every
+other type becomes kind 2. The kernel image is appended as kind 3 and
+Multiboot modules as kind 4. Up to 56 loader entries are copied; if the loader
+provides no mmap, the stub falls back to `mem_upper` (or two static entries)
+and still reserves the kernel. `BootInfo.memory_map` points at that array.
+
+Kinds used by the example:
+
+| kind | Meaning | Allocatable? |
+|---|---|---|
+| 1 | usable RAM | yes, only inside the mapped 1 GiB |
+| 2 | firmware/BIOS reserved, ACPI, non-RAM | never |
+| 3 | kernel image | never |
+| 4 | Multiboot boot module | never |
+
+The stub builds a single 1 GiB identity mapping (`PML4[0]` → a boot page
+directory with one 1 GiB page). That is enough to run at `0x100000`, touch the
+low memory map and reach the COM1/framebuffer. It is **not** a paging API:
+there are no per-process page tables, no permission bits beyond that one
+large mapping, no copy-on-write and no demand paging. The boot route therefore
+leaves paging in a known, documented state: identity in `0 .. 0x40000000`,
+with memory above that range not accessible. Low memory below 1 MiB is mapped
+but never handed out by the allocator. The allocator mirrors that limit.
+
+The kernel's simple physical allocator:
+
+- wraps a 32 KiB bitmap over 262,144 4 KiB pages (`0 .. 1 GiB`); a set bit
+  means free;
+- starts all-reserved, marks kind-1 entries free, then clears kernel/module
+  and all non-usable pages again; pages below 1 MiB stay reserved;
+- exports `alloc_page() -> integer` (physical, page-aligned address, or `0`
+  when exhausted) and `free_page(address: integer) -> boolean` (rejects
+  unaligned, low, non-usable, reserved, kernel/module and doubly freed pages);
+- scans linearly from the previous allocation and wraps at 1 GiB. It does not
+  coalesce into larger blocks or support requests above a page.
+
+The kernel's AA08 self-test reports the real map size, refusal to free a
+kernel page, two allocations, a reserved-range overlap query, free/reuse,
+full exhaustion and the count comparison, then reinitialises the allocator.
+The QEMU tests in both suites assert those C-ABI reports (plus the AA06/AA07
+lines); the serial report must contain 15 lines, and allocations must never
+overlap a reserved range. The report is not a substitute for a driver: it
+tests the allocator against the boot map, not against every device or ACPI
+table.
+
 ## Audited builtins
 
 Only pure, in-program builtins that do not touch an OS or firmware are
@@ -123,6 +195,107 @@ Everything else is rejected with a help line naming the alternative:
 | Heap | Fixed 8 MiB arena in `.bss` | Rejected until declared (AA04) |
 | Entry | UEFI `EfiMain` via `task main` | Exported `kernel_main(boot: pointer)` called by the stub |
 
+## Create a minimal OS step by step
+
+The checked-in `examples/baremetal/` is the starter; do not rebuild it from
+memory. This is the complete flow from source to serial output:
+
+1. Build the compiler with `cargo build --release`. Have an x86-64 assembler,
+   linker and QEMU. On Linux the example uses GNU `as`, `ld` and `objcopy`; on
+   Windows the suite uses `clang --target=x86_64-elf`, `ld.lld` and
+   `llvm-objcopy`.
+2. Read `kernel.lsg`, `boot.lsgh`, `stub.s` and `linker.ld`. The compiler
+   produces only a relocatable kernel object; the stub and linker script are
+   part of your OS.
+3. Produce the Luasing object:
+
+   ```sh
+   mkdir -p build
+   ./target/release/lsgc examples/baremetal/kernel.lsg \
+       --target baremetal-x64 --emit-object -o build/kernel.o
+   ```
+
+4. Assemble the boot stub and link the image:
+
+   ```sh
+   as --64 examples/baremetal/stub.s -o build/stub.o
+   ld -T examples/baremetal/linker.ld -z noexecstack \
+       -o build/kernel.elf build/stub.o build/kernel.o
+   ```
+
+5. Turn the ELF into the Multiboot flat binary and boot it:
+
+   ```sh
+   objcopy -O binary build/kernel.elf build/kernel.bin
+   qemu-system-x86_64 -kernel build/kernel.bin -display none \
+       -serial file:serial.txt -monitor none -no-reboot -m 128M
+   cat serial.txt
+   ```
+
+   The image prints `Luasing baremetal OK`, the AA08 memory report and
+   `Luasing interrupts OK`, then halts. `-kernel` loads the Multiboot v1
+   header; no BIOS disk, UEFI firmware or OS is involved after the jump to
+   long mode.
+
+6. Change `kernel_main` and `memory_report` in `kernel.lsg` for your code.
+   Add declarations to `boot.lsgh` (or another `.lsgh`) and include them;
+   keep the packed layout in sync with `stub.s` if you change `BootInfo`.
+   Linker symbols already reserve the actual kernel image and its `.bss`.
+
+7. Re-run the build and QEMU after every change. The example suites are a
+   safe regression loop: `tests/run_tests_linux.sh` on Linux and
+   `tests/run_tests.ps1` on Windows.
+
+## Honest limits
+
+This is a teaching kernel, not a complete operating system. In particular:
+
+- **x86-64 only**, Multiboot v1, loaded at `0x100000`; no UEFI, ARM, RISC-V
+  or 32-bit mode support. Only the first 1 GiB is identity-mapped.
+- **Single CPU, single thread.** There is no scheduler, no preemption between
+  tasks, no context switch, no user mode and no syscall interface.
+- **No driver framework.** The example drives only COM1, a linear framebuffer
+  when the loader supplies one, the 8259 PIC and the PIT. There is no disk,
+  filesystem, keyboard, network, USB, PCI enumeration, ACPI or SMBIOS.
+- **No memory protection.** The one large mapping has no NX/W^X or per-page
+  permissions; code, data and MMIO are all reachable as raw memory. The
+  allocator is a low-1 GiB bitmap, not virtual memory or a general-paged
+  kernel. Requests above one page, coalescing and zones are not implemented.
+- **Intentionally unsafe.** Pointers, volatile MMIO and port I/O are visible,
+  unchecked casts and `pointer_to_integer` are allowed, and a bad address can
+  hang the machine. Some arithmetic traps are checked, but there is no
+  process boundary to contain a bug.
+- **Interrupt scope.** The IDT/PIC/PIT path is a demo: the wrapper saves the
+  general registers before a SysV handler, but not a full floating-point/XMM
+  context, and a trap inside a handler halts rather than recovering. Handlers
+  must not assume a preemptive scheduler exists.
+- **No runtime services.** No libc, dynamic loader, filesystem, clock API or
+  default heap; hosted builtins are compile-time errors. `heap <bytes>` is
+  opt-in and static in `.bss`.
+- **Boot environment assumptions.** The stub assumes a loader that enters in
+  32-bit protected mode with a valid Multiboot info pointer and provides a
+  usable low memory map. It does not retry alternative boot protocols.
+
+## Compared with freestanding C
+
+| Concern | Freestanding C | Luasing baremetal-x64 |
+|---|---|---|
+| Build output | ELF object from `gcc/clang -ffreestanding -nostdlib` | ELF relocatable object from `lsgc --emit-object`; linking is external |
+| Runtime start | You write `_start`, stack, BSS clear, linker script | Same job, shown in `stub.s` and `linker.ld` |
+| Libraries | Same: no libc unless you link one in | No libc; pure builtins are allowed and hosted ones are rejected |
+| ABI interop | SysV AMD64 | Exported/foreign tasks use the same SysV AMD64 boundary, so C and assembly can be linked |
+| Allocator | You implement one | The AA08 example implements a bitmap allocator over the real boot map |
+| Undefined behaviour | Present in C and not removed by `-ffreestanding` | Pointers and MMIO are still unsafe; some arithmetic/stack/null checks trap |
+| Tooling | Mature compilers, debuggers and static analyzers | Younger toolchain; a small, auditable compiler with explicit profile rules |
+| Isolation | None unless you build it | None unless you build it |
+
+The practical difference is not that one is magically safe: both trust your
+kernel. Luasing makes the freestanding boundary explicit at compile time and
+keeps the example's unsafe hardware work visible; C gives you decades of
+tooling and existing freestanding code. Writing the same bootstrap, serial
+port and page allocator in C remains a reasonable comparison and is the
+baseline this example is meant to teach.
+
 ## Status of the series
 
 - **AA01 (this phase)**: target, freestanding profile diagnostics, SysV
@@ -153,13 +326,13 @@ Everything else is rejected with a help line naming the alternative:
   Multiboot v1 image (AOUT kludge header, `objcopy -O binary`): 32-bit
   `_start` clears `.bss`, builds a page-table pair that works as legacy PAE
   PDPT/PD and as 4-level PML4/PDPT (1 GiB identity page), enters long mode,
-  fills `BootInfo` from the Multiboot `mem_upper` field when present, calls
-  `kernel_main(boot)` and halts. The kernel configures COM1 (115200 8N1)
-  with `port_out8`/`port_in8`, prints `Luasing baremetal OK`, paints a
-  striped 32-bpp framebuffer pattern when `BootInfo.framebuffer != 0`, and
-  returns to the stub halt loop. The Linux suite boots the flat image with
-  `qemu-system-x86_64` and asserts the exact serial line (explicit SKIP if
-  QEMU or objcopy is missing).
+  fills `BootInfo` from the Multiboot memory map (with a `mem_upper`
+  fallback), calls `kernel_main(boot)` and halts. The kernel configures COM1
+  (115200 8N1) with `port_out8`/`port_in8`, prints `Luasing baremetal OK`,
+  paints a striped 32-bpp framebuffer pattern when `BootInfo.framebuffer !=
+  0`, and returns to the stub halt loop. The suites boot the flat image with
+  `qemu-system-x86_64` and assert the serial output (explicit SKIP if QEMU or
+  the ELF tools are missing).
 - **AA07 (done)**: IDT/PIC/PIT set-up in the stub (`luasing_arch_init`),
   handler registration from Luasing (`luasing_irq_register(vector,
   task(integer) -> nothing)`), 16 IRQ stubs plus `isr_common` (saves all GP
@@ -167,6 +340,13 @@ Everything else is rejected with a help line naming the alternative:
   vector in `rdi`, sends the PIC EOI, restores registers and returns with
   `iretq`); bad vectors halt.
   The example counts five 100 Hz PIT ticks with `cpu_hlt()` and prints
-  `Luasing interrupts OK` over COM1; the Linux suite boots it in QEMU and
-  asserts both serial lines plus the `iretq`/`lidt` disassembly.
-- AA08: physical memory, paging and closing documentation.
+  `Luasing interrupts OK` over COM1; the suites boot it in QEMU and assert
+  both serial lines (Linux also checks the `iretq`/`lidt` disassembly).
+- **AA08 (done)**: real Multiboot memory map consumption with firmware
+  reserved ranges, kernel and module reservation, a 4 KiB bitmap allocator
+  (`alloc_page`/`free_page`) over the mapped 1 GiB, a QEMU self-test proving
+  no reserved overlap plus free/reuse and full exhaustion, the `.lsgh`
+  header include used by `examples/baremetal/boot.lsgh`, and the complete
+  minimal-OS guide, limits and C comparison in this document. The Windows
+  and Linux suites assert the map-derived serial report; no release note was
+  added because no release was requested.

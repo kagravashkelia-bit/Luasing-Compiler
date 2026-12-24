@@ -1122,7 +1122,16 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v objcopy >/dev/nul
     timeout 5s qemu-system-x86_64 -kernel "$bex/kernel.bin" -display none -serial "file:$bex/serial.txt" -monitor none -no-reboot >/dev/null 2>"$bex/qemu.err"
     check "AA06 QEMU boot prints the kernel line on COM1" ok "$(grep -qx 'Luasing baremetal OK' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
     check "AA07 timer interrupt line printed from the handler path" ok "$(grep -qx 'Luasing interrupts OK' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
-    check "AA07 serial output is exactly the two expected lines" 2 "$(wc -l <"$bex/serial.txt" 2>/dev/null | tr -d ' ')"
+    check "AA08 reports a non-empty Multiboot map" ok "$(awk -F': ' '/^memory map entries:/{print ($2+0>0)?"ok":"bad"}' "$bex/serial.txt" 2>/dev/null | head -1)"
+    check "AA08 reports usable free pages" ok "$(awk -F': ' '/^free pages:/{print ($2+0>0)?"ok":"bad"}' "$bex/serial.txt" 2>/dev/null | head -1)"
+    check "AA08 refuses to free a reserved kernel page" ok "$(grep -qx 'free kernel page: no' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
+    check "AA08 allocations avoid reserved ranges" ok "$(grep -qx 'alloc a reserved range: no' "$bex/serial.txt" 2>/dev/null && grep -qx 'alloc b reserved range: no' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
+    check "AA08 free and reuse succeeds" ok "$(grep -qx 'free a: yes' "$bex/serial.txt" 2>/dev/null && grep -qx 'reused a: yes' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
+    a_page="$(sed -n 's/^alloc a: //p' "$bex/serial.txt" 2>/dev/null)"
+    a2_page="$(sed -n 's/^realloc a: //p' "$bex/serial.txt" 2>/dev/null)"
+    check "AA08 reallocation returns the same page" "$a_page" "$a2_page"
+    check "AA08 exhaustion matches the map's usable pages" ok "$(grep -qx 'pages match usable: yes' "$bex/serial.txt" 2>/dev/null && grep -qx 'out of pages again: yes' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
+    check "AA08 serial output has the full 15-line report" 15 "$(wc -l <"$bex/serial.txt" 2>/dev/null | tr -d ' ')"
     if command -v objdump >/dev/null 2>&1; then
         disq="$(objdump -d "$bex/kernel.elf" 2>/dev/null)"
         check "AA07 interrupt wrapper returns with iretq" ok "$(printf '%s' "$disq" | grep -q 'iretq' && echo ok || echo missing)"
@@ -1133,6 +1142,24 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v objcopy >/dev/nul
 else
     echo "  SKIP AA06/AA07/AA08 QEMU boot check (qemu-system-x86_64, objcopy or the linked kernel is missing; CI runs it)"
 fi
+
+# ---- C-style .lsgh headers ----
+echo '== C-style headers (.lsgh) =='
+inc="$out/include"
+mkdir -p "$inc"
+if compile "$tests/include/main.lsg" "$inc/main.exe"; then
+    check "include compiles a .lsgh header diamond" ok ok
+    run_capture "$inc/main.exe"
+    check "include program exit code" 0 "$run_code"
+    check_file "include program output" "$out/.run.out" '42|3'
+else
+    check "include compiles a .lsgh header diamond" ok "error: $(head -1 "$inc/main.exe.log")"
+fi
+timeout 60s "$LSGC" "$(hostpath "$tests/include/bad_main.lsg")" --target linux-x64 -o "$(hostpath "$inc/bad.exe")" >"$inc/bad.log" 2>&1
+bad_code=$?
+check "include error exit code" 1 "$bad_code"
+check "include error points into the header" ok "$(grep -q 'bad.lsgh: line 2, column 10' "$inc/bad.log" && echo ok || echo missing)"
+check "include error creates no output" absent "$([ -e "$inc/bad.exe" ] && echo present || echo absent)"
 
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
@@ -1195,6 +1222,7 @@ direct_linux=(
     security/baremetal_read_line security/baremetal_file security/baremetal_env
     security/baremetal_time security/baremetal_arg security/baremetal_vault
     security/baremetal_heap security/baremetal_arena security/baremetal_dll
+    include/main include/bad_main
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done

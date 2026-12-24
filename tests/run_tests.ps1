@@ -1038,6 +1038,76 @@ foreach ($name in $bmrej.Keys) {
     Check "baremetal rejects $name" (($c.Code -eq 1) -and $msg -and $noOut) ("code=" + $c.Code + " " + $c.Text)
 }
 
+# ---- baremetal AA06/AA07/AA08 kernel in QEMU ----
+Write-Host '== baremetal kernel in QEMU (AA06/AA07/AA08) =='
+$barex = Join-Path $out 'baremetal_example'
+New-Item -ItemType Directory -Force -Path $barex | Out-Null
+$barek = Compile (Join-Path $root 'examples/baremetal/kernel.lsg') (Join-Path $barex 'kernel.obj') 'baremetal-x64' '--emit-object'
+Check 'AA08 example kernel compiles to an object' $barek.Ok $barek.Text
+$bclang = (Get-Command clang -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+$blld = (Get-Command ld.lld -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+$bobjcopy = (Get-Command llvm-objcopy -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if ($barek.Ok -and $bclang -and $blld -and $bobjcopy -and (Test-Path $qemu)) {
+    & $bclang --target=x86_64-elf -c (Join-Path $root 'examples/baremetal/stub.s') -o (Join-Path $barex 'stub.o') 2>&1 | Out-Null
+    Check 'AA06 boot stub assembles' ($LASTEXITCODE -eq 0) ("clang exit=" + $LASTEXITCODE)
+    & $blld -T (Join-Path $root 'examples/baremetal/linker.ld') -z noexecstack (Join-Path $barex 'stub.o') (Join-Path $barex 'kernel.obj') -o (Join-Path $barex 'kernel.elf') 2>&1 | Out-Null
+    Check 'AA06 kernel links' ($LASTEXITCODE -eq 0) ("lld exit=" + $LASTEXITCODE)
+    if (Test-Path (Join-Path $barex 'kernel.elf')) {
+        & $bobjcopy -O binary (Join-Path $barex 'kernel.elf') (Join-Path $barex 'kernel.bin') 2>&1 | Out-Null
+        Check 'AA06 flat image produced' ($LASTEXITCODE -eq 0) ("objcopy exit=" + $LASTEXITCODE)
+    }
+    if (Test-Path (Join-Path $barex 'kernel.bin')) {
+        $bserial = Join-Path $barex 'serial.txt'
+        Remove-Item $bserial -Force -ErrorAction SilentlyContinue
+        $bp = Start-Process -FilePath $qemu -PassThru -WindowStyle Hidden -ArgumentList @(
+            '-kernel', (Join-Path $barex 'kernel.bin'), '-display', 'none',
+            '-serial', "file:$bserial", '-monitor', 'none', '-no-reboot', '-m', '128M')
+        $bdeadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $bdeadline) {
+            Start-Sleep -Milliseconds 200
+            if ((Test-Path $bserial) -and ((Get-Content $bserial -Raw) -match 'out of pages again')) { break }
+        }
+        Start-Sleep -Milliseconds 300
+        if ((-not $bp.HasExited)) { Stop-Process -Id $bp.Id -Force -ErrorAction SilentlyContinue }
+        $btext = if (Test-Path $bserial) { Get-Content $bserial -Raw } else { '' }
+        $blines = @(if (Test-Path $bserial) { Get-Content $bserial })
+        Check 'AA06 QEMU boot prints the kernel line on COM1' ($blines -contains 'Luasing baremetal OK') $btext
+        Check 'AA07 timer interrupt line printed from the handler path' ($blines -contains 'Luasing interrupts OK') $btext
+        $bmm = [regex]::Match($btext, '(?m)^memory map entries: (\d+)$')
+        Check 'AA08 reports a non-empty Multiboot map' ($bmm.Success -and ([int]$bmm.Groups[1].Value -gt 0)) $btext
+        $bfree = [regex]::Match($btext, '(?m)^free pages: (\d+)$')
+        Check 'AA08 reports usable free pages' ($bfree.Success -and ([int]$bfree.Groups[1].Value -gt 0)) $btext
+        Check 'AA08 refuses to free a reserved kernel page' ($blines -contains 'free kernel page: no') $btext
+        Check 'AA08 allocations avoid reserved ranges' (($blines -contains 'alloc a reserved range: no') -and ($blines -contains 'alloc b reserved range: no')) $btext
+        Check 'AA08 free and reuse succeeds' (($blines -contains 'free a: yes') -and ($blines -contains 'reused a: yes')) $btext
+        $ba = [regex]::Match($btext, '(?m)^alloc a: (\S+)$').Groups[1].Value
+        $ba2 = [regex]::Match($btext, '(?m)^realloc a: (\S+)$').Groups[1].Value
+        Check 'AA08 reallocation returns the same page' ($ba -and $ba -eq $ba2) ("alloc=$ba realloc=$ba2")
+        Check 'AA08 exhaustion matches the map''s usable pages' (($blines -contains 'pages match usable: yes') -and ($blines -contains 'out of pages again: yes')) $btext
+        Check 'AA08 serial output has the full 15-line report' ($blines.Count -eq 15) ("lines=" + $blines.Count + " " + $btext)
+    }
+} else {
+    Skip 'AA06/AA07/AA08 QEMU boot check' 'clang, ld.lld, llvm-objcopy or QEMU is missing'
+}
+
+# ---- C-style .lsgh headers ----
+Write-Host '== C-style headers (.lsgh) =='
+$incdir = Join-Path $out 'include'
+New-Item -ItemType Directory -Force -Path $incdir | Out-Null
+$incmain = Compile (Join-Path $tests 'include/main.lsg') (Join-Path $incdir 'main.exe')
+Check 'include compiles a .lsgh header diamond' $incmain.Ok $incmain.Text
+if ($incmain.Ok) {
+    $incrun = RunExe (Join-Path $incdir 'main.exe')
+    Check 'include program exit code' ($incrun.Code -eq 0) ("code=" + $incrun.Code + " " + $incrun.Text)
+    CheckLines 'include program output' $incrun.Out @('42', '3')
+} else {
+    CheckLines 'include program output' '' @('42', '3')
+}
+$incbad = Compile (Join-Path $tests 'include/bad_main.lsg') (Join-Path $incdir 'bad.exe')
+Check 'include error exit code' ($incbad.Code -eq 1) ("code=" + $incbad.Code + " " + $incbad.Text)
+Check 'include error points into the header' ($incbad.Text -match 'bad\.lsgh: line 2, column 10') $incbad.Text
+Check 'include error creates no output' (-not (Test-Path (Join-Path $incdir 'bad.exe'))) 'output file created'
+
 # ---- callbacks with a trampoline (Z07) ----
 Write-Host '== callbacks (win-x64) =='
 $cbobj = Join-Path $out 'callback.obj'
@@ -1165,6 +1235,7 @@ $directWin = @(
     'security/baremetal_read_line', 'security/baremetal_file', 'security/baremetal_env',
     'security/baremetal_time', 'security/baremetal_arg', 'security/baremetal_vault',
     'security/baremetal_heap', 'security/baremetal_arena', 'security/baremetal_dll',
+    'include/main', 'include/bad_main',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}
@@ -1178,10 +1249,12 @@ $testsPrefix = $tests.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorCh
 # The exclusion is a full directory prefix (with the trailing separator), so
 # tests/outside/, tests/output/ or tests/out2/ are NOT excluded and their
 # .lsg files have to be registered like any other. -Force also walks hidden
-# and system entries (Linux sees .hidden/ too), and -Filter *.lsg is
-# case-insensitive on Windows so an upper-case .LSG is caught as well.
+# and system entries (Linux sees .hidden/ too). Do not use -Filter *.lsg:
+# Windows matches it case-insensitively and also matches .lsgh headers; check
+# the extension explicitly. An upper-case .LSG is still caught.
 $outPrefix = (Join-Path $tests 'out') + [System.IO.Path]::DirectorySeparatorChar
-foreach ($f in (Get-ChildItem $tests -Recurse -Force -File -Filter *.lsg)) {
+foreach ($f in (Get-ChildItem $tests -Recurse -Force -File)) {
+    if ($f.Extension -ne '.lsg' -and $f.Extension -ne '.LSG') { continue }
     if ($f.FullName.StartsWith($outPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
     $rel = $f.FullName.Substring($testsPrefix.Length)
     $rel = $rel.Substring(0, $rel.Length - 4).Replace('\', '/')

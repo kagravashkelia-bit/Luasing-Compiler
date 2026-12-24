@@ -1,0 +1,8 @@
+packed record Point
+    x: integer
+    y: integer
+end
+
+task point_sum(p: Point) -> integer
+    give p.x + p.y
+end

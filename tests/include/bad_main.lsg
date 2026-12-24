@@ -1,0 +1,5 @@
+include "bad.lsgh"
+
+task main()
+    say(broken())
+end
