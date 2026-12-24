@@ -1,0 +1,9 @@
+include "neg_dup.lsgh"
+
+task f(x: integer) -> integer
+    give x + 1
+end
+
+task main()
+    say(duplib.f(1))
+end

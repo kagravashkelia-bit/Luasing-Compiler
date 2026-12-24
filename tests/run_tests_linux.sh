@@ -1161,6 +1161,102 @@ check "include error exit code" 1 "$bad_code"
 check "include error points into the header" ok "$(grep -q 'bad.lsgh: line 2, column 10' "$inc/bad.log" && echo ok || echo missing)"
 check "include error creates no output" absent "$([ -e "$inc/bad.exe" ] && echo present || echo absent)"
 
+# ---- AC01 namespaced modules and multiple inputs ----
+echo '== AC01 namespaced modules =='
+mod="$tests/modules"
+modout="$out/modules"
+mkdir -p "$modout"
+timeout 60s "$LSGC" "$(hostpath "$mod/main.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/main.exe")" >"$modout/main.log" 2>&1
+modcode=$?
+check "modules compile a namespaced library and consumer" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/main.exe"
+    check "modules program exit code" 0 "$run_code"
+    check_file "modules program output" "$out/.run.out" '7|15|3|3'
+else
+    check_file "modules program output" "$out/.run.out" '7|15|3|3'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/double.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/double.exe")" >"$modout/double.log" 2>&1
+modcode=$?
+check "modules double include compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/double.exe"
+    check_file "modules double include output" "$out/.run.out" '14'
+else
+    check_file "modules double include output" "$out/.run.out" '14'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/unique.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$modout/unique.exe")" >"$modout/unique.log" 2>&1
+modcode=$?
+check "modules unique unqualified call compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/unique.exe"
+    check_file "modules unique unqualified call output" "$out/.run.out" '12'
+else
+    check_file "modules unique unqualified call output" "$out/.run.out" '12'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/counter_main.lsg")" "$(hostpath "$mod/counter.lsg")" --target linux-x64 -o "$(hostpath "$modout/counter.exe")" >"$modout/counter.log" 2>&1
+modcode=$?
+check "modules shared named global compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/counter.exe"
+    check_file "modules shared named global output" "$out/.run.out" '1|1|1'
+else
+    check_file "modules shared named global output" "$out/.run.out" '1|1|1'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/plain_main.lsg")" "$(hostpath "$mod/plain.lsg")" --target linux-x64 -o "$(hostpath "$modout/plain.exe")" >"$modout/plain.log" 2>&1
+modcode=$?
+check "modules no-namespace header compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/plain.exe"
+    check_file "modules no-namespace header output" "$out/.run.out" '49'
+else
+    check_file "modules no-namespace header output" "$out/.run.out" '49'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/two_main.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/order1.exe")" >"$modout/order1.log" 2>&1
+order1=$?
+timeout 60s "$LSGC" "$(hostpath "$mod/two_main.lsg")" "$(hostpath "$mod/beta.lsg")" "$(hostpath "$mod/alpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/order2.exe")" >"$modout/order2.log" 2>&1
+order2=$?
+check "modules order-independent compilation" 0 "$order1 $order2"
+if [ "$order1" -eq 0 ] && [ "$order2" -eq 0 ]; then
+    run_capture "$modout/order1.exe"; o1="$run_out"
+    run_capture "$modout/order2.exe"; o2="$run_out"
+    check "modules order-independent output" '11|12|11|12' "$o1|$o2"
+else
+    check "modules order-independent output" '11|12|11|12' ''
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$modout/math3d.o")" >"$modout/object.log" 2>&1
+modcode=$?
+check "modules emit an object file" 0 "$modcode"
+modfail() { # name message files...
+    local name="$1" message="$2"
+    shift 2
+    local dst="$modout/neg_$name"
+    rm -f "$dst"
+    local args=()
+    for f in "$@"; do args+=("$(hostpath "$mod/$f")"); done
+    timeout 60s "$LSGC" "${args[@]}" --target linux-x64 -o "$(hostpath "$dst")" >"$dst.log" 2>&1
+    local code=$?
+    local flat
+    flat="$(tr '\n' ' ' <"$dst.log")"
+    if [ "$code" -ne 0 ] && printf '%s' "$flat" | grep -qF "$message" && [ ! -e "$dst" ]; then
+        check "modules reject $name" ok ok
+    else
+        check "modules reject $name" ok "code=$code $flat"
+    fi
+}
+modfail "missing definition" "has no implementation" neg_missing.lsg
+modfail "signature mismatch" "does not match its header declaration" neg_sig.lsg
+modfail "duplicate definition" "is defined more than once" neg_dup_a.lsg neg_dup_b.lsg
+modfail "private task access" "is not declared in namespace" neg_private_main.lsg neg_private.lsg
+modfail "include cycle" "include cycle detected" neg_cycle.lsg
+modfail "body in namespaced header" "cannot contain a task body" neg_body.lsg
+modfail "namespace in implementation" "may only be declared in a .lsgh header" neg_ns_impl.lsg
+modfail "missing main" "missing 'task main'" neg_zero.lsg math3d.lsg
+modfail "two main tasks" "more than one 'main'" neg_two_a.lsg neg_two_b.lsg math3d.lsg
+modfail "ambiguous unqualified call" "is ambiguous; qualify it with one of" neg_ambiguous.lsg alpha.lsg beta.lsg
+modfail "ambiguous implementation" "is ambiguous because included headers declare it in" neg_impl_ambiguous.lsg alpha.lsg beta.lsg
+modfail "duplicate input file" "passed more than once" main.lsg main.lsg math3d.lsg
+
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
 if compile "$root/examples/hola.lsg" "$out/hola"; then
@@ -1223,6 +1319,13 @@ direct_linux=(
     security/baremetal_time security/baremetal_arg security/baremetal_vault
     security/baremetal_heap security/baremetal_arena security/baremetal_dll
     include/main include/bad_main
+    modules/alpha modules/beta modules/counter modules/counter_main modules/double
+    modules/main modules/math3d modules/plain modules/plain_main
+    modules/unique modules/two_main modules/neg_ambiguous modules/neg_body modules/neg_ns_impl
+    modules/neg_impl_ambiguous
+    modules/neg_cycle modules/neg_dup_a modules/neg_dup_b modules/neg_missing
+    modules/neg_private modules/neg_private_main modules/neg_sig
+    modules/neg_two_a modules/neg_two_b modules/neg_zero
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done

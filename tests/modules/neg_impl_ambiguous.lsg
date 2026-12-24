@@ -1,0 +1,10 @@
+include "alpha.lsgh"
+include "beta.lsgh"
+
+task init() -> integer
+    give 1
+end
+
+task main()
+    say(1)
+end

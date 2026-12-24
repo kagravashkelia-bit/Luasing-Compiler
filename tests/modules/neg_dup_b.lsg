@@ -1,0 +1,5 @@
+include "neg_dup.lsgh"
+
+task f(x: integer) -> integer
+    give x + 2
+end

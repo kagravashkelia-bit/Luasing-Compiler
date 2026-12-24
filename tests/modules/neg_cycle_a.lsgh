@@ -1,0 +1,5 @@
+namespace cyclea
+
+include "neg_cycle_b.lsgh"
+
+task a() -> integer

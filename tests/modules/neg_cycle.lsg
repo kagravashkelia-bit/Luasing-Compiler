@@ -1,0 +1,5 @@
+include "neg_cycle_a.lsgh"
+
+task main()
+    say(1)
+end

@@ -1,0 +1,6 @@
+include "math3d.lsgh"
+
+task helper() -> integer
+    make v: Vector3 = Vector3(1.0, 2.0)
+    give 1
+end

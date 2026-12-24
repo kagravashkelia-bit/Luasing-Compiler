@@ -279,6 +279,10 @@ pub struct GlobalItem {
     pub ty: Type,
     pub init: GlobalInit,
     pub span: Span,
+    /// A header declares a global without an initializer. The matching `make`
+    /// in a `.lsg` supplies the definition.
+    pub declared: bool,
+    pub namespace: Option<String>,
 }
 
 /// A top-level `const NAME: type = literal`.
@@ -288,6 +292,8 @@ pub struct ConstItem {
     pub ty: Type,
     pub value: ConstValue,
     pub span: Span,
+    /// Set when the constant is declared by a namespaced `.lsgh` header.
+    pub namespace: Option<String>,
 }
 
 /// The literal a `const` is bound to. Only these forms are allowed, so a
@@ -313,6 +319,12 @@ pub struct Function {
     /// True for `export task ...`: a global C-ABI symbol visible to C, C++
     /// and assembly. Valid only in object mode.
     pub exported: bool,
+    /// True for a bodyless task declaration in a namespaced `.lsgh` header.
+    pub declared: bool,
+    /// The library namespace that owns a declaration. Definitions in `.lsg`
+    /// files are resolved and mangled by the module pass, so this is `None`
+    /// for executable code.
+    pub namespace: Option<String>,
 }
 
 #[derive(Clone, Debug)]

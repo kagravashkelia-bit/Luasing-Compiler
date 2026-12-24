@@ -1,0 +1,5 @@
+include "beta.lsgh"
+
+task init(x: integer) -> integer
+    give x + 2
+end

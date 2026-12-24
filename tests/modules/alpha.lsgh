@@ -1,0 +1,3 @@
+namespace alpha
+
+task init(x: integer) -> integer

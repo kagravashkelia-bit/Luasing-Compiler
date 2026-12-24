@@ -1,0 +1,5 @@
+include "neg_missing.lsgh"
+
+task main()
+    say(missinglib.f(1))
+end

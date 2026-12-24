@@ -1,0 +1,13 @@
+include "math3d.lsgh"
+
+task helper(v: Vector3) -> real
+    give v.x + v.y
+end
+
+task length(v: Vector3) -> real
+    give helper(v)
+end
+
+task scale(x: integer) -> integer
+    give x * SCALE
+end

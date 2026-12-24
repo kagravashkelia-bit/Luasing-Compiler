@@ -1,0 +1,5 @@
+namespace stray
+
+task main()
+    say(1)
+end

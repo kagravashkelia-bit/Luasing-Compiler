@@ -1,0 +1,9 @@
+include "neg_sig.lsgh"
+
+task f(x: real) -> integer
+    give 1
+end
+
+task main()
+    say(siglib.f(1))
+end

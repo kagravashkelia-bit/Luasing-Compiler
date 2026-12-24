@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use luasing::{
-    compile_file_with_warnings, compile_object_file, Target, MAX_WARNINGS, VERSION,
+    compile_files_with_warnings, compile_object_files, Target, MAX_WARNINGS, VERSION,
 };
 const HELP: &str = concat!(
     "Luasing compiler (lsgc) ",
@@ -12,7 +12,7 @@ const HELP: &str = concat!(
     "\n",
     "Native x86-64 compiler for the Luasing language.\n\n",
     "USAGE:\n",
-    "  lsgc <file.lsg> [options]\n\n",
+    "  lsgc <file.lsg>... [options]\n\n",
     "OPTIONS:\n",
     "  -o, --output <path>    Output executable path (also --output=<path>).\n",
     "  --target <target>      win-x64, linux-x64, uefi-x64 or native.\n",
@@ -36,7 +36,7 @@ const HELP: &str = concat!(
 
 #[derive(Debug)]
 struct Options {
-    input: PathBuf,
+    inputs: Vec<PathBuf>,
     output: Option<PathBuf>,
     target: Target,
     triton: bool,
@@ -72,41 +72,55 @@ fn main() {
         }
         Action::Run(o) => o,
     };
+    let first_input = opts.inputs[0].clone();
     let output = opts.output.clone().unwrap_or_else(|| {
         if opts.emit_object {
-            default_object_output(&opts.input, opts.target)
+            default_object_output(&first_input, opts.target)
         } else {
-            default_output(&opts.input, opts.target)
+            default_output(&first_input, opts.target)
         }
     });
-    match std::fs::metadata(&opts.input) {
-        Ok(m) if m.is_dir() => fail(
-            &format!(
-                "{} is a directory, not a .lsg source file",
-                opts.input.display()
+    let mut seen_inputs = std::collections::HashSet::new();
+    for input in &opts.inputs {
+        match std::fs::metadata(input) {
+            Ok(m) if m.is_dir() => fail(
+                &format!(
+                    "{} is a directory, not a .lsg source file",
+                    input.display()
+                ),
+                2,
             ),
-            2,
-        ),
-        Ok(_) => {}
-        Err(e) => fail(
-            &format!("could not read {}: {e}", opts.input.display()),
-            2,
-        ),
-    }
-    if same_file(&opts.input, &output) {
-        fail(
-            &format!(
-                "the output {} would be the same file as the input {}; pass another path with -o (source files normally end in .lsg)",
-                output.display(),
-                opts.input.display()
+            Ok(_) => {}
+            Err(e) => fail(
+                &format!("could not read {}: {e}", input.display()),
+                2,
             ),
-            2,
-        );
+        }
+        let canonical = std::fs::canonicalize(input).unwrap_or_else(|_| input.clone());
+        if !seen_inputs.insert(canonical.clone()) {
+            fail(
+                &format!(
+                    "the same input file was passed more than once: {}",
+                    canonical.display()
+                ),
+                2,
+            );
+        }
+        if same_file(input, &output) {
+            fail(
+                &format!(
+                    "the output {} would be the same file as the input {}; pass another path with -o (source files normally end in .lsg)",
+                    output.display(),
+                    input.display()
+                ),
+                2,
+            );
+        }
     }
     let compiled = if opts.emit_object {
-        compile_object_file(&opts.input, &output, opts.target, opts.triton)
+        compile_object_files(&opts.inputs, &output, opts.target, opts.triton)
     } else {
-        compile_file_with_warnings(&opts.input, &output, opts.target, opts.triton)
+        compile_files_with_warnings(&opts.inputs, &output, opts.target, opts.triton)
     };
     match compiled {
         Ok(warnings) => {
@@ -129,7 +143,10 @@ fn main() {
         }
     }
     if let Some(header) = &opts.emit_header {
-        if let Err(e) = luasing::header::write_header_file(&opts.input, header) {
+        if opts.inputs.len() > 1 {
+            fail("--emit-header requires exactly one input file", 2);
+        }
+        if let Err(e) = luasing::header::write_header_file(&opts.inputs[0], header) {
             fail(&e, 1);
         }
     }
@@ -137,7 +154,11 @@ fn main() {
     let size = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
     println!(
         "compiled {} -> {} ({} bytes, {}{})",
-        opts.input.display(),
+        opts.inputs
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
         output.display(),
         size,
         target_name(opts.target),
@@ -149,7 +170,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     if args.is_empty() {
         return Ok(Action::Usage);
     }
-    let mut input: Option<PathBuf> = None;
+    let mut inputs: Vec<PathBuf> = Vec::new();
     let mut output: Option<PathBuf> = None;
     let mut target: Option<Target> = None;
     let mut triton = false;
@@ -162,13 +183,13 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     while i < args.len() {
         let arg = &args[i];
         if end_of_options {
-            set_input(PathBuf::from(arg), &mut input)?;
+            set_input(PathBuf::from(arg), &mut inputs)?;
             i += 1;
             continue;
         }
         let Some(text) = arg.to_str() else {
             // Non-UTF-8 arguments can only be paths.
-            set_input(PathBuf::from(arg), &mut input)?;
+            set_input(PathBuf::from(arg), &mut inputs)?;
             i += 1;
             continue;
         };
@@ -259,7 +280,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
                 return Err(format!("unknown option: {text}"));
             }
             _ => {
-                set_input(PathBuf::from(arg), &mut input)?;
+                set_input(PathBuf::from(arg), &mut inputs)?;
             }
         }
         i += 1;
@@ -271,7 +292,9 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     if version {
         return Ok(Action::Version);
     }
-    let input = input.ok_or("missing input file")?;
+    if inputs.is_empty() {
+        return Err("missing input file".to_string());
+    }
     let target = match target {
         Some(t) => t,
         None => Target::host().ok_or_else(|| {
@@ -280,7 +303,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
         })?,
     };
     Ok(Action::Run(Options {
-        input,
+        inputs,
         output,
         target,
         triton,
@@ -289,10 +312,8 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     }))
 }
 
-fn set_input(value: PathBuf, input: &mut Option<PathBuf>) -> Result<(), String> {
-    if input.replace(value).is_some() {
-        return Err("only one input file can be compiled at a time".to_string());
-    }
+fn set_input(value: PathBuf, input: &mut Vec<PathBuf>) -> Result<(), String> {
+    input.push(value);
     Ok(())
 }
 

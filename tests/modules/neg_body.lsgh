@@ -1,0 +1,5 @@
+namespace bodylib
+
+task f(x: integer) -> integer
+    give x
+end

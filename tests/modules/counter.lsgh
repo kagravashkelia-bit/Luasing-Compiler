@@ -1,0 +1,5 @@
+namespace counter
+
+global count: integer
+
+task bump() -> integer

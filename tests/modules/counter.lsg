@@ -1,0 +1,8 @@
+include "counter.lsgh"
+
+make count: integer = 0
+
+task bump() -> integer
+    count += 1
+    give count
+end

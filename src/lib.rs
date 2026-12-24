@@ -15,12 +15,13 @@ pub mod elf_obj;
 pub mod header;
 pub mod include;
 pub mod lexer;
+pub mod modules;
 pub mod parser;
 pub mod pe;
 pub mod runtime;
 pub mod stdlib;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -146,6 +147,55 @@ pub fn compile_object_source_with_warnings(
     codegen::compile_object(program, source, target, triton)
 }
 
+fn compile_paths_bytes(
+    paths: &[PathBuf],
+    target: Target,
+    triton: bool,
+    object: bool,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    let (program, source) = modules::prepare(paths)?;
+    if object {
+        codegen::compile_object(program, &source, target, triton)
+    } else {
+        parser::check_direct_mode(&program, &source)?;
+        codegen::compile_with_warnings(program, &source, target, triton)
+    }
+}
+
+/// Compile one or more `.lsg` inputs into an executable at `output`.
+pub fn compile_files(
+    inputs: &[PathBuf],
+    output: &Path,
+    target: Target,
+    triton: bool,
+) -> Result<(), String> {
+    compile_files_with_warnings(inputs, output, target, triton).map(|_| ())
+}
+
+/// Compile one or more `.lsg` inputs into an executable and return warnings.
+pub fn compile_files_with_warnings(
+    inputs: &[PathBuf],
+    output: &Path,
+    target: Target,
+    triton: bool,
+) -> Result<Vec<String>, String> {
+    let (image, warnings) = compile_paths_bytes(inputs, target, triton, false)?;
+    write_output_atomic(output, &image, target == Target::LinuxX64)?;
+    Ok(warnings)
+}
+
+/// Compile one or more `.lsg` inputs into a relocatable object at `output`.
+pub fn compile_object_files(
+    inputs: &[PathBuf],
+    output: &Path,
+    target: Target,
+    triton: bool,
+) -> Result<Vec<String>, String> {
+    let (object, warnings) = compile_paths_bytes(inputs, target, triton, true)?;
+    write_output_atomic(output, &object, false)?;
+    Ok(warnings)
+}
+
 /// Compile a file into a relocatable object at `output`. Like the
 /// executable path, the output is only written after a complete, successful
 /// compilation (written atomically through a temporary file).
@@ -155,10 +205,7 @@ pub fn compile_object_file(
     target: Target,
     triton: bool,
 ) -> Result<Vec<String>, String> {
-    let source = include::expand_file(input)?;
-    let (object, warnings) = compile_object_source_with_warnings(&source, target, triton)?;
-    write_output_atomic(output, &object, false)?;
-    Ok(warnings)
+    compile_object_files(&[input.to_path_buf()], output, target, triton)
 }
 
 /// Compile a file into an output path. The output is only written after a
@@ -179,8 +226,8 @@ pub fn compile_file_with_warnings(
     target: Target,
     triton: bool,
 ) -> Result<Vec<String>, String> {
-    let source = include::expand_file(input)?;
-    let (image, warnings) = compile_source_with_warnings(&source, target, triton)?;
+    let (image, warnings) =
+        compile_paths_bytes(&[input.to_path_buf()], target, triton, false)?;
     // Write to a temporary file in the destination directory, then rename it
     // over the target so an existing output is never truncated on failure.
     let file_name = output

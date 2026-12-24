@@ -1,0 +1,9 @@
+include "neg_private.lsgh"
+
+task helper(x: integer) -> integer
+    give x
+end
+
+task public_f(x: integer) -> integer
+    give helper(x)
+end

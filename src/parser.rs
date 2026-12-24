@@ -85,6 +85,39 @@ const RESERVED_BUILTINS: &[&str] = &[
     "to_char",
 ];
 
+/// Parse and validate a namespaced library header. Unlike an executable
+/// source, every task is a bodyless declaration and a body is rejected.
+pub fn parse_header(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
+    let mut p = Parser {
+        tokens,
+        source,
+        pos: 0,
+        depth: 0,
+        unary_depth: 0,
+        type_depth: 0,
+        last_expr_depth: 0,
+        prelude: false,
+        aliases: std::rc::Rc::new(std::collections::HashMap::new()),
+        records: std::rc::Rc::new(std::collections::HashMap::new()),
+        enums: std::rc::Rc::new(std::collections::HashMap::new()),
+        incomplete_records: std::collections::HashSet::new(),
+        predeclared_records: std::collections::HashSet::new(),
+        pointer_target: false,
+        last_type_enum: None,
+        header_mode: true,
+        current_namespace: None,
+    };
+    let program = p.program()?;
+    if p.current_namespace.is_none() {
+        return Err(crate::diag::format_error(
+            source,
+            crate::diag::Span::new(0, 0),
+            "a library header must begin with `namespace <name>`",
+        ));
+    }
+    Ok(program)
+}
+
 pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
     let mut p = Parser {
         tokens,
@@ -102,6 +135,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         predeclared_records: std::collections::HashSet::new(),
         pointer_target: false,
         last_type_enum: None,
+        header_mode: false,
+        current_namespace: None,
     };
     let mut program = p.program()?;
     // Function names may not be repeated, and prelude helper names are
@@ -137,6 +172,8 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             predeclared_records: std::collections::HashSet::new(),
             pointer_target: false,
             last_type_enum: None,
+            header_mode: false,
+            current_namespace: None,
         };
         let extra = pp.program()?;
         for f in extra.functions {
@@ -502,6 +539,11 @@ struct Parser<'a> {
     /// Canonical enum name when the type just parsed by `ty()` is an enum
     /// (or an alias of one); `Type::Int` otherwise.
     last_type_enum: Option<String>,
+    /// True while validating a namespaced library header: task declarations
+    /// are bodyless and any executable body is rejected.
+    header_mode: bool,
+    /// Current `namespace` for bodyless task declarations.
+    current_namespace: Option<String>,
 }
 
 /// Type-position hint for reserved words that name types in other
@@ -768,6 +810,75 @@ impl<'a> Parser<'a> {
             if self.is(&TokenKind::Eof) {
                 break;
             }
+            if let TokenKind::Ident(word) = &self.peek().kind {
+                if word == "__lsg_begin_header" {
+                    self.advance();
+                    self.header_mode = true;
+                    self.current_namespace = None;
+                    self.skip_newlines();
+                    continue;
+                }
+                if word == "__lsg_end_header" {
+                    self.advance();
+                    self.header_mode = false;
+                    self.current_namespace = None;
+                    self.skip_newlines();
+                    continue;
+                }
+                if word == "namespace" {
+                    if !self.header_mode {
+                        return Err(self.err(
+                            self.peek().span,
+                            "a namespace may only be declared in a .lsgh header",
+                        ));
+                    }
+                    let nstart = self.advance().span;
+                    let (name, nspan) = self.take_ident("a namespace name")?;
+                    if self.header_mode && self.current_namespace.is_some() {
+                        return Err(self.err(nspan, "a header declares only one namespace"));
+                    }
+                    self.register_top_name(
+                        &mut top_names,
+                        &name,
+                        DeclKind::Function,
+                        nspan,
+                    )?;
+                    self.current_namespace = Some(name);
+                    self.line_end("after the namespace declaration")?;
+                    let _ = nstart;
+                    continue;
+                }
+                if word == "global" {
+                    if !self.header_mode {
+                        return Err(self.err(
+                            self.peek().span,
+                            "a global declaration may only appear in a .lsgh header; use 'make' for a definition",
+                        ));
+                    }
+                    let gstart = self.advance().span;
+                    let (name, nspan) = self.take_ident("a global name")?;
+                    self.expect(TokenKind::Colon, "':' and a type after the global name")?;
+                    let ty = self.ty()?;
+                    if ty == Type::Void {
+                        return Err(self.err(gstart, "a global cannot have type 'nothing'"));
+                    }
+                    self.line_end("after the global declaration")?;
+                    let top_name = match &self.current_namespace {
+                        Some(ns) => format!("{ns}.{name}"),
+                        None => name.clone(),
+                    };
+                    self.register_top_name(&mut top_names, &top_name, DeclKind::Global, gstart)?;
+                    globals.push(GlobalItem {
+                        name,
+                        ty,
+                        init: GlobalInit::Zero,
+                        span: gstart.join(nspan),
+                        declared: true,
+                        namespace: self.current_namespace.clone(),
+                    });
+                    continue;
+                }
+            }
             if self.is(&TokenKind::Function) {
                 return Err(self.err(
                     self.peek().span,
@@ -776,7 +887,11 @@ impl<'a> Parser<'a> {
             }
             if self.is(&TokenKind::Const) {
                 let k = self.const_item()?;
-                self.register_top_name(&mut top_names, &k.name, DeclKind::Const, k.span)?;
+                let top_name = match &k.namespace {
+                    Some(ns) => format!("{ns}.{}", k.name),
+                    None => k.name.clone(),
+                };
+                self.register_top_name(&mut top_names, &top_name, DeclKind::Const, k.span)?;
                 consts.push(k);
                 continue;
             }
@@ -930,7 +1045,26 @@ impl<'a> Parser<'a> {
                 ));
             }
             let f = self.function()?;
-            self.register_top_name(&mut top_names, &f.name, DeclKind::Function, f.span)?;
+            // A definition may complete a bodyless declaration from a
+            // namespaced header included earlier in this translation unit.
+            let implements_header = !f.declared
+                && functions
+                    .iter()
+                    .any(|prev| prev.declared && prev.name == f.name);
+            if !implements_header {
+                // Bodyless namespace declarations are keyed by their qualified
+                // name so two headers may declare the same raw task name in
+                // different namespaces in one translation unit.
+                let top_name = if f.declared {
+                    match &f.namespace {
+                        Some(ns) => format!("{ns}.{}", f.name),
+                        None => f.name.clone(),
+                    }
+                } else {
+                    f.name.clone()
+                };
+                self.register_top_name(&mut top_names, &top_name, DeclKind::Function, f.span)?;
+            }
             functions.push(f);
         }
         if functions.is_empty() {
@@ -1417,6 +1551,8 @@ impl<'a> Parser<'a> {
             ty,
             init,
             span: start.join(nspan),
+            declared: false,
+            namespace: None,
         })
     }
 
@@ -1792,6 +1928,7 @@ impl<'a> Parser<'a> {
             ty,
             value,
             span: start.join(end).join(nspan),
+            namespace: self.current_namespace.clone(),
         })
     }
 
@@ -1852,6 +1989,46 @@ impl<'a> Parser<'a> {
             ret = self.ty()?;
         }
         self.line_end("after the function header")?;
+        if self.header_mode {
+            let starts_next_item = matches!(
+                &self.peek().kind,
+                TokenKind::Fn
+                    | TokenKind::Const
+                    | TokenKind::Record
+                    | TokenKind::Union
+                    | TokenKind::Enum
+                    | TokenKind::Alias
+                    | TokenKind::Foreign
+                    | TokenKind::Eof
+            ) || matches!(
+                &self.peek().kind,
+                TokenKind::Ident(word)
+                    if matches!(
+                        word.as_str(),
+                        "namespace" | "global" | "__lsg_end_header"
+                    )
+            );
+            if !starts_next_item {
+                return Err(self.err(
+                    self.peek().span,
+                    "a library header cannot contain a task body",
+                ));
+            }
+            return Ok(Function {
+                name,
+                params,
+                ret,
+                body: Block {
+                    statements: Vec::new(),
+                    span: start,
+                },
+                span: start,
+                from_prelude: self.prelude,
+                exported: false,
+                declared: true,
+                namespace: self.current_namespace.clone(),
+            });
+        }
         let body = self.block_until(&[TokenKind::End])?;
         let end = self
             .expect(TokenKind::End, "'end' to close the task")?
@@ -1864,6 +2041,8 @@ impl<'a> Parser<'a> {
             span: start.join(end),
             from_prelude: self.prelude,
             exported: false,
+            declared: false,
+            namespace: None,
         })
     }
 
@@ -2892,6 +3071,8 @@ impl<'a> Parser<'a> {
                         predeclared_records: self.predeclared_records.clone(),
                         pointer_target: false,
                         last_type_enum: None,
+                        header_mode: false,
+                        current_namespace: None,
                     };
                     let e = sub.expr()?;
                     max_depth = max_depth.max(sub.last_expr_depth);
@@ -3451,6 +3632,49 @@ impl<'a> Parser<'a> {
                             span: tok.span.join(end),
                         })
                     }
+                } else if matches!(self.peek().kind, TokenKind::Dot)
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::Ident(_))
+                    )
+                    && matches!(
+                        self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                        Some(TokenKind::LParen)
+                    )
+                {
+                    self.advance();
+                    let (member, _member_span) = self.take_ident("a task name after '.'")?;
+                    self.expect(
+                        TokenKind::LParen,
+                        "'(' after a namespace-qualified task name",
+                    )?;
+                    let mut args = Vec::new();
+                    let mut args_depth = 0usize;
+                    if !self.is(&TokenKind::RParen) {
+                        loop {
+                            args.push(self.expr()?);
+                            args_depth = args_depth.max(self.last_expr_depth);
+                            if args.len() > MAX_PARAMS {
+                                return Err(self.err(
+                                    tok.span,
+                                    &format!("{name}.{member} accepts at most {MAX_PARAMS} arguments per call"),
+                                ));
+                            }
+                            if !self.eat(TokenKind::Comma) {
+                                break;
+                            }
+                            if self.is(&TokenKind::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    let end = self.expect(TokenKind::RParen, "')'")?.span;
+                    self.expr_node_depth(1 + args_depth, tok.span.join(end))?;
+                    Ok(Expr::Call {
+                        name: format!("{name}.{member}"),
+                        args,
+                        span: tok.span.join(end),
+                    })
                 } else if self.eat(TokenKind::LBracket) {
                     let index = self.expr()?;
                     let index_depth = self.last_expr_depth;

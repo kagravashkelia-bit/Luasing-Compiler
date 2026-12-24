@@ -1,0 +1,5 @@
+include "neg_body.lsgh"
+
+task main()
+    say(bodylib.f(1))
+end

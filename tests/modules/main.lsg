@@ -1,0 +1,9 @@
+include "math3d.lsgh"
+
+task main()
+    make v: Vector3 = Vector3(3.0, 4.0)
+    say(math3d.length(v))
+    say(math3d.scale(5))
+    say(SCALE)
+    say(math3d.SCALE)
+end

@@ -1,0 +1,5 @@
+include "neg_private.lsgh"
+
+task main()
+    say(privatelib.helper(1))
+end

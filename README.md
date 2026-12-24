@@ -193,7 +193,7 @@ Output:
 ## Command line
 
 ```text
-lsgc <source.lsg> [options]
+lsgc <source.lsg>... [options]
 ```
 
 Options:
@@ -211,7 +211,8 @@ Options:
 
 If `-o` is omitted, the extension follows the target: `.exe` for Windows,
 `.efi` for UEFI, no suffix for Linux (`.o` with `--emit-object`). Output is
-written only after successful compilation.
+written only after successful compilation. Several `.lsg` inputs are linked
+into one program; passing the same canonical file twice is a usage error.
 
 CLI details:
 
@@ -287,9 +288,16 @@ allowed pure builtins and the difference with `uefi-x64` are in
 - `match value` with `case` arms and optional `otherwise`.
 - `include "name.lsgh"` at top level and column 1 pastes a C-style header:
   paths are relative to the including file, must end in `.lsgh`, may not be
-  absolute, and each file is expanded once (include guards are not needed).
-  Diagnostics point at the header's own line and column. The bundled
-  `examples/baremetal/boot.lsgh` is a working header.
+  absolute, and a diamond is expanded once (include guards are not needed),
+  while a cycle is rejected. Diagnostics point at the header's own line and
+  column. The bundled `examples/baremetal/boot.lsgh` is a working header.
+- A header whose first declaration is `namespace name` is a module interface:
+  it may contain types, constants, globals, `foreign task` and bodyless `task`
+  declarations. Compile implementations and consumers together as separate
+  `.lsg` inputs; calls use `name.task` (or an unqualified `task` when only one
+  included header declares it). Declarations must have exactly one matching
+  implementation, signatures must agree, private tasks cannot be accessed
+  through the namespace, and the linked program has exactly one `main`.
 
 Old keywords (`fn`, `return`, `if`, `else`, `loop`, `var`, `variable`,
 `function`) and foreign type names are rejected: in statement or type
@@ -1477,6 +1485,11 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
 - C-style header tests (`tests/include/`) verify an include diamond in
   `main.lsg` and a diagnostic reported inside `bad.lsgh` at line 2, column 10,
   with no output file on failure.
+- AC01 module tests (`tests/modules/`) compile multi-file namespaced libraries,
+  check order-independent and double-include linking, object emission, and
+  reject missing or duplicate implementations, signature mismatches, private
+  namespace access, include cycles, task bodies in namespaced headers, zero or
+  multiple `main` tasks, ambiguous unqualified calls, and duplicate inputs.
 - `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
   (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
   are compiled, linked and run by the suites.

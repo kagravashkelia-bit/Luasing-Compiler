@@ -1108,6 +1108,92 @@ Check 'include error exit code' ($incbad.Code -eq 1) ("code=" + $incbad.Code + "
 Check 'include error points into the header' ($incbad.Text -match 'bad\.lsgh: line 2, column 10') $incbad.Text
 Check 'include error creates no output' (-not (Test-Path (Join-Path $incdir 'bad.exe'))) 'output file created'
 
+# ---- AC01 namespaced modules and multiple inputs ----
+Write-Host '== AC01 namespaced modules =='
+$mod = Join-Path $tests 'modules'
+$modout = Join-Path $out 'modules'
+New-Item -ItemType Directory -Force -Path $modout | Out-Null
+$modmain = Join-Path $modout 'main.exe'
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'main.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'math3d.lsg')) + ' -o ' + (QuoteArg $modmain))) 60000
+Check 'modules compile a namespaced library and consumer' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe $modmain
+    Check 'modules program exit code' ($rr.Code -eq 0) ("code=" + $rr.Code + " " + $rr.Text)
+    CheckLines 'modules program output' $rr.Out @('7', '15', '3', '3')
+} else {
+    CheckLines 'modules program output' '' @('7', '15', '3', '3')
+}
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'double.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'math3d.lsg')) + ' -o ' + (QuoteArg (Join-Path $modout 'double.exe')))) 60000
+Check 'modules double include compiles' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe (Join-Path $modout 'double.exe')
+    CheckLines 'modules double include output' $rr.Out @('14')
+} else {
+    CheckLines 'modules double include output' '' @('14')
+}
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'unique.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'math3d.lsg')) + ' -o ' + (QuoteArg (Join-Path $modout 'unique.exe')))) 60000
+Check 'modules unique unqualified call compiles' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe (Join-Path $modout 'unique.exe')
+    CheckLines 'modules unique unqualified call output' $rr.Out @('12')
+} else {
+    CheckLines 'modules unique unqualified call output' '' @('12')
+}
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'counter_main.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'counter.lsg')) + ' -o ' + (QuoteArg (Join-Path $modout 'counter.exe')))) 60000
+Check 'modules shared named global compiles' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe (Join-Path $modout 'counter.exe')
+    CheckLines 'modules shared named global output' $rr.Out @('1', '1', '1')
+} else {
+    CheckLines 'modules shared named global output' '' @('1', '1', '1')
+}
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'plain_main.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'plain.lsg')) + ' -o ' + (QuoteArg (Join-Path $modout 'plain.exe')))) 60000
+Check 'modules no-namespace header compiles' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe (Join-Path $modout 'plain.exe')
+    CheckLines 'modules no-namespace header output' $rr.Out @('49')
+} else {
+    CheckLines 'modules no-namespace header output' '' @('49')
+}
+$modorder1 = Join-Path $modout 'order1.exe'
+$modorder2 = Join-Path $modout 'order2.exe'
+$r1 = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'two_main.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'alpha.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'beta.lsg')) + ' -o ' + (QuoteArg $modorder1))) 60000
+$r2 = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'two_main.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'beta.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'alpha.lsg')) + ' -o ' + (QuoteArg $modorder2))) 60000
+Check 'modules order-independent compilation' (($r1.Code -eq 0) -and ($r2.Code -eq 0)) (("order1=" + $r1.Code + " " + (($r1.Out + $r1.Err) -replace '\s+', ' ')) + " order2=" + $r2.Code + " " + (($r2.Out + $r2.Err) -replace '\s+', ' '))
+if (($r1.Code -eq 0) -and ($r2.Code -eq 0)) {
+    $o1 = (RunExe $modorder1).Out
+    $o2 = (RunExe $modorder2).Out
+    CheckLines 'modules order-independent output' ($o1 + "`n" + $o2) @('11', '12', '11', '12')
+} else {
+    CheckLines 'modules order-independent output' '' @('11', '12', '11', '12')
+}
+$modobj = Join-Path $modout 'math3d.obj'
+Remove-Item $modobj -Force -ErrorAction SilentlyContinue
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'math3d.lsg')) + ' --emit-object -o ' + (QuoteArg $modobj))) 60000
+Check 'modules emit an object file' (($r.Code -eq 0) -and (Test-Path $modobj)) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+$modnegs = @(
+    @{ Name = 'missing definition'; Files = @('neg_missing.lsg'); Message = 'has no implementation' };
+    @{ Name = 'signature mismatch'; Files = @('neg_sig.lsg'); Message = 'does not match its header declaration' };
+    @{ Name = 'duplicate definition'; Files = @('neg_dup_a.lsg', 'neg_dup_b.lsg'); Message = 'is defined more than once' };
+    @{ Name = 'private task access'; Files = @('neg_private_main.lsg', 'neg_private.lsg'); Message = 'is not declared in namespace' };
+    @{ Name = 'include cycle'; Files = @('neg_cycle.lsg'); Message = 'include cycle detected' };
+    @{ Name = 'body in namespaced header'; Files = @('neg_body.lsg'); Message = 'cannot contain a task body' };
+    @{ Name = 'namespace in implementation'; Files = @('neg_ns_impl.lsg'); Message = 'may only be declared in a .lsgh header' };
+    @{ Name = 'missing main'; Files = @('neg_zero.lsg', 'math3d.lsg'); Message = "missing 'task main'" };
+    @{ Name = 'two main tasks'; Files = @('neg_two_a.lsg', 'neg_two_b.lsg', 'math3d.lsg'); Message = "more than one 'main'" };
+    @{ Name = 'ambiguous unqualified call'; Files = @('neg_ambiguous.lsg', 'alpha.lsg', 'beta.lsg'); Message = 'is ambiguous; qualify it with one of' };
+    @{ Name = 'ambiguous implementation'; Files = @('neg_impl_ambiguous.lsg', 'alpha.lsg', 'beta.lsg'); Message = 'is ambiguous because included headers declare it in' };
+    @{ Name = 'duplicate input file'; Files = @('main.lsg', 'main.lsg', 'math3d.lsg'); Message = 'passed more than once' }
+)
+foreach ($case in $modnegs) {
+    $dst = Join-Path $modout ('neg_' + ($case.Name -replace ' ', '_') + '.exe')
+    Remove-Item $dst -Force -ErrorAction SilentlyContinue
+    $argLine = (($case.Files | ForEach-Object { QuoteArg (Join-Path $mod $_) }) -join ' ') + ' -o ' + (QuoteArg $dst)
+    $r = RunProcess $lsgc $argLine 60000
+    $text = ($r.Out + $r.Err) -replace '\s+', ' '
+    Check ("modules reject " + $case.Name) (($r.Code -ne 0) -and ($text -match [regex]::Escape($case.Message)) -and (-not (Test-Path $dst))) ("code=" + $r.Code + " " + $text)
+}
+
 # ---- callbacks with a trampoline (Z07) ----
 Write-Host '== callbacks (win-x64) =='
 $cbobj = Join-Path $out 'callback.obj'
@@ -1236,6 +1322,13 @@ $directWin = @(
     'security/baremetal_time', 'security/baremetal_arg', 'security/baremetal_vault',
     'security/baremetal_heap', 'security/baremetal_arena', 'security/baremetal_dll',
     'include/main', 'include/bad_main',
+    'modules/alpha', 'modules/beta', 'modules/counter', 'modules/counter_main',
+    'modules/double', 'modules/main', 'modules/math3d', 'modules/plain',
+    'modules/plain_main', 'modules/unique', 'modules/two_main',
+    'modules/neg_ambiguous', 'modules/neg_body', 'modules/neg_ns_impl', 'modules/neg_impl_ambiguous',
+    'modules/neg_cycle', 'modules/neg_dup_a', 'modules/neg_dup_b', 'modules/neg_missing',
+    'modules/neg_private', 'modules/neg_private_main', 'modules/neg_sig',
+    'modules/neg_two_a', 'modules/neg_two_b', 'modules/neg_zero',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}

@@ -1,0 +1,12 @@
+namespace math3d
+
+record Vector3
+    x: real
+    y: real
+end
+
+const SCALE: integer = 3
+
+task length(v: Vector3) -> real
+
+task scale(x: integer) -> integer

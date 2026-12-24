@@ -36,6 +36,9 @@ struct Directive {
 
 struct Expander {
     seen: HashSet<PathBuf>,
+    /// Headers currently being expanded; a repeat here is a cycle, while a
+    /// repeat in `seen` after the header closed is just a diamond.
+    active: HashSet<PathBuf>,
     files: usize,
     root_dir: PathBuf,
 }
@@ -60,10 +63,12 @@ pub fn expand_file(input: &Path) -> Result<String, String> {
     let source = crate::read_source_limited(&canonical)?;
     let mut expander = Expander {
         seen: HashSet::new(),
+        active: HashSet::new(),
         files: 1,
         root_dir,
     };
     expander.seen.insert(canonical.clone());
+    expander.active.insert(canonical.clone());
     let mut out = String::new();
     expander.expand_into(&canonical, &source, 0, &mut out)?;
     Ok(out)
@@ -92,6 +97,13 @@ impl Expander {
     ) -> Result<(), String> {
         let display = self.display(path);
         self.push_marker(out, 1, &display)?;
+        // A `.lsgh` with a namespace or with bodyless public declarations is
+        // a library interface: tell the parser to read its tasks as
+        // declarations rather than as textual task bodies.
+        let library_header = depth > 0 && is_library_header(source);
+        if library_header {
+            self.push_text(out, "__lsg_begin_header\n")?;
+        }
 
         // A file that does not lex cannot contain a valid directive; leave it
         // intact so the normal compiler reports the lexical error with its
@@ -113,6 +125,9 @@ impl Expander {
             cursor = directive.end;
         }
         self.push_text(out, &source[cursor..])?;
+        if library_header {
+            self.push_text(out, "\n__lsg_end_header\n")?;
+        }
         Ok(())
     }
 
@@ -249,8 +264,15 @@ impl Expander {
                 directive.path
             )));
         }
+        if self.active.contains(&canonical) {
+            return Err(fail(format!(
+                "include cycle detected: '{}' is already being included",
+                directive.path
+            )));
+        }
         if !self.seen.insert(canonical.clone()) {
-            // Include-once: a diamond or a cycle simply yields no new text.
+            // Include-once: a diamond after the header closed yields no new
+            // text.
             return Ok(());
         }
         if self.files >= MAX_INCLUDE_FILES {
@@ -267,10 +289,10 @@ impl Expander {
                 return Err(fail(format!("could not read included header: {e}")));
             }
         };
-        if let Err(e) = self.expand_into(&canonical, &header, depth + 1, out) {
-            return Err(e);
-        }
-        Ok(())
+        self.active.insert(canonical.clone());
+        let result = self.expand_into(&canonical, &header, depth + 1, out);
+        self.active.remove(&canonical);
+        result
     }
 
     fn push_marker(&self, out: &mut String, line: usize, file: &str) -> Result<(), String> {
@@ -300,6 +322,50 @@ fn format_at(source: &str, display: &str, span: Span, message: &str) -> String {
         Span::new(span.start + offset, span.end + offset),
         message,
     )
+}
+
+/// True when the first real top-level declaration of a header is `namespace`.
+fn has_namespace_decl(source: &str) -> bool {
+    for line in source.lines() {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('#') || text.starts_with("include ") {
+            continue;
+        }
+        return text == "namespace"
+            || text.starts_with("namespace ")
+            || text.starts_with("namespace\t");
+    }
+    false
+}
+
+/// A namespace-less header is a library interface when it declares a bodyless
+/// task or a global. A header that only contains task bodies keeps the old
+/// textual-inclusion behavior.
+fn is_library_header(source: &str) -> bool {
+    if has_namespace_decl(source) {
+        return true;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if line.starts_with("global ") || line.starts_with("global\t") {
+            return true;
+        }
+        let task = line.starts_with("task ") || line.starts_with("foreign task ");
+        if !task {
+            continue;
+        }
+        let next = lines[index + 1..]
+            .iter()
+            .map(|line| *line)
+            .find(|line| !line.trim().is_empty());
+        let has_body = next
+            .map(|line| line.starts_with(' ') || line.starts_with('\t'))
+            .unwrap_or(false);
+        if !has_body {
+            return true;
+        }
+    }
+    false
 }
 
 fn line_number(source: &str, offset: usize) -> usize {

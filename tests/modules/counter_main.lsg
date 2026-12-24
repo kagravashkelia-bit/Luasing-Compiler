@@ -1,0 +1,7 @@
+include "counter.lsgh"
+
+task main()
+    say(bump())
+    say(counter.count)
+    say(count)
+end
