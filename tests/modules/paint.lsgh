@@ -1,0 +1,6 @@
+namespace paint
+
+enum Color
+    blue = 1
+    green = 10
+end

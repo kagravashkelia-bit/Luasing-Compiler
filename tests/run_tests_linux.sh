@@ -1257,6 +1257,15 @@ if [ "$modcode" -eq 0 ]; then
 else
     check_file "modules global and namespaced homonymous types output" "$out/.run.out" '5|100|7'
 fi
+timeout 60s "$LSGC" "$(hostpath "$mod/paint_use.lsg")" --target linux-x64 -o "$(hostpath "$modout/paint_use.exe")" >"$modout/paint_use.log" 2>&1
+modcode=$?
+check "modules qualified namespaced enum member compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/paint_use.exe"
+    check_file "modules qualified namespaced enum member output" "$out/.run.out" '1|10|10'
+else
+    check_file "modules qualified namespaced enum member output" "$out/.run.out" '1|10|10'
+fi
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_forward.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_forward.exe")" >"$modout/includes_forward.log" 2>&1
 inc1=$?
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_reverse.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_reverse.exe")" >"$modout/includes_reverse.log" 2>&1
@@ -1332,6 +1341,7 @@ modfail "ambiguous unqualified call" "is ambiguous; qualify it with one of" neg_
 modfail "ambiguous implementation" "is ambiguous because included headers declare it in" neg_impl_ambiguous.lsg alpha.lsg beta.lsg
 modfail "ambiguous type" "type 'Vec' is ambiguous because included headers declare it in" vec_ambig_type.lsg vecalpha.lsg vecbeta.lsg
 modfail "cross-namespace type" "expected vecalpha.Vec but got vecbeta.Vec" vec_cross.lsg vecalpha.lsg vecbeta.lsg
+modfail "unknown qualified enum member" "unknown enum value paint.Color.rojo" paint_bad.lsg
 modfail "duplicate input file" "passed more than once" main.lsg main.lsg math3d.lsg
 
 # ---- repository examples ----
@@ -1407,6 +1417,7 @@ direct_linux=(
     modules/vec_alias modules/vec_ambig_type modules/vec_cross modules/vec_global_main
     modules/vec_main modules/vec_typealias modules/vec_unique
     modules/vecalpha modules/vecbeta
+    modules/paint_use modules/paint_bad
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done

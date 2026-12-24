@@ -2251,28 +2251,48 @@ impl<'a> Parser<'a> {
             .ok()
             .flatten()
             .unwrap_or_else(|| name.to_string());
-        if self.enums.contains_key(&key) {
-            Some(key)
+        self.resolved_enum_target(&key)
+    }
+
+    /// Canonical enum name for an enum or enum alias written as `ns.Name`.
+    fn qualified_enum_target(&self, ns: &str, name: &str) -> Option<String> {
+        let key = self.resolve_qualified_type_key(ns, name);
+        self.resolved_enum_target(&key)
+    }
+
+    fn resolved_enum_target(&self, key: &str) -> Option<String> {
+        if self.enums.contains_key(key) {
+            Some(key.to_string())
         } else {
-            self.aliases.get(&key).and_then(|a| a.enum_name.clone())
+            self.aliases.get(key).and_then(|a| a.enum_name.clone())
         }
     }
 
-    /// True when the next tokens are `Ident.member` naming an enum (or an
-    /// enum alias), without consuming anything.
+    /// True when the next tokens are `Enum.member` or
+    /// `namespace.Enum.member` naming an enum (or an enum alias), without
+    /// consuming anything.
     fn at_enum_member(&self) -> bool {
-        let mut ok = false;
-        if let TokenKind::Ident(n) = &self.peek().kind {
-            if self.enum_target(n).is_some() {
-                if matches!(
-                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
-                    Some(TokenKind::Dot)
-                ) {
-                    ok = true;
-                }
+        let Some(TokenKind::Ident(n)) = self.tokens.get(self.pos).map(|t| &t.kind) else {
+            return false;
+        };
+        if !matches!(
+            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+            Some(TokenKind::Dot)
+        ) {
+            return false;
+        }
+        if self.enum_target(n).is_some() {
+            return true;
+        }
+        if let Some(TokenKind::Ident(m)) = self.tokens.get(self.pos + 2).map(|t| &t.kind) {
+            if matches!(
+                self.tokens.get(self.pos + 3).map(|t| &t.kind),
+                Some(TokenKind::Dot)
+            ) {
+                return self.qualified_enum_target(n, m).is_some();
             }
         }
-        ok
+        false
     }
 
     /// Parse `Enum.member` (or `Alias.member`) and return its value. When
@@ -2289,12 +2309,29 @@ impl<'a> Parser<'a> {
                 ));
             }
         };
-        let target = self.enum_target(&ename);
+        let mut target = self.enum_target(&ename);
+        let mut written = ename.clone();
+        if target.is_none()
+            && matches!(self.peek().kind, TokenKind::Dot)
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::Ident(_))
+            )
+            && matches!(
+                self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                Some(TokenKind::Dot)
+            )
+        {
+            self.advance();
+            let (base, _) = self.take_ident("an enum name")?;
+            written = format!("{ename}.{base}");
+            target = self.qualified_enum_target(&ename, &base);
+        }
         match (target.as_deref(), expected_enum) {
             (Some(t), Some(want)) if t != want => {
                 return Err(self.err(
                     espan,
-                    &format!("expected a member of enum '{want}' but got '{ename}'"),
+                    &format!("expected a member of enum '{want}' but got '{written}'"),
                 ))
             }
             (None, Some(want)) => {
@@ -2304,7 +2341,7 @@ impl<'a> Parser<'a> {
                 ))
             }
             (None, None) => {
-                return Err(self.err(espan, &format!("unknown enum '{ename}'")))
+                return Err(self.err(espan, &format!("unknown enum '{written}'")))
             }
             _ => {}
         }
@@ -3083,7 +3120,9 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let mut values = Vec::new();
                 loop {
-                    let v = if matches!(self.peek().kind, TokenKind::Ident(_)) {
+                    let v = if self.at_enum_member() {
+                        self.parse_enum_member(None)?
+                    } else if matches!(self.peek().kind, TokenKind::Ident(_)) {
                         let (ename, _) = self.take_ident("an enum name")?;
                         self.expect(TokenKind::Dot, "'.' after the enum name")?;
                         let (member, mspan) = self.take_ident("an enum member")?;
@@ -3665,6 +3704,28 @@ impl<'a> Parser<'a> {
                             fspan,
                             &format!("unknown enum value {target}.{field}"),
                         ));
+                    }
+                    if matches!(self.peek().kind, TokenKind::Dot)
+                        && matches!(
+                            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                            Some(TokenKind::Ident(_))
+                        )
+                    {
+                        if let Some(target) = self.qualified_enum_target(ename, &field) {
+                            self.advance();
+                            let (member, mspan) = self.take_ident("an enum member")?;
+                            if let Some(v) =
+                                self.enums.get(&target).and_then(|m| m.get(&member))
+                            {
+                                e = Expr::Int(*v, espan.join(mspan));
+                                depth = 1;
+                                self.last_expr_depth = 1;
+                                continue;
+                            }
+                            return Err(
+                                self.err(mspan, &format!("unknown enum value {target}.{member}"))
+                            );
+                        }
                     }
                 }
                 let span = e.span().join(fspan);

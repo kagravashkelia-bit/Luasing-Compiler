@@ -1160,7 +1160,8 @@ $modtypecases = @(
     @{ Name = 'homonymous namespaced aliases'; Files = @('vec_typealias.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Out = @('5', '20') },
     @{ Name = 'unique unqualified type'; Files = @('vec_unique.lsg', 'vecalpha.lsg'); Out = @('7', '0') },
     @{ Name = 'include alias type'; Files = @('vec_alias.lsg', 'vecalpha.lsg'); Out = @('7', '7') },
-    @{ Name = 'global and namespaced homonymous types'; Files = @('vec_global_main.lsg', 'vecalpha.lsg'); Out = @('5', '100', '7') }
+    @{ Name = 'global and namespaced homonymous types'; Files = @('vec_global_main.lsg', 'vecalpha.lsg'); Out = @('5', '100', '7') },
+    @{ Name = 'qualified namespaced enum member'; Files = @('paint_use.lsg'); Out = @('1', '10', '10') }
 )
 foreach ($case in $modtypecases) {
     $dst = Join-Path $modout (($case.Name -replace ' ', '_') + '.exe')
@@ -1232,6 +1233,7 @@ $modnegs = @(
     @{ Name = 'ambiguous implementation'; Files = @('neg_impl_ambiguous.lsg', 'alpha.lsg', 'beta.lsg'); Message = 'is ambiguous because included headers declare it in' };
     @{ Name = 'ambiguous type'; Files = @('vec_ambig_type.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Message = "type 'Vec' is ambiguous because included headers declare it in" };
     @{ Name = 'cross-namespace type'; Files = @('vec_cross.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Message = 'expected vecalpha.Vec but got vecbeta.Vec' };
+    @{ Name = 'unknown qualified enum member'; Files = @('paint_bad.lsg'); Message = 'unknown enum value paint.Color.rojo' };
     @{ Name = 'duplicate input file'; Files = @('main.lsg', 'main.lsg', 'math3d.lsg'); Message = 'passed more than once' }
 )
 foreach ($case in $modnegs) {
@@ -1382,6 +1384,7 @@ $directWin = @(
     'modules/vecalpha', 'modules/vecbeta', 'modules/vec_ambig_type', 'modules/vec_cross',
     'modules/vec_global_main', 'modules/vec_main', 'modules/vec_unique', 'modules/vec_alias',
     'modules/vec_typealias',
+    'modules/paint_use', 'modules/paint_bad',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}

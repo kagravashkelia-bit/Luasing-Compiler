@@ -1,0 +1,15 @@
+include "paint.lsgh"
+
+const PICKED: paint.Color = paint.Color.blue
+make chosen: paint.Color = paint.Color.green
+
+task main()
+    say(PICKED)
+    say(chosen)
+    match chosen
+        case paint.Color.blue
+            say(1)
+        case paint.Color.green
+            say(10)
+    end
+end

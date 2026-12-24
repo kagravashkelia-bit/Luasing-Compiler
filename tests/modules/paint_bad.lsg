@@ -1,0 +1,6 @@
+include "paint.lsgh"
+
+task main()
+    make c: paint.Color = paint.Color.rojo
+    say(c)
+end

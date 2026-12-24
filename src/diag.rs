@@ -374,7 +374,7 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
             .split_once("unknown enum value ")
             .map(|(_, r)| r.trim())
             .unwrap_or("");
-        let (ename, member) = rest.split_once('.').unwrap_or((rest, ""));
+        let (ename, member) = rest.rsplit_once('.').unwrap_or((rest, ""));
         if !ename.is_empty() && !member.is_empty() {
             return Some(format!(
                 "`{ename}` has no member `{member}`; use one of its declared enum values"
