@@ -160,5 +160,13 @@ Everything else is rejected with a help line naming the alternative:
   returns to the stub halt loop. The Linux suite boots the flat image with
   `qemu-system-x86_64` and asserts the exact serial line (explicit SKIP if
   QEMU or objcopy is missing).
-- AA07: GDT/IDT and interrupts.
+- **AA07 (done)**: IDT/PIC/PIT set-up in the stub (`luasing_arch_init`),
+  handler registration from Luasing (`luasing_irq_register(vector,
+  task(integer) -> nothing)`), 16 IRQ stubs plus `isr_common` (saves all GP
+  registers, aligns the stack for the SysV call, calls the handler with the
+  vector in `rdi`, sends the PIC EOI, restores registers and returns with
+  `iretq`); bad vectors halt.
+  The example counts five 100 Hz PIT ticks with `cpu_hlt()` and prints
+  `Luasing interrupts OK` over COM1; the Linux suite boots it in QEMU and
+  asserts both serial lines plus the `iretq`/`lidt` disassembly.
 - AA08: physical memory, paging and closing documentation.

@@ -31,6 +31,38 @@ the kernel only talks to the COM1 UART (`port_in8`/`port_out8`) and, when
 `BootInfo.framebuffer` is non-zero, to the framebuffer with
 `volatile_read32`/`volatile_write32`.
 
+## Interrupts (AA07)
+
+The stub provides the minimal interrupt plumbing (no library, just what the
+kernel needs):
+
+- `luasing_arch_init()`: builds a 256-entry IDT (vectors 32..47 point to the
+  16 IRQ stubs; everything else halts), remaps the 8259 PIC to 32..47,
+  unmasks all IRQs and programs the PIT at 100 Hz.
+- `luasing_irq_register(vector, handler)`: stores a Luasing task pointer
+  (`task(integer) -> nothing`, passed as a compiler-generated C-ABI
+  trampoline) in `irq_handlers[vector]`.
+- `isr32..isr47` push a dummy error code and the vector and jump to
+  `isr_common`, which saves all 15 general registers, aligns `%rsp` for the
+  System V call, calls `handler(vector)` with the vector in `%rdi`, sends the
+  PIC EOI (both chips for vectors ≥ 40), restores every register and returns
+  with `iretq`. The handler sees normal Luasing code: globals, calls and port
+  I/O work; it must not trap (a trap goes to `luasing_trap`, which halts).
+- A handler that returns normally resumes the interrupted code untouched;
+  a handler that faults or returns with a corrupted stack is not silently
+  ignored: the stub keeps the IDT entry target and a bad vector lands in the
+  halt loop (`isr_bad`), and any Luasing trap reaches the `luasing_trap`
+  halt.
+
+The example registers `timer_handler` for vector 32, enables interrupts
+(`cpu_sti`), and waits with `cpu_hlt()` (the CPU sleeps until an interrupt)
+until the handler has counted five ticks. Output over COM1:
+
+```text
+Luasing baremetal OK
+Luasing interrupts OK
+```
+
 ## Entry contract
 
 - `_start` (from `stub.s`, placed first in `.text` by `*(.text.boot)`) is the
@@ -95,6 +127,7 @@ Expected serial output (COM1, 115200 8N1):
 
 ```text
 Luasing baremetal OK
+Luasing interrupts OK
 ```
 
 The kernel then returns to the stub, which halts the CPU with `cli; hlt`.

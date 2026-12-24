@@ -1113,17 +1113,25 @@ else
     echo "  SKIP AA05 assemble/link checks (as, ld or readelf not installed; CI runs them)"
 fi
 
-# ---- baremetal kernel booting in QEMU (AA06) ----
-echo '== baremetal kernel in QEMU (AA06) =='
+# ---- baremetal kernel booting in QEMU (AA06/AA07/AA08) ----
+echo '== baremetal kernel in QEMU (AA06/AA07/AA08) =='
 if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v objcopy >/dev/null 2>&1 && [ -f "$bex/kernel.elf" ]; then
     objcopy -O binary "$bex/kernel.elf" "$bex/kernel.bin" 2>"$bex/objcopy.log"
     check "AA06 flat image produced from the ELF" 0 "$?"
     rm -f "$bex/serial.txt"
     timeout 5s qemu-system-x86_64 -kernel "$bex/kernel.bin" -display none -serial "file:$bex/serial.txt" -monitor none -no-reboot >/dev/null 2>"$bex/qemu.err"
     check "AA06 QEMU boot prints the kernel line on COM1" ok "$(grep -qx 'Luasing baremetal OK' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
-    check "AA06 QEMU serial output is exactly one line" 1 "$(wc -l <"$bex/serial.txt" 2>/dev/null | tr -d ' ')"
+    check "AA07 timer interrupt line printed from the handler path" ok "$(grep -qx 'Luasing interrupts OK' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
+    check "AA07 serial output is exactly the two expected lines" 2 "$(wc -l <"$bex/serial.txt" 2>/dev/null | tr -d ' ')"
+    if command -v objdump >/dev/null 2>&1; then
+        disq="$(objdump -d "$bex/kernel.elf" 2>/dev/null)"
+        check "AA07 interrupt wrapper returns with iretq" ok "$(printf '%s' "$disq" | grep -q 'iretq' && echo ok || echo missing)"
+        check "AA07 IDT is loaded with lidt" ok "$(printf '%s' "$disq" | grep -qE 'lidt' && echo ok || echo missing)"
+        check "AA07 ISR wrapper saves general registers" ok "$(printf '%s' "$disq" | grep -A20 '<isr_common>:' | grep -q 'push' && echo ok || echo missing)"
+        check "AA07 ISR wrapper aligns the stack for the SysV handler" ok "$(printf '%s' "$disq" | grep -A30 '<isr_common>:' | grep -q 'and.*rsp' && echo ok || echo missing)"
+    fi
 else
-    echo "  SKIP AA06 QEMU boot check (qemu-system-x86_64, objcopy or the linked kernel is missing; CI runs it)"
+    echo "  SKIP AA06/AA07/AA08 QEMU boot check (qemu-system-x86_64, objcopy or the linked kernel is missing; CI runs it)"
 fi
 
 # ---- repository examples ----

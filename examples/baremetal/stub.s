@@ -153,6 +153,193 @@ luasing_trap:
     jmp luasing_trap
     .size luasing_trap, .-luasing_trap
 
+    # ---- interrupt support (AA07) ----
+    # IDT (256 gates), PIC remap to vectors 32..47, PIT timer at 100 Hz,
+    # 16 IRQ entry stubs and one common wrapper. Handlers are Luasing tasks
+    # registered with luasing_irq_register(vector, handler): the wrapper
+    # saves every general register, calls handler(vector) with vector in
+    # %rdi (System V ABI), sends the PIC EOI and returns with iretq, so the
+    # interrupted code resumes untouched.
+    .code64
+    .section .text
+    .globl luasing_arch_init
+    .type luasing_arch_init, @function
+luasing_arch_init:
+    # Fill all 256 IDT entries with the bad handler first.
+    lea idt(%rip), %rdi
+    lea isr_bad(%rip), %rax
+    movq $256, %rcx
+1:
+    movq %rax, %r8
+    movw %ax, 0(%rdi)
+    movw $0x0008, 2(%rdi)
+    movb $0, 4(%rdi)
+    movb $0x8E, 5(%rdi)
+    shrq $16, %r8
+    movw %r8w, 6(%rdi)
+    shrq $16, %r8
+    movl %r8d, 8(%rdi)
+    movl $0, 12(%rdi)
+    addq $16, %rdi
+    decq %rcx
+    jnz 1b
+    # Vectors 32..47 get the 16 IRQ stubs.
+    lea idt+512(%rip), %rdi
+    lea isr_table(%rip), %rsi
+    movq $16, %rcx
+2:
+    movq (%rsi), %rax
+    movq %rax, %r8
+    movw %ax, 0(%rdi)
+    movw $0x0008, 2(%rdi)
+    movb $0, 4(%rdi)
+    movb $0x8E, 5(%rdi)
+    shrq $16, %r8
+    movw %r8w, 6(%rdi)
+    shrq $16, %r8
+    movl %r8d, 8(%rdi)
+    movl $0, 12(%rdi)
+    addq $8, %rsi
+    addq $16, %rdi
+    decq %rcx
+    jnz 2b
+    lidt idt_ptr(%rip)
+
+    # Remap the 8259 PIC: master -> 32..39, slave -> 40..47.
+    movb $0x11, %al
+    outb %al, $0x20
+    outb %al, $0xA0
+    movb $0x20, %al
+    outb %al, $0x21
+    movb $0x28, %al
+    outb %al, $0xA1
+    movb $0x04, %al
+    outb %al, $0x21
+    movb $0x02, %al
+    outb %al, $0xA1
+    movb $0x01, %al
+    outb %al, $0x21
+    outb %al, $0xA1
+    # Unmask all IRQs.
+    movb $0x00, %al
+    outb %al, $0x21
+    outb %al, $0xA1
+
+    # PIT channel 0 at 100 Hz (divisor 11932).
+    movb $0x36, %al
+    outb %al, $0x43
+    movw $11932, %ax
+    outb %al, $0x40
+    movb %ah, %al
+    outb %al, $0x40
+    ret
+    .size luasing_arch_init, .-luasing_arch_init
+
+    .globl luasing_irq_register
+    .type luasing_irq_register, @function
+luasing_irq_register:
+    # rdi = vector, rsi = handler (C ABI function pointer)
+    lea irq_handlers(%rip), %rax
+    movq %rsi, (%rax,%rdi,8)
+    ret
+    .size luasing_irq_register, .-luasing_irq_register
+
+    .macro IRQ_STUB n
+isr\n:
+    pushq $0
+    pushq $\n
+    jmp isr_common
+    .endm
+
+    IRQ_STUB 32
+    IRQ_STUB 33
+    IRQ_STUB 34
+    IRQ_STUB 35
+    IRQ_STUB 36
+    IRQ_STUB 37
+    IRQ_STUB 38
+    IRQ_STUB 39
+    IRQ_STUB 40
+    IRQ_STUB 41
+    IRQ_STUB 42
+    IRQ_STUB 43
+    IRQ_STUB 44
+    IRQ_STUB 45
+    IRQ_STUB 46
+    IRQ_STUB 47
+
+    .type isr_common, @function
+isr_common:
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %rbp
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    # Stack: 15 saved regs (120) + error code (8) + vector (8): the vector
+    # pushed last sits at 120(%rsp). Save the frame in %rbp (already saved
+    # above) and align %rsp so the handler is entered with the System V
+    # stack alignment; interrupts can arrive with either alignment.
+    movq %rsp, %rbp
+    andq $-16, %rsp
+    movq 120(%rbp), %rax           # vector
+    lea irq_handlers(%rip), %rdx
+    movq (%rdx,%rax,8), %rdx
+    testq %rdx, %rdx
+    jz 3f
+    movq %rax, %rdi
+    call *%rdx
+3:
+    movq 120(%rbp), %rax
+    cmpq $40, %rax
+    jb 4f
+    movb $0x20, %al
+    outb %al, $0xA0
+4:
+    movb $0x20, %al
+    outb %al, $0x20
+    movq %rbp, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    addq $16, %rsp                 # drop vector and error code
+    iretq
+    .size isr_common, .-isr_common
+
+    .type isr_bad, @function
+isr_bad:
+    cli
+    hlt
+    jmp isr_bad
+    .size isr_bad, .-isr_bad
+
+    .section .rodata
+    .align 8
+isr_table:
+    .quad isr32, isr33, isr34, isr35, isr36, isr37, isr38, isr39
+    .quad isr40, isr41, isr42, isr43, isr44, isr45, isr46, isr47
+
     .section .rodata
     .align 8
 gdt64:
@@ -166,6 +353,11 @@ gdt64_end:
 gdt64_ptr:
     .word gdt64_end - gdt64 - 1
     .quad gdt64
+
+    .align 8
+idt_ptr:
+    .word 256 * 16 - 1
+    .quad idt
 
     .align 8
 boot_info:                  # packed BootInfo, 56 bytes
@@ -205,5 +397,11 @@ boot_pd:
     .align 8
 mb_info_ptr:
     .skip 8
+
+    .align 16
+idt:
+    .skip 4096
+irq_handlers:
+    .skip 256 * 8
 
     .section .note.GNU-stack,"",@progbits

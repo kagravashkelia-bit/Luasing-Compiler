@@ -28,6 +28,12 @@ packed record MemoryMapEntry
 end
 
 foreign task luasing_trap(code: integer) -> nothing
+foreign task luasing_arch_init() -> nothing
+foreign task luasing_irq_register(vector: integer, handler: task(integer) -> nothing) -> nothing
+
+# Interrupt state (zero-initialised by the .bss clear in the stub).
+make ticks: integer = 0
+make done: integer = 0
 
 task serial_init()
     port_out8(0x3F8 + 1, 0)     # disable interrupts
@@ -82,6 +88,16 @@ task paint_framebuffer(info: pointer[BootInfo])
     end
 end
 
+# Registered for the timer IRQ (vector 32). The stub calls it with
+# vector in %rdi (System V ABI) and resumes the interrupted code with iretq;
+# the registers are saved/restored by the stub wrapper.
+task timer_handler(vector: integer) -> nothing
+    ticks = ticks + 1
+    when ticks == 5
+        done = 1
+    end
+end
+
 export task kernel_main(boot: pointer) -> nothing
     make info: pointer[BootInfo] = boot
     serial_init()
@@ -91,6 +107,17 @@ export task kernel_main(boot: pointer) -> nothing
             serial_put(10 as u8)
         end
     end
+    luasing_arch_init()
+    luasing_irq_register(32, timer_handler)
+    cpu_sti()
+    # Wait for the timer interrupt without polling: hlt sleeps until an
+    # interrupt wakes the CPU (100 Hz PIT, five ticks).
+    while done == 0
+        cpu_hlt()
+    end
+    cpu_cli()
+    serial_print("Luasing interrupts OK")
+    serial_put(10 as u8)
     when info[0].framebuffer != 0
         paint_framebuffer(info)
     end
