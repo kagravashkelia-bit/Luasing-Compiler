@@ -1,0 +1,9 @@
+include "vecalpha.lsgh"
+
+task sum(v: Vec) -> integer
+    give v.x + v.y
+end
+
+task shade() -> Shade
+    give Shade.red
+end

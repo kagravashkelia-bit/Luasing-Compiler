@@ -1,0 +1,15 @@
+include "vecalpha.lsgh"
+include "vecbeta.lsgh"
+
+task main()
+    make a: vecalpha.Vec = vecalpha.Vec(2, 3)
+    make b: vecbeta.Vec = vecbeta.Vec(4, 5)
+    say(vecalpha.sum(a))
+    say(vecbeta.sum(b))
+    say(vecalpha.LIMIT)
+    say(vecbeta.LIMIT)
+    make s: vecalpha.Shade = vecalpha.shade()
+    make t: vecbeta.Shade = vecbeta.shade()
+    say(s)
+    say(t)
+end

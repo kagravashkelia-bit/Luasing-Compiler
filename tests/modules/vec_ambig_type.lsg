@@ -1,0 +1,7 @@
+include "vecalpha.lsgh"
+include "vecbeta.lsgh"
+
+task main()
+    make v: Vec = Vec(1, 2)
+    say(vecalpha.sum(v))
+end

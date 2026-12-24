@@ -33,7 +33,11 @@ pub fn prepare(paths: &[PathBuf]) -> Result<(Program, String), String> {
     for (index, path) in paths.iter().enumerate() {
         let (source, aliases) = include::expand_file_with_aliases(path)?;
         let tokens = lexer::lex(&source)?;
-        let program = parser::parse(tokens, &source)?;
+        let alias_map: HashMap<String, String> = aliases
+            .iter()
+            .map(|a| (a.name.clone(), a.namespace.clone()))
+            .collect();
+        let program = parser::parse_with_aliases(tokens, &source, alias_map)?;
         units.push(Unit {
             source,
             program,

@@ -1212,6 +1212,51 @@ if [ "$modcode" -eq 0 ]; then
 else
     check_file "modules local definition output" "$out/.run.out" '50|15'
 fi
+timeout 60s "$LSGC" "$(hostpath "$mod/vec_main.lsg")" "$(hostpath "$mod/vecalpha.lsg")" "$(hostpath "$mod/vecbeta.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_main.exe")" >"$modout/vec_main.log" 2>&1
+modcode=$?
+check "modules homonymous namespaced types compile" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/vec_main.exe"
+    check_file "modules homonymous namespaced types output" "$out/.run.out" '5|20|7|9|0|1'
+else
+    check_file "modules homonymous namespaced types output" "$out/.run.out" '5|20|7|9|0|1'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/vec_typealias.lsg")" "$(hostpath "$mod/vecalpha.lsg")" "$(hostpath "$mod/vecbeta.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_typealias.exe")" >"$modout/vec_typealias.log" 2>&1
+modcode=$?
+check "modules homonymous namespaced aliases compile" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/vec_typealias.exe"
+    check_file "modules homonymous namespaced aliases output" "$out/.run.out" '5|20'
+else
+    check_file "modules homonymous namespaced aliases output" "$out/.run.out" '5|20'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/vec_unique.lsg")" "$(hostpath "$mod/vecalpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_unique.exe")" >"$modout/vec_unique.log" 2>&1
+modcode=$?
+check "modules unique unqualified type compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/vec_unique.exe"
+    check_file "modules unique unqualified type output" "$out/.run.out" '7|0'
+else
+    check_file "modules unique unqualified type output" "$out/.run.out" '7|0'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/vec_alias.lsg")" "$(hostpath "$mod/vecalpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_alias.exe")" >"$modout/vec_alias.log" 2>&1
+modcode=$?
+check "modules include alias type compiles" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/vec_alias.exe"
+    check_file "modules include alias type output" "$out/.run.out" '7|7'
+else
+    check_file "modules include alias type output" "$out/.run.out" '7|7'
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/vec_global_main.lsg")" "$(hostpath "$mod/vecalpha.lsg")" --target linux-x64 -o "$(hostpath "$modout/vec_global_main.exe")" >"$modout/vec_global_main.log" 2>&1
+modcode=$?
+check "modules global and namespaced homonymous types compile" 0 "$modcode"
+if [ "$modcode" -eq 0 ]; then
+    run_capture "$modout/vec_global_main.exe"
+    check_file "modules global and namespaced homonymous types output" "$out/.run.out" '5|100|7'
+else
+    check_file "modules global and namespaced homonymous types output" "$out/.run.out" '5|100|7'
+fi
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_forward.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_forward.exe")" >"$modout/includes_forward.log" 2>&1
 inc1=$?
 timeout 60s "$LSGC" "$(hostpath "$mod/includes_reverse.lsg")" "$(hostpath "$mod/alpha.lsg")" "$(hostpath "$mod/beta.lsg")" --target linux-x64 -o "$(hostpath "$modout/includes_reverse.exe")" >"$modout/includes_reverse.log" 2>&1
@@ -1285,6 +1330,8 @@ modfail "missing main" "missing 'task main'" neg_zero.lsg math3d.lsg
 modfail "two main tasks" "more than one 'main'" neg_two_a.lsg neg_two_b.lsg math3d.lsg
 modfail "ambiguous unqualified call" "is ambiguous; qualify it with one of" neg_ambiguous.lsg alpha.lsg beta.lsg
 modfail "ambiguous implementation" "is ambiguous because included headers declare it in" neg_impl_ambiguous.lsg alpha.lsg beta.lsg
+modfail "ambiguous type" "type 'Vec' is ambiguous because included headers declare it in" vec_ambig_type.lsg vecalpha.lsg vecbeta.lsg
+modfail "cross-namespace type" "expected vecalpha.Vec but got vecbeta.Vec" vec_cross.lsg vecalpha.lsg vecbeta.lsg
 modfail "duplicate input file" "passed more than once" main.lsg main.lsg math3d.lsg
 
 # ---- repository examples ----
@@ -1357,6 +1404,9 @@ direct_linux=(
     modules/neg_cycle modules/neg_dup_a modules/neg_dup_b modules/neg_missing
     modules/neg_private modules/neg_private_main modules/neg_sig
     modules/neg_two_a modules/neg_two_b modules/neg_zero
+    modules/vec_alias modules/vec_ambig_type modules/vec_cross modules/vec_global_main
+    modules/vec_main modules/vec_typealias modules/vec_unique
+    modules/vecalpha modules/vecbeta
 )
 declare -A referenced_linux=()
 for k in "${!expected[@]}"; do referenced_linux["lang/$k"]=1; done

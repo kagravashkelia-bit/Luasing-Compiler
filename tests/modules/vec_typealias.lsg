@@ -1,0 +1,9 @@
+include "vecalpha.lsgh"
+include "vecbeta.lsgh"
+
+task main()
+    make a: vecalpha.VecTag = vecalpha.VecTag(2, 3)
+    make b: vecbeta.VecTag = vecbeta.VecTag(4, 5)
+    say(vecalpha.sum(a))
+    say(vecbeta.sum(b))
+end

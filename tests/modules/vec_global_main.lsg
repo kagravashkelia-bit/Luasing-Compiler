@@ -1,0 +1,10 @@
+include "vecglobal.lsgh"
+include "vecalpha.lsgh"
+
+task main()
+    make g: Vec = Vec(1, 2)
+    make a: vecalpha.Vec = vecalpha.Vec(3, 4)
+    say(g.x + a.y)
+    say(LIMIT)
+    say(vecalpha.LIMIT)
+end

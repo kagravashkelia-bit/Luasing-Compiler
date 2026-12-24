@@ -1,0 +1,7 @@
+include "vecalpha.lsgh"
+
+task main()
+    make v: Vec = Vec(3, 4)
+    say(sum(v))
+    say(Shade.red)
+end

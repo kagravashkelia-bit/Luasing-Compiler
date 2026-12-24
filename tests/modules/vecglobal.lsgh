@@ -1,0 +1,6 @@
+record Vec
+    x: integer
+    y: integer
+end
+
+const LIMIT: integer = 100

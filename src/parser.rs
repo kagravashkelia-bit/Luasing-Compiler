@@ -100,6 +100,7 @@ pub fn parse_header(tokens: Vec<Token>, source: &str) -> Result<Program, String>
         aliases: std::rc::Rc::new(std::collections::HashMap::new()),
         records: std::rc::Rc::new(std::collections::HashMap::new()),
         enums: std::rc::Rc::new(std::collections::HashMap::new()),
+        namespace_aliases: std::rc::Rc::new(std::collections::HashMap::new()),
         incomplete_records: std::collections::HashSet::new(),
         predeclared_records: std::collections::HashSet::new(),
         pointer_target: false,
@@ -119,6 +120,16 @@ pub fn parse_header(tokens: Vec<Token>, source: &str) -> Result<Program, String>
 }
 
 pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
+    parse_with_aliases(tokens, source, std::collections::HashMap::new())
+}
+
+/// Parse a translation unit whose `include ... as alias` directives map an
+/// alias to a header namespace. Qualified type names use those aliases.
+pub fn parse_with_aliases(
+    tokens: Vec<Token>,
+    source: &str,
+    namespace_aliases: std::collections::HashMap<String, String>,
+) -> Result<Program, String> {
     let mut p = Parser {
         tokens,
         source,
@@ -131,6 +142,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
         aliases: std::rc::Rc::new(std::collections::HashMap::new()),
         records: std::rc::Rc::new(std::collections::HashMap::new()),
         enums: std::rc::Rc::new(std::collections::HashMap::new()),
+        namespace_aliases: std::rc::Rc::new(namespace_aliases),
         incomplete_records: std::collections::HashSet::new(),
         predeclared_records: std::collections::HashSet::new(),
         pointer_target: false,
@@ -168,6 +180,7 @@ pub fn parse(tokens: Vec<Token>, source: &str) -> Result<Program, String> {
             aliases: std::rc::Rc::new(std::collections::HashMap::new()),
             records: std::rc::Rc::new(std::collections::HashMap::new()),
             enums: std::rc::Rc::new(std::collections::HashMap::new()),
+            namespace_aliases: std::rc::Rc::new(std::collections::HashMap::new()),
             incomplete_records: std::collections::HashSet::new(),
             predeclared_records: std::collections::HashSet::new(),
             pointer_target: false,
@@ -525,6 +538,8 @@ struct Parser<'a> {
     records: std::rc::Rc<std::collections::HashMap<String, RecordDef>>,
     /// `enum Name` member values seen so far.
     enums: std::rc::Rc<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
+    /// `include "x.lsgh" as alias` mappings (alias -> header namespace).
+    namespace_aliases: std::rc::Rc<std::collections::HashMap<String, String>>,
     /// Records whose fields are still being parsed: a field may refer to the
     /// record only through `pointer[Name]`, and its size is patched once the
     /// layout is known.
@@ -963,7 +978,8 @@ impl<'a> Parser<'a> {
                 // An alias that directly names an enum (or another enum
                 // alias) keeps the enum identity for `Alias.member`.
                 let enum_name = self.last_type_enum.clone();
-                self.register_top_name(&mut top_names, &name, DeclKind::Alias, nspan)?;
+                let alias_key = self.qualify_current(&name);
+                self.register_top_name(&mut top_names, &alias_key, DeclKind::Alias, nspan)?;
                 let size = type_tree_size(&ty);
                 if size > MAX_ALIAS_TYPE_NODES {
                     return Err(self.err(
@@ -983,7 +999,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 std::rc::Rc::make_mut(&mut self.aliases).insert(
-                    name,
+                    alias_key,
                     AliasInfo {
                         ty,
                         depth,
@@ -1150,7 +1166,8 @@ impl<'a> Parser<'a> {
     /// `record Name` / `union Name` with `field: type` lines and `end`.
     fn record_item(&mut self, start: Span, is_union: bool, packed: bool) -> Result<RecordDef, String> {
         let (name, nspan) = self.take_ident(if is_union { "a union name" } else { "a record name" })?;
-        if self.aliases.contains_key(&name) || self.enums.contains_key(&name) || self.records.contains_key(&name) {
+        let canonical = self.qualify_current(&name);
+        if self.type_key_exists(&canonical) {
             return Err(self.err(nspan, &format!("duplicate type '{name}'")));
         }
         let kind = if is_union { "union" } else { "record" };
@@ -1158,9 +1175,9 @@ impl<'a> Parser<'a> {
         // Register an incomplete placeholder so a field can spell
         // `pointer[Name]`; by-value self references are rejected in ty().
         std::rc::Rc::make_mut(&mut self.records).insert(
-            name.clone(),
+            canonical.clone(),
             RecordDef {
-                name: name.clone(),
+                name: canonical.clone(),
                 packed,
                 is_union,
                 fields: Vec::new(),
@@ -1168,7 +1185,7 @@ impl<'a> Parser<'a> {
                 span: start,
             },
         );
-        self.incomplete_records.insert(name.clone());
+        self.incomplete_records.insert(canonical.clone());
         let mut fields: Vec<FieldDef> = Vec::new();
         let mut offset = 0usize;
         let mut max_size = 0usize;
@@ -1272,14 +1289,14 @@ impl<'a> Parser<'a> {
         if size == 0 {
             size = 1;
         }
-        self.incomplete_records.remove(&name);
+        self.incomplete_records.remove(&canonical);
         // Fill in the record's real size inside its own `pointer[Name]`
         // field types (also inside task types that mention it).
         for f in &mut fields {
-            patch_record_size(&mut f.ty, &name, size);
+            patch_record_size(&mut f.ty, &canonical, size);
         }
         Ok(RecordDef {
-            name,
+            name: canonical,
             packed,
             is_union,
             fields,
@@ -1291,6 +1308,7 @@ impl<'a> Parser<'a> {
     /// `enum Name` with one member per line, optional `= integer`, `end`.
     fn enum_item(&mut self, start: Span) -> Result<(String, std::collections::HashMap<String, i64>), String> {
         let (name, nspan) = self.take_ident("an enum name")?;
+        let canonical = self.qualify_current(&name);
         self.line_end("after the enum name")?;
         let mut vals = std::collections::HashMap::new();
         let mut next = 0i64;
@@ -1332,7 +1350,7 @@ impl<'a> Parser<'a> {
             return Err(self.err(start, "an enum needs at least one member"));
         }
         let _ = (nspan, end);
-        Ok((name, vals))
+        Ok((canonical, vals))
     }
 
     fn parse_global_value(
@@ -1480,15 +1498,26 @@ impl<'a> Parser<'a> {
             }
             Type::Struct(rname, _) => {
                 let (lit_name, lspan) = self.take_ident("a record name")?;
-                let actual = if lit_name == *rname {
-                    lit_name
-                } else if let Some(Type::Struct(r, _)) = self.aliases.get(&lit_name).map(|a| &a.ty) {
+                let (lit_key, lit_span) = if self.eat(TokenKind::Dot) {
+                    let (member, mspan) = self.take_ident("a record name after '.'")?;
+                    (
+                        self.resolve_qualified_type_key(&lit_name, &member),
+                        lspan.join(mspan),
+                    )
+                } else if let Some(key) = self.resolve_type_key(&lit_name, lspan)? {
+                    (key, lspan)
+                } else {
+                    (lit_name.clone(), lspan)
+                };
+                let actual = if lit_key == *rname {
+                    lit_key
+                } else if let Some(Type::Struct(r, _)) = self.aliases.get(&lit_key).map(|a| &a.ty) {
                     if r != rname {
-                        return Err(self.err(lspan, &format!("expected record {}", rname)));
+                        return Err(self.err(lit_span, &format!("expected record {rname}")));
                     }
                     r.clone()
                 } else {
-                    return Err(self.err(lspan, &format!("expected record {}", rname)));
+                    return Err(self.err(lit_span, &format!("expected record {rname}")));
                 };
                 self.expect(TokenKind::LParen, "'(' after the record name")?;
                 let def = self.records.get(rname).cloned().ok_or_else(|| self.err(lspan, "unknown record"))?;
@@ -2134,12 +2163,98 @@ impl<'a> Parser<'a> {
         result
     }
 
+    /// Header namespace for a qualifier, following include aliases.
+    fn namespace_actual(&self, name: &str) -> String {
+        self.namespace_aliases
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    /// Canonical identity of a type declared in the current header namespace.
+    fn qualify_current(&self, raw: &str) -> String {
+        match &self.current_namespace {
+            Some(ns) => format!("{ns}.{raw}"),
+            None => raw.to_string(),
+        }
+    }
+
+    fn type_key_exists(&self, key: &str) -> bool {
+        self.records.contains_key(key)
+            || self.aliases.contains_key(key)
+            || self.enums.contains_key(key)
+    }
+
+    /// Canonical keys for an unqualified type name, including the global
+    /// spelling and every namespace that declares it.
+    fn type_name_candidates(&self, raw: &str) -> Vec<String> {
+        let suffix = format!(".{raw}");
+        let mut found: Vec<String> = Vec::new();
+        for key in self
+            .records
+            .keys()
+            .chain(self.aliases.keys())
+            .chain(self.enums.keys())
+        {
+            if key == raw || key.ends_with(&suffix) {
+                if !found.contains(key) {
+                    found.push(key.clone());
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Resolve a type name written in source. Qualified names (`alpha.Vector`)
+    /// always use that namespace; an unqualified name prefers the current
+    /// header namespace, then a global declaration, then a unique included
+    /// namespace, and is ambiguous when two included namespaces declare it.
+    fn resolve_type_key(&self, raw: &str, span: Span) -> Result<Option<String>, String> {
+        if let Some(ns) = &self.current_namespace {
+            let own = format!("{ns}.{raw}");
+            if self.type_key_exists(&own) {
+                return Ok(Some(own));
+            }
+        }
+        if self.type_key_exists(raw) {
+            return Ok(Some(raw.to_string()));
+        }
+        let candidates: Vec<String> = self
+            .type_name_candidates(raw)
+            .into_iter()
+            .filter(|k| k != raw && k.ends_with(&format!(".{raw}")))
+            .collect();
+        match candidates.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.clone())),
+            many => Err(self.err(
+                span,
+                &format!(
+                    "type '{raw}' is ambiguous because included headers declare it in: {}; qualify it with one of: {}",
+                    many.join(", "),
+                    many.join(", ")
+                ),
+            )),
+        }
+    }
+
+    /// Canonical key for a qualified type name (`ns.Name` or an include alias).
+    fn resolve_qualified_type_key(&self, ns: &str, name: &str) -> String {
+        format!("{}.{}", self.namespace_actual(ns), name)
+    }
+
     /// Canonical enum name for an enum or enum alias written as `name`.
     fn enum_target(&self, name: &str) -> Option<String> {
-        if self.enums.contains_key(name) {
-            Some(name.to_string())
+        let key = self
+            .resolve_type_key(name, self.peek().span)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| name.to_string());
+        if self.enums.contains_key(&key) {
+            Some(key)
         } else {
-            self.aliases.get(name).and_then(|a| a.enum_name.clone())
+            self.aliases.get(&key).and_then(|a| a.enum_name.clone())
         }
     }
 
@@ -2401,66 +2516,122 @@ impl<'a> Parser<'a> {
             return Ok(Type::Fn(params, Box::new(ret)));
         }
         if let TokenKind::Ident(name) = self.peek().kind.clone() {
-            if let Some(info) = self.aliases.get(&name) {
-                // The alias name stands in for this `ty()` level, so the
-                // expanded depth is the enclosing depth plus the alias body.
-                let expanded_depth = (self.type_depth - 1) + info.depth;
-                if expanded_depth > MAX_TYPE_DEPTH {
-                    let span = self.peek().span;
-                    return Err(self.err(
-                        span,
-                        &format!(
-                            "alias '{name}' expands to a type nested {expanded_depth} levels deep (compiler limit: {MAX_TYPE_DEPTH})"
-                        ),
-                    ));
-                }
-                if info.size > MAX_ALIAS_TYPE_NODES {
-                    let span = self.peek().span;
-                    return Err(self.err(
-                        span,
-                        &format!(
-                            "alias '{name}' expands to {} type nodes (compiler limit: {MAX_ALIAS_TYPE_NODES})",
-                            info.size
-                        ),
-                    ));
-                }
-                let ty = info.ty.clone();
-                let enum_name = info.enum_name.clone();
-                self.advance();
-                self.last_type_enum = enum_name;
-                return Ok(ty);
-            }
-            if self.incomplete_records.contains(&name) {
+            let dotted = matches!(
+                (
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                ),
+                (Some(TokenKind::Dot), Some(TokenKind::Ident(_)))
+            );
+            let (key, display, qualifier) = if dotted {
+                let member = match self.tokens[self.pos + 2].kind.clone() {
+                    TokenKind::Ident(m) => m,
+                    _ => unreachable!(),
+                };
+                let key = self.resolve_qualified_type_key(&name, &member);
+                (
+                    Some(key.clone()),
+                    format!("{name}.{member}"),
+                    Some((key, member)),
+                )
+            } else {
                 let span = self.peek().span;
-                if !self.pointer_target {
-                    return Err(self.err(
-                        span,
-                        &format!(
-                            "a record cannot contain itself by value; use pointer[{name}]"
-                        ),
-                    ));
+                match self.resolve_type_key(&name, span)? {
+                    Some(key) => (Some(key), name.clone(), None),
+                    None => (None, name.clone(), None),
                 }
-                self.advance();
-                // The real size is patched into the field type when the
-                // record layout is finished.
-                return Ok(Type::Struct(name, 0));
-            }
-            if let Some((rname, rsize)) = self.records.get(&name).map(|d| (d.name.clone(), d.size)) {
-                self.advance();
-                return Ok(Type::Struct(rname, rsize));
-            }
-            if self.enums.contains_key(&name) {
-                self.advance();
-                self.last_type_enum = Some(name);
-                return Ok(Type::Int);
-            }
-            if self.predeclared_records.contains(&name) {
+            };
+            if let Some(key) = key {
+                if self.type_key_exists(&key) {
+                    if let Some(info) = self.aliases.get(&key) {
+                        // The alias name stands in for this `ty()` level, so
+                        // the expanded depth is the enclosing depth plus the
+                        // alias body.
+                        let expanded_depth = (self.type_depth - 1) + info.depth;
+                        if expanded_depth > MAX_TYPE_DEPTH {
+                            let span = self.peek().span;
+                            return Err(self.err(
+                                span,
+                                &format!(
+                                    "alias '{display}' expands to a type nested {expanded_depth} levels deep (compiler limit: {MAX_TYPE_DEPTH})"
+                                ),
+                            ));
+                        }
+                        if info.size > MAX_ALIAS_TYPE_NODES {
+                            let span = self.peek().span;
+                            return Err(self.err(
+                                span,
+                                &format!(
+                                    "alias '{display}' expands to {} type nodes (compiler limit: {MAX_ALIAS_TYPE_NODES})",
+                                    info.size
+                                ),
+                            ));
+                        }
+                        let ty = info.ty.clone();
+                        let enum_name = info.enum_name.clone();
+                        if qualifier.is_some() {
+                            self.advance();
+                            self.advance();
+                            self.advance();
+                        } else {
+                            self.advance();
+                        }
+                        self.last_type_enum = enum_name;
+                        return Ok(ty);
+                    }
+                    if self.incomplete_records.contains(&key) {
+                        let span = self.peek().span;
+                        if !self.pointer_target {
+                            return Err(self.err(
+                                span,
+                                &format!(
+                                    "a record cannot contain itself by value; use pointer[{display}]"
+                                ),
+                            ));
+                        }
+                        if qualifier.is_some() {
+                            self.advance();
+                            self.advance();
+                            self.advance();
+                        } else {
+                            self.advance();
+                        }
+                        // The real size is patched into the field type when the
+                        // record layout is finished.
+                        return Ok(Type::Struct(key, 0));
+                    }
+                    if let Some((rname, rsize)) =
+                        self.records.get(&key).map(|d| (d.name.clone(), d.size))
+                    {
+                        if qualifier.is_some() {
+                            self.advance();
+                            self.advance();
+                            self.advance();
+                        } else {
+                            self.advance();
+                        }
+                        return Ok(Type::Struct(rname, rsize));
+                    }
+                    if self.enums.contains_key(&key) {
+                        if qualifier.is_some() {
+                            self.advance();
+                            self.advance();
+                            self.advance();
+                        } else {
+                            self.advance();
+                        }
+                        self.last_type_enum = Some(key);
+                        return Ok(Type::Int);
+                    }
+                }
+                let _ = qualifier;
+            } else if !dotted && self.predeclared_records.contains(&name) {
                 let span = self.peek().span;
                 if self.pointer_target {
                     self.advance();
                     // The final layout size is filled in when the whole
                     // program has been parsed (resolve_program_sizes).
-                    return Ok(Type::Struct(name, 0));
+                    return Ok(Type::Struct(self.qualify_current(&name), 0));
                 }
                 // A value cycle (A holds a B, B holds an A) cannot be fixed
                 // by moving a declaration: whichever record is parsed first
@@ -2482,7 +2653,7 @@ impl<'a> Parser<'a> {
                     &format!("type '{name}' is defined later; move its declaration above"),
                 ));
             }
-            if self.future_type_defined(&name) {
+            if !dotted && self.future_type_defined(&name) {
                 let span = self.peek().span;
                 return Err(self.err(
                     span,
@@ -3067,6 +3238,7 @@ impl<'a> Parser<'a> {
                         aliases: std::rc::Rc::clone(&self.aliases),
                         records: std::rc::Rc::clone(&self.records),
                         enums: std::rc::Rc::clone(&self.enums),
+                        namespace_aliases: std::rc::Rc::clone(&self.namespace_aliases),
                         incomplete_records: self.incomplete_records.clone(),
                         predeclared_records: self.predeclared_records.clone(),
                         pointer_target: false,
@@ -3479,11 +3651,7 @@ impl<'a> Parser<'a> {
             if self.eat(TokenKind::Dot) {
                 let (field, fspan) = self.take_ident("a field name")?;
                 if let Expr::Var(ename, espan) = &e {
-                    let target = if self.enums.contains_key(ename) {
-                        Some(ename.clone())
-                    } else {
-                        self.aliases.get(ename).and_then(|a| a.enum_name.clone())
-                    };
+                    let target = self.enum_target(ename);
                     if let Some(target) = target {
                         if let Some(v) = self.enums.get(&target).and_then(|m| m.get(&field)) {
                             e = Expr::Int(*v, espan.join(fspan));
@@ -3552,13 +3720,14 @@ impl<'a> Parser<'a> {
             TokenKind::StrTemplate(parts) => self.template_expr(parts, tok.span),
             TokenKind::Ident(name) => {
                 if self.eat(TokenKind::LParen) {
-                    let record_ctor = if self.records.contains_key(&name) {
-                        Some(name.clone())
-                    } else {
-                        match self.aliases.get(&name).map(|a| &a.ty) {
+                    let type_key = self.resolve_type_key(&name, tok.span)?;
+                    let record_ctor = match type_key.as_deref() {
+                        Some(key) if self.records.contains_key(key) => Some(key.to_string()),
+                        Some(key) => match self.aliases.get(key).map(|a| &a.ty) {
                             Some(Type::Struct(r, _)) => Some(r.clone()),
                             _ => None,
-                        }
+                        },
+                        None => None,
                     };
                     // Print-like builtins take at most 4 arguments; a record
                     // constructor takes one per field; any other call takes up
@@ -3648,16 +3817,35 @@ impl<'a> Parser<'a> {
                         TokenKind::LParen,
                         "'(' after a namespace-qualified task name",
                     )?;
+                    let qualified_key = self.resolve_qualified_type_key(&name, &member);
+                    let qualified_record = if self.records.contains_key(&qualified_key) {
+                        Some(qualified_key)
+                    } else {
+                        match self.aliases.get(&qualified_key).map(|a| &a.ty) {
+                            Some(Type::Struct(r, _)) => Some(r.clone()),
+                            _ => None,
+                        }
+                    };
+                    let max_args = match qualified_record.as_deref().and_then(|r| self.records.get(r)) {
+                        Some(def) => {
+                            if def.is_union {
+                                1
+                            } else {
+                                def.fields.len()
+                            }
+                        }
+                        None => MAX_PARAMS,
+                    };
                     let mut args = Vec::new();
                     let mut args_depth = 0usize;
                     if !self.is(&TokenKind::RParen) {
                         loop {
                             args.push(self.expr()?);
                             args_depth = args_depth.max(self.last_expr_depth);
-                            if args.len() > MAX_PARAMS {
+                            if args.len() > max_args {
                                 return Err(self.err(
                                     tok.span,
-                                    &format!("{name}.{member} accepts at most {MAX_PARAMS} arguments per call"),
+                                    &format!("{name}.{member} accepts at most {max_args} arguments per call"),
                                 ));
                             }
                             if !self.eat(TokenKind::Comma) {
@@ -3670,11 +3858,19 @@ impl<'a> Parser<'a> {
                     }
                     let end = self.expect(TokenKind::RParen, "')'")?.span;
                     self.expr_node_depth(1 + args_depth, tok.span.join(end))?;
-                    Ok(Expr::Call {
-                        name: format!("{name}.{member}"),
-                        args,
-                        span: tok.span.join(end),
-                    })
+                    if let Some(rname) = qualified_record {
+                        Ok(Expr::RecordLit {
+                            name: rname,
+                            args,
+                            span: tok.span.join(end),
+                        })
+                    } else {
+                        Ok(Expr::Call {
+                            name: format!("{name}.{member}"),
+                            args,
+                            span: tok.span.join(end),
+                        })
+                    }
                 } else if self.eat(TokenKind::LBracket) {
                     let index = self.expr()?;
                     let index_depth = self.last_expr_depth;

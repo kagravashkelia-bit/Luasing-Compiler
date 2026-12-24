@@ -1,0 +1,19 @@
+namespace vecalpha
+
+record Vec
+    x: integer
+    y: integer
+end
+
+enum Shade
+    red
+    blue
+end
+
+const LIMIT: integer = 7
+
+alias VecTag = Vec
+
+task sum(v: Vec) -> integer
+
+task shade() -> Shade

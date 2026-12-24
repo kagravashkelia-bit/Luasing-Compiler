@@ -1,0 +1,7 @@
+include "vecalpha.lsgh" as va
+
+task main()
+    make v: va.Vec = va.Vec(2, 5)
+    say(va.sum(v))
+    say(va.LIMIT)
+end

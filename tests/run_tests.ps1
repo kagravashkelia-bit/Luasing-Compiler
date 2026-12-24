@@ -1155,6 +1155,25 @@ if ($r.Code -eq 0) {
 } else {
     CheckLines 'modules local definition output' '' @('50', '15')
 }
+$modtypecases = @(
+    @{ Name = 'homonymous namespaced types'; Files = @('vec_main.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Out = @('5', '20', '7', '9', '0', '1') },
+    @{ Name = 'homonymous namespaced aliases'; Files = @('vec_typealias.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Out = @('5', '20') },
+    @{ Name = 'unique unqualified type'; Files = @('vec_unique.lsg', 'vecalpha.lsg'); Out = @('7', '0') },
+    @{ Name = 'include alias type'; Files = @('vec_alias.lsg', 'vecalpha.lsg'); Out = @('7', '7') },
+    @{ Name = 'global and namespaced homonymous types'; Files = @('vec_global_main.lsg', 'vecalpha.lsg'); Out = @('5', '100', '7') }
+)
+foreach ($case in $modtypecases) {
+    $dst = Join-Path $modout (($case.Name -replace ' ', '_') + '.exe')
+    $argLine = (($case.Files | ForEach-Object { QuoteArg (Join-Path $mod $_) }) -join ' ') + ' -o ' + (QuoteArg $dst)
+    $r = RunProcess $lsgc $argLine 60000
+    Check ("modules " + $case.Name + " compile") ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+    if ($r.Code -eq 0) {
+        $rr = RunExe $dst
+        CheckLines ("modules " + $case.Name + " output") $rr.Out $case.Out
+    } else {
+        CheckLines ("modules " + $case.Name + " output") '' $case.Out
+    }
+}
 $modinc1 = Join-Path $modout 'includes_forward.exe'
 $modinc2 = Join-Path $modout 'includes_reverse.exe'
 $r1 = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'includes_forward.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'alpha.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'beta.lsg')) + ' -o ' + (QuoteArg $modinc1))) 60000
@@ -1211,6 +1230,8 @@ $modnegs = @(
     @{ Name = 'two main tasks'; Files = @('neg_two_a.lsg', 'neg_two_b.lsg', 'math3d.lsg'); Message = "more than one 'main'" };
     @{ Name = 'ambiguous unqualified call'; Files = @('neg_ambiguous.lsg', 'alpha.lsg', 'beta.lsg'); Message = 'is ambiguous; qualify it with one of' };
     @{ Name = 'ambiguous implementation'; Files = @('neg_impl_ambiguous.lsg', 'alpha.lsg', 'beta.lsg'); Message = 'is ambiguous because included headers declare it in' };
+    @{ Name = 'ambiguous type'; Files = @('vec_ambig_type.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Message = "type 'Vec' is ambiguous because included headers declare it in" };
+    @{ Name = 'cross-namespace type'; Files = @('vec_cross.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Message = 'expected vecalpha.Vec but got vecbeta.Vec' };
     @{ Name = 'duplicate input file'; Files = @('main.lsg', 'main.lsg', 'math3d.lsg'); Message = 'passed more than once' }
 )
 foreach ($case in $modnegs) {
@@ -1358,6 +1379,9 @@ $directWin = @(
     'modules/neg_cycle', 'modules/neg_dup_a', 'modules/neg_dup_b', 'modules/neg_missing',
     'modules/neg_private', 'modules/neg_private_main', 'modules/neg_sig',
     'modules/neg_two_a', 'modules/neg_two_b', 'modules/neg_zero',
+    'modules/vecalpha', 'modules/vecbeta', 'modules/vec_ambig_type', 'modules/vec_cross',
+    'modules/vec_global_main', 'modules/vec_main', 'modules/vec_unique', 'modules/vec_alias',
+    'modules/vec_typealias',
     'vault/vault_capacity', 'vault/vault_ok', 'vault/vault_tamper'
 )
 $referenced = @{}
