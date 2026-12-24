@@ -1,0 +1,38 @@
+# AA05/AA06 baremetal example kernel (x86-64, freestanding, no OS).
+# The boot info record is packed and its exact layout is mirrored in
+# stub.s / the linker script; see examples/baremetal/README.md.
+
+packed record BootInfo
+    magic: u32              # offset 0:  "LSBI" = 0x4942534C
+    version: u32            # offset 4:  1
+    memory_map: u64         # offset 8:  pointer to MemoryMapEntry[]
+    memory_map_entries: u64 # offset 16: number of entries
+    memory_map_entry_size: u64 # offset 24: sizeof(MemoryMapEntry) = 24
+    framebuffer: u64        # offset 32: 0 when absent
+    framebuffer_width: u32  # offset 40
+    framebuffer_height: u32 # offset 44
+    framebuffer_pitch: u32  # offset 48: bytes per line
+    framebuffer_bpp: u32    # offset 52
+end
+
+packed record MemoryMapEntry
+    base: u64
+    length: u64
+    kind: u32               # 1 = usable RAM, 2 = reserved, 3 = kernel
+    reserved: u32
+end
+
+foreign task luasing_trap(code: integer) -> nothing
+
+export task kernel_main(boot: pointer) -> nothing
+    make info: pointer[BootInfo] = boot
+    when info[0].magic == 0x4942534C
+        when info[0].version == 1
+            port_out8(0x3F8, 0x4F)   # 'O': boot info ok (COM1)
+        end
+    end
+    when info[0].memory_map_entries > 0
+        port_out8(0x3F8, 0x4D)       # 'M': memory map present
+    end
+    port_out8(0x3F8, 0x0A)           # newline
+end

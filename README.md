@@ -46,7 +46,7 @@ Verified for Luasing 0.5.1:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **687 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **709 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
 - Windows/UEFI suite (`tests/run_tests.ps1`): **572 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
@@ -1456,6 +1456,11 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
 - Callbacks: a `foreign task` parameter of `task(...) -> ...` type accepts a
   task name (or `null`) and gets a generated trampoline per signature; `mut`
   in the callback type crosses as a pointer.
+- `examples/baremetal/` has the boot stub (`stub.s`), the versioned packed
+  `BootInfo` contract, the linker script (`linker.ld`, load address
+  `0x100000`, exported `__text/__rodata/__data/__bss` start/end symbols) and
+  a minimal kernel; the Linux suite assembles, links with the system `as` and
+  `ld` and inspects the image with `readelf`/`nm` (explicit SKIP if missing).
 - `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
   (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
   are compiled, linked and run by the suites.

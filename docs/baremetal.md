@@ -140,7 +140,15 @@ Everything else is rejected with a help line naming the alternative:
 - **AA04 (done)**: opt-in `heap <bytes>` region (global `luasing_heap` in
   `.bss`) and the `foreign task luasing_trap(code: integer) -> nothing` hook,
   with `cli; hlt` as the fallback.
-- AA05: boot stub, `BootInfo` and linker script.
+- **AA05 (done)**: boot contract in [examples/baremetal/](../examples/baremetal/README.md):
+  GNU as stub (`stub.s`: disables interrupts, sets a 16 KiB stack, clears
+  `.bss` from `__bss_start..__bss_end`, fills the packed 56-byte `BootInfo`
+  packet — magic `LSBI`, version 1, memory map pointer/count/entry size,
+  framebuffer fields — calls `kernel_main(boot)` in `rdi`, then `cli; hlt`),
+  defines `luasing_trap` (halts), and `linker.ld` places `.text/.rodata/
+  .data/.bss` at `0x100000` with `ENTRY(_start)` and `__text/__rodata/__data/
+  __bss_start/end` symbols. `MemoryMapEntry` is packed (24 bytes: base,
+  length, kind, reserved).
 - AA06: example kernel booting in QEMU.
 - AA07: GDT/IDT and interrupts.
 - AA08: physical memory, paging and closing documentation.

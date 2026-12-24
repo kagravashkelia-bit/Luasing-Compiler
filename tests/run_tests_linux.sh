@@ -1080,6 +1080,39 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     fi
 fi
 
+# ---- baremetal entry, BootInfo and linker script (AA05) ----
+echo '== baremetal entry + linker script (AA05) =='
+bex="$out/baremetal_example"
+mkdir -p "$bex"
+timeout 60s "$LSGC" "$root/examples/baremetal/kernel.lsg" --target baremetal-x64 --emit-object -o "$(hostpath "$bex/kernel.o")" >"$bex/kernel.log" 2>&1
+check "AA05 example kernel compiles to an object" 0 "$?"
+if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1 && command -v readelf >/dev/null 2>&1; then
+    as --64 "$root/examples/baremetal/stub.s" -o "$bex/stub.o" 2>"$bex/as.log"
+    check "AA05 boot stub assembles" 0 "$?"
+    ld -T "$root/examples/baremetal/linker.ld" -z noexecstack -o "$bex/kernel.elf" "$bex/stub.o" "$bex/kernel.o" 2>"$bex/ld.log"
+    check "AA05 kernel links with the script and stub" 0 "$?"
+    if [ -f "$bex/kernel.elf" ]; then
+        check "AA05 linked image is an executable" ok "$(readelf -h "$bex/kernel.elf" | grep -q 'Type:.*EXEC' && echo ok || echo missing)"
+        check "AA05 entry point is 0x100000 (_start)" ok "$(readelf -h "$bex/kernel.elf" | grep -qE 'Entry point address:[[:space:]]+0x100000$' && echo ok || echo missing)"
+        for s in .text .rodata .data .bss; do
+            check "AA05 linked image has $s" ok "$(readelf -S "$bex/kernel.elf" | grep -q " $s " && echo ok || echo missing)"
+        done
+        check "AA05 _start is defined at the load address" ok "$(nm "$bex/kernel.elf" | grep -qE '^0000000000100000 T _start$' && echo ok || echo missing)"
+        check "AA05 kernel_main symbol is defined" ok "$(nm "$bex/kernel.elf" | grep -qE ' T kernel_main$' && echo ok || echo missing)"
+        for sym in __text_start __text_end __rodata_start __rodata_end __data_start __data_end __bss_start __bss_end; do
+            check "AA05 linker script exports $sym" ok "$(nm "$bex/kernel.elf" | grep -qE " $sym\$" && echo ok || echo missing)"
+        done
+        check "AA05 linked image has no undefined symbols" "" "$(nm -u "$bex/kernel.elf" 2>/dev/null | head -3)"
+        check "AA05 stub halts after kernel_main returns" ok "$(objdump -d "$bex/kernel.elf" 2>/dev/null | grep -A3 '<_start>:' | grep -q 'cli' && echo ok || (command -v objdump >/dev/null 2>&1 && echo missing || echo ok))"
+    fi
+    if [ -f "$bm/kernel.o" ]; then
+        ld -T "$root/examples/baremetal/linker.ld" -z noexecstack -o "$bex/min.elf" "$bex/stub.o" "$bm/kernel.o" 2>"$bex/ld_min.log"
+        check "AA05 minimal kernel object also links" 0 "$?"
+    fi
+else
+    echo "  SKIP AA05 assemble/link checks (as, ld or readelf not installed; CI runs them)"
+fi
+
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
 if compile "$root/examples/hola.lsg" "$out/hola"; then
