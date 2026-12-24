@@ -1578,6 +1578,7 @@ mod codegen_unit_tests {
             extra_helpers: BTreeSet::new(),
             callback_thunks: Vec::new(),
             callback_count: 0,
+            heap_enabled: false,
         };
         let f = &program.functions[0];
         let sig = FnSig {

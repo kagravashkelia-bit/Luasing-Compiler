@@ -10,6 +10,27 @@ external GNU assembly boot stub (`stub.s`) and a linker script
 | `stub.s` | GNU as boot stub: disables interrupts, sets a 16 KiB stack, clears `.bss` using the linker symbols, fills the `BootInfo` packet and calls `kernel_main(boot)` (SysV `%rdi`), then halts. |
 | `linker.ld` | Places `.text/.rodata/.data/.bss` at `0x00100000`, `ENTRY(_start)`, and exports `__text_start/__text_end`, `__rodata_start/__rodata_end`, `__data_start/__data_end`, `__bss_start/__bss_end`, `__kernel_start/__kernel_end`. |
 
+## Boot route (Multiboot v1, QEMU `-kernel`)
+
+The image is a Multiboot v1 flat binary (`objcopy -O binary kernel.elf
+kernel.bin`); the header in `stub.s` uses the AOUT kludge fields so the loader
+places it at `0x00100000`. QEMU `-kernel kernel.bin` (or any Multiboot v1
+loader) enters `_start` in 32-bit protected mode with `%ebx` pointing at the
+Multiboot info structure:
+
+1. the 32-bit stub clears `.bss`, builds one page-table page pair that works
+   as a legacy PAE PDPT/PD for the transition and as a 4-level PML4/PDPT
+   (1 GiB identity page) after the far jump, enables PAE/long mode/paging and
+   jumps to the 64-bit `long_mode_entry`;
+2. `long_mode_entry` sets the 16 KiB stack, fills `BootInfo` (memory map from
+   the Multiboot `mem_upper` field when present, otherwise the static map),
+   calls `kernel_main(boot)` in `%rdi` and halts with `cli; hlt`.
+
+After the jump to `long_mode_entry` no firmware, BIOS or OS service is used:
+the kernel only talks to the COM1 UART (`port_in8`/`port_out8`) and, when
+`BootInfo.framebuffer` is non-zero, to the framebuffer with
+`volatile_read32`/`volatile_write32`.
+
 ## Entry contract
 
 - `_start` (from `stub.s`, placed first in `.text` by `*(.text.boot)`) is the
@@ -60,4 +81,25 @@ nm build/kernel.elf | grep -E '_start|kernel_main|__(text|rodata|data|bss)_'
 ```
 
 The Linux suite runs these steps with the system `as` and `ld` (explicit
-SKIP when they are missing). Booting the image in QEMU arrives with AA06.
+SKIP when they are missing).
+
+## Boot in QEMU
+
+```sh
+objcopy -O binary build/kernel.elf build/kernel.bin
+timeout 5s qemu-system-x86_64 -kernel build/kernel.bin     -display none -serial file:serial.txt -monitor none -no-reboot
+cat serial.txt
+```
+
+Expected serial output (COM1, 115200 8N1):
+
+```text
+Luasing baremetal OK
+```
+
+The kernel then returns to the stub, which halts the CPU with `cli; hlt`.
+The Linux suite runs this boot automatically and asserts that exact line
+(explicit SKIP when `qemu-system-x86_64` or `objcopy` is missing). The
+`BootInfo` framebuffer fields are zero on the QEMU `-kernel` path; a loader
+that provides a linear framebuffer fills them and the kernel paints a simple
+striped pattern with volatile 32-bit writes.

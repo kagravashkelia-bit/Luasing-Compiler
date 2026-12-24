@@ -1093,11 +1093,11 @@ if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1 && command -v 
     check "AA05 kernel links with the script and stub" 0 "$?"
     if [ -f "$bex/kernel.elf" ]; then
         check "AA05 linked image is an executable" ok "$(readelf -h "$bex/kernel.elf" | grep -q 'Type:.*EXEC' && echo ok || echo missing)"
-        check "AA05 entry point is 0x100000 (_start)" ok "$(readelf -h "$bex/kernel.elf" | grep -qE 'Entry point address:[[:space:]]+0x100000$' && echo ok || echo missing)"
+        check "AA05 entry point is the _start symbol" "$(nm "$bex/kernel.elf" | awk '$3=="_start"{print $1}' | sed 's/^0*//')" "$(readelf -h "$bex/kernel.elf" | awk '/Entry point address/{print $4}' | sed 's/^0x0*//')"
         for s in .text .rodata .data .bss; do
             check "AA05 linked image has $s" ok "$(readelf -S "$bex/kernel.elf" | grep -q " $s " && echo ok || echo missing)"
         done
-        check "AA05 _start is defined at the load address" ok "$(nm "$bex/kernel.elf" | grep -qE '^0000000000100000 T _start$' && echo ok || echo missing)"
+        check "AA05 image is loaded at 0x100000" ok "$(nm "$bex/kernel.elf" | grep -qE '^0000000000100000 T __text_start$' && echo ok || echo missing)"
         check "AA05 kernel_main symbol is defined" ok "$(nm "$bex/kernel.elf" | grep -qE ' T kernel_main$' && echo ok || echo missing)"
         for sym in __text_start __text_end __rodata_start __rodata_end __data_start __data_end __bss_start __bss_end; do
             check "AA05 linker script exports $sym" ok "$(nm "$bex/kernel.elf" | grep -qE " $sym\$" && echo ok || echo missing)"
@@ -1111,6 +1111,19 @@ if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1 && command -v 
     fi
 else
     echo "  SKIP AA05 assemble/link checks (as, ld or readelf not installed; CI runs them)"
+fi
+
+# ---- baremetal kernel booting in QEMU (AA06) ----
+echo '== baremetal kernel in QEMU (AA06) =='
+if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v objcopy >/dev/null 2>&1 && [ -f "$bex/kernel.elf" ]; then
+    objcopy -O binary "$bex/kernel.elf" "$bex/kernel.bin" 2>"$bex/objcopy.log"
+    check "AA06 flat image produced from the ELF" 0 "$?"
+    rm -f "$bex/serial.txt"
+    timeout 5s qemu-system-x86_64 -kernel "$bex/kernel.bin" -display none -serial "file:$bex/serial.txt" -monitor none -no-reboot >/dev/null 2>"$bex/qemu.err"
+    check "AA06 QEMU boot prints the kernel line on COM1" ok "$(grep -qx 'Luasing baremetal OK' "$bex/serial.txt" 2>/dev/null && echo ok || echo missing)"
+    check "AA06 QEMU serial output is exactly one line" 1 "$(wc -l <"$bex/serial.txt" 2>/dev/null | tr -d ' ')"
+else
+    echo "  SKIP AA06 QEMU boot check (qemu-system-x86_64, objcopy or the linked kernel is missing; CI runs it)"
 fi
 
 # ---- repository examples ----

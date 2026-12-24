@@ -556,8 +556,10 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             self.normalize_bool_reg(Reg::Rax);
             return Ok(Type::Bool);
         }
-        if (src.is_pointer_like() && *target == Type::Int)
-            || (matches!(src, Type::Int | Type::Bool) && target.is_pointer_like())
+        if (src.is_pointer_like()
+            && (*target == Type::Int || target.is_fixed_int() || *target == Type::U64))
+            || ((src == Type::Int || src == Type::Bool || src.is_fixed_int())
+                && target.is_pointer_like())
         {
             return Ok(target.clone());
         }
@@ -846,6 +848,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                             Some(Type::Int)
                         } else if a.is_fixed_int() && a == b {
                             Some(a)
+                        } else if a.is_fixed_int()
+                            && b == Type::Int
+                            && Self::literal_fits_fixed(rhs, &a)
+                        {
+                            Some(a)
+                        } else if b.is_fixed_int()
+                            && a == Type::Int
+                            && Self::literal_fits_fixed(lhs, &b)
+                        {
+                            Some(b)
                         } else {
                             None
                         }
@@ -855,6 +867,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                             Some(Type::Int)
                         } else if a.is_fixed_int() && a == b {
                             Some(a)
+                        } else if a.is_fixed_int()
+                            && b == Type::Int
+                            && Self::literal_fits_fixed(rhs, &a)
+                        {
+                            Some(a)
+                        } else if b.is_fixed_int()
+                            && a == Type::Int
+                            && Self::literal_fits_fixed(lhs, &b)
+                        {
+                            Some(b)
                         } else {
                             None
                         }

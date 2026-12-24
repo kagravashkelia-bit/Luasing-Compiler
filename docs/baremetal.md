@@ -149,6 +149,16 @@ Everything else is rejected with a help line naming the alternative:
   .data/.bss` at `0x100000` with `ENTRY(_start)` and `__text/__rodata/__data/
   __bss_start/end` symbols. `MemoryMapEntry` is packed (24 bytes: base,
   length, kind, reserved).
-- AA06: example kernel booting in QEMU.
+- **AA06 (done)**: `examples/baremetal/` boots in QEMU. The stub is a
+  Multiboot v1 image (AOUT kludge header, `objcopy -O binary`): 32-bit
+  `_start` clears `.bss`, builds a page-table pair that works as legacy PAE
+  PDPT/PD and as 4-level PML4/PDPT (1 GiB identity page), enters long mode,
+  fills `BootInfo` from the Multiboot `mem_upper` field when present, calls
+  `kernel_main(boot)` and halts. The kernel configures COM1 (115200 8N1)
+  with `port_out8`/`port_in8`, prints `Luasing baremetal OK`, paints a
+  striped 32-bpp framebuffer pattern when `BootInfo.framebuffer != 0`, and
+  returns to the stub halt loop. The Linux suite boots the flat image with
+  `qemu-system-x86_64` and asserts the exact serial line (explicit SKIP if
+  QEMU or objcopy is missing).
 - AA07: GDT/IDT and interrupts.
 - AA08: physical memory, paging and closing documentation.

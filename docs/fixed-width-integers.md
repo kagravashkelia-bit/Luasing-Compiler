@@ -43,8 +43,8 @@ This document fixes the semantics of the AA02 types before they are used:
   `make y: u16 = x` (u8) are rejected with a diagnostic.
 - **Casts** (`as`) between any integer types truncate or extend explicitly
   (`big as u8` keeps the low 8 bits; `n as integer` sign/zero-extends).
-  `real` can be cast from/to fixed integers; `pointer` cannot be cast
-  directly to a fixed integer (cast through `integer`).
+  `real` can be cast from/to fixed integers; `pointer` casts to a fixed
+  integer keep the 64-bit value (`pointer as u64`).
 - **C boundary**: fixed-width integers do not cross the ABI C v1 boundary
   (`foreign`/`export`) — cast to `integer` at the boundary (diagnostic with
   help). The boundary still uses `int64_t`.

@@ -1,6 +1,11 @@
-# AA05/AA06 baremetal example kernel (x86-64, freestanding, no OS).
-# The boot info record is packed and its exact layout is mirrored in
-# stub.s / the linker script; see examples/baremetal/README.md.
+# AA06 baremetal example kernel (x86-64, freestanding, no OS).
+#
+# Boot route: the image is a Multiboot v1 ELF (stub.s header) loaded at
+# 0x00100000 by QEMU `-kernel`. The stub leaves 32-bit mode, enters long
+# mode, fills the packed BootInfo packet and calls kernel_main(boot).
+# After that jump no firmware or OS service is used: the kernel talks to
+# the COM1 serial port with port I/O and, when BootInfo carries a
+# framebuffer, paints a simple pattern with volatile MMIO writes.
 
 packed record BootInfo
     magic: u32              # offset 0:  "LSBI" = 0x4942534C
@@ -24,15 +29,69 @@ end
 
 foreign task luasing_trap(code: integer) -> nothing
 
-export task kernel_main(boot: pointer) -> nothing
-    make info: pointer[BootInfo] = boot
-    when info[0].magic == 0x4942534C
-        when info[0].version == 1
-            port_out8(0x3F8, 0x4F)   # 'O': boot info ok (COM1)
+task serial_init()
+    port_out8(0x3F8 + 1, 0)     # disable interrupts
+    port_out8(0x3F8 + 3, 0x80)  # DLAB on
+    port_out8(0x3F8 + 0, 1)     # 115200 baud (divisor 1)
+    port_out8(0x3F8 + 1, 0)
+    port_out8(0x3F8 + 3, 3)     # 8N1
+    port_out8(0x3F8 + 2, 0xC7)  # FIFO
+    port_out8(0x3F8 + 4, 0x0B)  # DTR/RTS
+end
+
+task serial_put(c: u8)
+    make lsr: u8 = 0
+    repeat
+        lsr = port_in8(0x3F8 + 5)
+        when (lsr & 0x20) != 0
+            break
         end
     end
-    when info[0].memory_map_entries > 0
-        port_out8(0x3F8, 0x4D)       # 'M': memory map present
+    port_out8(0x3F8, c)
+end
+
+task serial_print(s: text)
+    make i: integer = 0
+    make n: integer = len(s)
+    while i < n
+        serial_put(s[i] as u8)
+        i = i + 1
     end
-    port_out8(0x3F8, 0x0A)           # newline
+end
+
+task paint_framebuffer(info: pointer[BootInfo])
+    make fb: u64 = info[0].framebuffer
+    make width: u32 = info[0].framebuffer_width
+    make height: u32 = info[0].framebuffer_height
+    make pitch: u32 = info[0].framebuffer_pitch
+    when info[0].framebuffer_bpp == 32
+        make y: u32 = 0
+        while y < height
+            make x: u32 = 0
+            while x < width
+                make color: u32 = 0
+                when ((x + y) % 8) < 4
+                    color = 0x002060C0
+                end
+                make addr: u64 = fb + (y as u64) * (pitch as u64) + (x as u64) * 4
+                volatile_write32(addr as pointer, color)
+                x = x + 1
+            end
+            y = y + 1
+        end
+    end
+end
+
+export task kernel_main(boot: pointer) -> nothing
+    make info: pointer[BootInfo] = boot
+    serial_init()
+    when info[0].magic == 0x4942534C
+        when info[0].version == 1
+            serial_print("Luasing baremetal OK")
+            serial_put(10 as u8)
+        end
+    end
+    when info[0].framebuffer != 0
+        paint_framebuffer(info)
+    end
 end

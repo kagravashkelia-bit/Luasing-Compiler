@@ -10,6 +10,7 @@ SECTIONS
 
     .text : {
         __text_start = .;
+        KEEP(*(.multiboot))
         *(.text.boot)
         *(.text .text.*)
         __text_end = .;
@@ -26,6 +27,8 @@ SECTIONS
         *(.data .data.*)
         __data_end = .;
     }
+
+    __load_end = .;
 
     .bss : {
         __bss_start = .;
