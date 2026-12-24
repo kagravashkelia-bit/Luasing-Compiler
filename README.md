@@ -46,11 +46,11 @@ Verified for Luasing 0.5.1:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **657 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **677 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **569 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **571 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 567 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 569 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -1459,6 +1459,12 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
 - `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
   (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
   are compiled, linked and run by the suites.
+- Hardware access builtins (baremetal-x64 only): `volatile_read8/16/32/64`,
+  `volatile_write8/16/32/64`, `memory_barrier`, `port_in8/16/32`,
+  `port_out8/16/32`, `cpu_hlt`, `cpu_cli`, `cpu_sti`, `cpu_pause`. They are
+  emitted inline as exact instructions (no removal, merge or reordering) and
+  are rejected on hosted targets with a diagnostic and help.
+
 - Out of scope in this series: inline assembly, `foreign record` layouts,
   varargs, dynamic FFI (`.so`/PLT), C++ classes/exceptions across the
   boundary, threads and a custom linker.

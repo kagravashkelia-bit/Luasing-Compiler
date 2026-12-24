@@ -1,0 +1,4 @@
+task main()
+    make v: u8 = volatile_read8(&v)
+    say(v)
+end

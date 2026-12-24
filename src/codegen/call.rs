@@ -153,6 +153,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
         }
         if let Some(b) = Builtin::from_name(name) {
+            if let Some(why) = hardware_builtin_reason(name) {
+                if self.c.target != crate::Target::BaremetalX64 {
+                    return Err(self.c.err(span, &format!("`{name}` {why}")));
+                }
+                return self.compile_hardware_builtin(name, args, span);
+            }
             if !b.available(self.c.target) {
                 if self.c.target == crate::Target::BaremetalX64 {
                     let why = baremetal_builtin_reason(name)
@@ -523,6 +529,183 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 .lea(Reg::Rax, Mem::base(Reg::Rbp, -(off as i32)));
         }
         Ok(sig.ret.clone())
+    }
+
+    /// Inline emission of the AA03 hardware builtins (baremetal-x64 only):
+    /// volatile MMIO loads/stores, barriers, I/O ports and CPU instructions.
+    /// The exact instructions are emitted so nothing can remove or reorder
+    /// them (the code generator adds no cache or reordering around them).
+    fn compile_hardware_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Type, String> {
+        let expect_n = |n: usize| -> Result<(), String> {
+            if args.len() != n {
+                Err(self.c.err(
+                    span,
+                    &format!(
+                        "{} expects {} {}, got {}",
+                        name,
+                        n,
+                        if n == 1 { "argument" } else { "arguments" },
+                        args.len()
+                    ),
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        match name {
+            "memory_barrier" => {
+                expect_n(0)?;
+                self.c.asm.raw(&[0x0F, 0xAE, 0xF0]); // mfence
+                Ok(Type::Void)
+            }
+            "cpu_hlt" => {
+                expect_n(0)?;
+                self.c.asm.raw(&[0xF4]); // hlt
+                Ok(Type::Void)
+            }
+            "cpu_cli" => {
+                expect_n(0)?;
+                self.c.asm.raw(&[0xFA]); // cli
+                Ok(Type::Void)
+            }
+            "cpu_sti" => {
+                expect_n(0)?;
+                self.c.asm.raw(&[0xFB]); // sti
+                Ok(Type::Void)
+            }
+            "cpu_pause" => {
+                expect_n(0)?;
+                self.c.asm.raw(&[0xF3, 0x90]); // pause
+                Ok(Type::Void)
+            }
+            "volatile_read8" | "volatile_read16" | "volatile_read32" | "volatile_read64" => {
+                expect_n(1)?;
+                let t = self.compile_expr(&args[0])?;
+                if !t.is_ptr() {
+                    return Err(self.c.err(
+                        args[0].span(),
+                        &format!("{name} needs a pointer argument"),
+                    ));
+                }
+                let mem = Mem::base(Reg::Rax, 0);
+                match name {
+                    "volatile_read8" => {
+                        self.c.asm.movzx_rm8(Reg::Rax, mem);
+                        Ok(Type::U8)
+                    }
+                    "volatile_read16" => {
+                        self.c.asm.movzx_rm16(Reg::Rax, mem);
+                        Ok(Type::U16)
+                    }
+                    "volatile_read32" => {
+                        self.c.asm.mov_rm32(Reg::Rax, mem);
+                        Ok(Type::U32)
+                    }
+                    _ => {
+                        self.c.asm.mov_rm(Reg::Rax, mem);
+                        Ok(Type::U64)
+                    }
+                }
+            }
+            "volatile_write8" | "volatile_write16" | "volatile_write32" | "volatile_write64" => {
+                expect_n(2)?;
+                let pt = self.compile_expr(&args[0])?;
+                if !pt.is_ptr() {
+                    return Err(self.c.err(
+                        args[0].span(),
+                        &format!("{name} needs a pointer as its first argument"),
+                    ));
+                }
+                self.push_rax(span)?;
+                let want = match name {
+                    "volatile_write8" => Type::U8,
+                    "volatile_write16" => Type::U16,
+                    "volatile_write32" => Type::U32,
+                    _ => Type::U64,
+                };
+                let vt = self.compile_expr(&args[1])?;
+                if !Self::assignable_value(&vt, &want, &args[1]) {
+                    return Err(self.c.err(
+                        args[1].span(),
+                        &format!(
+                            "{name}: expected {} value, got {}",
+                            want.name(),
+                            vt.name()
+                        ),
+                    ));
+                }
+                self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                self.pop_reg(Reg::Rdx, span)?;
+                self.c.asm.mov_rr(Reg::Rax, Reg::R8);
+                self.store_typed(Mem::base(Reg::Rdx, 0), &want);
+                Ok(Type::Void)
+            }
+            "port_in8" | "port_in16" | "port_in32" => {
+                expect_n(1)?;
+                let pt = self.compile_expr(&args[0])?;
+                if !(pt == Type::Int || pt.is_fixed_int()) {
+                    return Err(self.c.err(
+                        args[0].span(),
+                        &format!("{name} expects an integer port number"),
+                    ));
+                }
+                self.c.asm.mov_rr(Reg::Rdx, Reg::Rax);
+                match name {
+                    "port_in8" => {
+                        self.c.asm.raw(&[0xEC]); // in al, dx
+                        self.c.asm.movzx_eax_al();
+                        Ok(Type::U8)
+                    }
+                    "port_in16" => {
+                        self.c.asm.raw(&[0x66, 0xED]); // in ax, dx
+                        self.c.asm.movzx_rm16(Reg::Rax, Reg::Rax);
+                        Ok(Type::U16)
+                    }
+                    _ => {
+                        self.c.asm.raw(&[0xED]); // in eax, dx
+                        Ok(Type::U32)
+                    }
+                }
+            }
+            "port_out8" | "port_out16" | "port_out32" => {
+                expect_n(2)?;
+                let pt = self.compile_expr(&args[0])?;
+                if !(pt == Type::Int || pt.is_fixed_int()) {
+                    return Err(self.c.err(
+                        args[0].span(),
+                        &format!("{name} expects an integer port number"),
+                    ));
+                }
+                self.push_rax(span)?;
+                let want = match name {
+                    "port_out8" => Type::U8,
+                    "port_out16" => Type::U16,
+                    _ => Type::U32,
+                };
+                let vt = self.compile_expr(&args[1])?;
+                if !Self::assignable_value(&vt, &want, &args[1]) {
+                    return Err(self.c.err(
+                        args[1].span(),
+                        &format!("{name}: expected {} value, got {}", want.name(), vt.name()),
+                    ));
+                }
+                self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+                self.pop_reg(Reg::Rdx, span)?;
+                self.c.asm.mov_rr(Reg::Rax, Reg::R8);
+                match name {
+                    "port_out8" => self.c.asm.raw(&[0xEE]),          // out dx, al
+                    "port_out16" => self.c.asm.raw(&[0x66, 0xEF]),   // out dx, ax
+                    _ => self.c.asm.raw(&[0xEF]),                    // out dx, eax
+                }
+                Ok(Type::Void)
+            }
+            _ => unreachable!("not a hardware builtin"),
+        }
     }
 
     /// Compile a callback argument for a foreign task (ABI C v1, Z07).
@@ -1061,6 +1244,20 @@ pub(crate) fn baremetal_builtin_reason(name: &str) -> Option<&'static str> {
         | "to_bin" | "write_text" => Some(
             "allocates text in the hosted arena, which the baremetal-x64 target does not provide",
         ),
+        _ => None,
+    }
+}
+
+/// The AA03 hardware builtins exist only on baremetal-x64: a hosted process
+/// has no hardware to touch.
+pub(crate) fn hardware_builtin_reason(name: &str) -> Option<&'static str> {
+    match name {
+        "volatile_read8" | "volatile_read16" | "volatile_read32" | "volatile_read64"
+        | "volatile_write8" | "volatile_write16" | "volatile_write32" | "volatile_write64"
+        | "memory_barrier" | "port_in8" | "port_in16" | "port_in32" | "port_out8"
+        | "port_out16" | "port_out32" | "cpu_hlt" | "cpu_cli" | "cpu_sti" | "cpu_pause" => {
+            Some("touches hardware (MMIO, I/O ports or CPU instructions), which only the baremetal-x64 target allows")
+        }
         _ => None,
     }
 }

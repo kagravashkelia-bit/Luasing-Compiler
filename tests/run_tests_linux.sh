@@ -421,6 +421,8 @@ declare -A rejects=(
     [sec_fixed_assign]='expected u16 but got u8'
     [sec_fixed_to_int]='expected integer but got u8'
     [sec_fixed_boundary]='fixed-width integer cannot cross the C ABI v1 boundary'
+    [sec_hosted_mmio]='only the baremetal-x64 target allows'
+    [sec_hosted_port]='only the baremetal-x64 target allows'
     [sec_foreign_nodll]='`foreign task` without a DLL resolves through the system linker'
     [sec_export_record]='a record or array cannot cross the C ABI boundary by value'
     [sec_export_callback]='a task-pointer cannot cross from C into an exported task'
@@ -1026,6 +1028,28 @@ for name in "${!bare_rejects[@]}"; do
         check "baremetal rejects $name" "${bare_rejects[$name]} + help" "code=$code msg=$(head -1 "$bm/$name.log")"
     fi
 done
+# ---- hardware builtins: ports, MMIO, CPU (AA03) ----
+echo '== baremetal hardware builtins (AA03) =='
+if command -v objdump >/dev/null 2>&1; then
+    for extra in "" "--triton"; do
+        tag="plain"
+        [ -n "$extra" ] && tag="triton"
+        timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_mmio.lsg")" --target baremetal-x64 --emit-object -o "$(hostpath "$bm/mmio_$tag.o")" $extra >"$bm/mmio_$tag.log" 2>&1
+        check "AA03 mmio object compiles ($tag)" 0 "$?"
+        dis="$(objdump -d "$bm/mmio_$tag.o" 2>/dev/null)"
+        check "AA03 out instruction present ($tag)" ok "$(printf '%s' "$dis" | grep -qE '\bout\b' && echo ok || echo missing)"
+        check "AA03 in instruction present ($tag)" ok "$(printf '%s' "$dis" | grep -qE '\bin +\(%dx\)' && echo ok || echo missing)"
+        check "AA03 mfence present ($tag)" ok "$(printf '%s' "$dis" | grep -q 'mfence' && echo ok || echo missing)"
+        check "AA03 cli/sti present ($tag)" ok "$(printf '%s' "$dis" | grep -q '\bcli\b' && printf '%s' "$dis" | grep -q '\bsti\b' && echo ok || echo missing)"
+        check "AA03 pause present ($tag)" ok "$(printf '%s' "$dis" | grep -q '\bpause\b' && echo ok || echo missing)"
+        check "AA03 hlt present ($tag)" ok "$(printf '%s' "$dis" | grep -q '\bhlt\b' && echo ok || echo missing)"
+        check "AA03 volatile stores not removed ($tag)" ok "$(printf '%s' "$dis" | grep -qE 'mov +%eax,0x0\(%rdx\)' && printf '%s' "$dis" | grep -qE 'mov +%al,0x0\(%rdx\)' && echo ok || echo missing)"
+        check "AA03 volatile loads not removed ($tag)" ok "$(printf '%s' "$dis" | grep -qE 'mov +0x0\(%r..\),%rax' && echo ok || echo missing)"
+    done
+else
+    echo "  SKIP AA03 disassembly checks (objdump not installed; CI runs them)"
+fi
+
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
 if compile "$root/examples/hola.lsg" "$out/hola"; then
@@ -1082,6 +1106,7 @@ direct_linux=(
     syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
     interop/obj_exports interop/obj_empty interop/obj_foreign
     interop/c_boundary interop/luasing_main interop/callback
+    interop/baremetal_mmio
     interop/baremetal_min security/baremetal_main security/baremetal_say
     security/baremetal_read_line security/baremetal_file security/baremetal_env
     security/baremetal_time security/baremetal_arg security/baremetal_vault

@@ -1,0 +1,21 @@
+# AA03: hardware builtins (baremetal-x64 only): port I/O, volatile MMIO,
+# barrier and CPU instructions. The Linux suite inspects the disassembly
+# of the emitted object to check every instruction is present, also with
+# --triton.
+export task kernel_main(boot: pointer) -> nothing
+    port_out8(0x3F8, 0x41)
+    make v: u8 = port_in8(0x3FD)
+    volatile_write32(boot, 0x12345678)
+    make w: u32 = volatile_read32(boot)
+    volatile_write16(boot, 0xBEEF)
+    make h: u16 = volatile_read16(boot)
+    volatile_write8(boot, 0x5A)
+    make b: u8 = volatile_read8(boot)
+    volatile_write64(boot, 7)
+    make q: u64 = volatile_read64(boot)
+    memory_barrier()
+    cpu_cli()
+    cpu_pause()
+    cpu_sti()
+    cpu_hlt()
+end

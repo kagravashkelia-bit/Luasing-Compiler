@@ -115,8 +115,14 @@ Everything else is rejected with a help line naming the alternative:
   export wrappers, `cli; hlt` trap path, this document.
 - AA02 (done): fixed-width integers (`u8`..`i64`) and `packed record`; see
   [fixed-width-integers.md](fixed-width-integers.md).
-- AA03: `volatile_read*/write*`, `memory_barrier`, `port_in*/out*`,
-  `cpu_hlt/cli/sti/pause`.
+- **AA03 (done)**: hardware builtins, baremetal-x64 only (rejected on hosted
+  targets with a clear diagnostic): `volatile_read8/16/32/64(ptr)` →
+  `u8/u16/u32/u64` (zero-extended), `volatile_write8/16/32/64(ptr, v)` with
+  the exact width store, `memory_barrier()` → `mfence`, `port_in8/16/32(port)`
+  and `port_out8/16/32(port, v)` → `in`/`out` on `dx`, `cpu_hlt()` →
+  `hlt`, `cpu_cli()`/`cpu_sti()` → `cli`/`sti`, `cpu_pause()` → `pause`.
+  The instructions are emitted inline as written, also with `--triton`; the
+  Linux suite checks the disassembly of an emitted object.
 - AA04: heap opt-in declaration and `luasing_trap`.
 - AA05: boot stub, `BootInfo` and linker script.
 - AA06: example kernel booting in QEMU.

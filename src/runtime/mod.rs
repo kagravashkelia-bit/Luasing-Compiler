@@ -81,6 +81,26 @@ pub enum Builtin {
     MemSet,
     PtrToInt,
     IntToPtr,
+    // Freestanding hardware access (AA03): baremetal-x64 only.
+    VolRead8,
+    VolRead16,
+    VolRead32,
+    VolRead64,
+    VolWrite8,
+    VolWrite16,
+    VolWrite32,
+    VolWrite64,
+    MemoryBarrier,
+    PortIn8,
+    PortIn16,
+    PortIn32,
+    PortOut8,
+    PortOut16,
+    PortOut32,
+    CpuHlt,
+    CpuCli,
+    CpuSti,
+    CpuPause,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +186,25 @@ impl Builtin {
             "mem_set" => Builtin::MemSet,
             "pointer_to_integer" => Builtin::PtrToInt,
             "integer_to_pointer" => Builtin::IntToPtr,
+            "volatile_read8" => Builtin::VolRead8,
+            "volatile_read16" => Builtin::VolRead16,
+            "volatile_read32" => Builtin::VolRead32,
+            "volatile_read64" => Builtin::VolRead64,
+            "volatile_write8" => Builtin::VolWrite8,
+            "volatile_write16" => Builtin::VolWrite16,
+            "volatile_write32" => Builtin::VolWrite32,
+            "volatile_write64" => Builtin::VolWrite64,
+            "memory_barrier" => Builtin::MemoryBarrier,
+            "port_in8" => Builtin::PortIn8,
+            "port_in16" => Builtin::PortIn16,
+            "port_in32" => Builtin::PortIn32,
+            "port_out8" => Builtin::PortOut8,
+            "port_out16" => Builtin::PortOut16,
+            "port_out32" => Builtin::PortOut32,
+            "cpu_hlt" => Builtin::CpuHlt,
+            "cpu_cli" => Builtin::CpuCli,
+            "cpu_sti" => Builtin::CpuSti,
+            "cpu_pause" => Builtin::CpuPause,
             _ => return None,
         })
     }
@@ -234,6 +273,25 @@ impl Builtin {
             Builtin::MemSet => "mem_set",
             Builtin::PtrToInt => "pointer_to_integer",
             Builtin::IntToPtr => "integer_to_pointer",
+            Builtin::VolRead8 => "volatile_read8",
+            Builtin::VolRead16 => "volatile_read16",
+            Builtin::VolRead32 => "volatile_read32",
+            Builtin::VolRead64 => "volatile_read64",
+            Builtin::VolWrite8 => "volatile_write8",
+            Builtin::VolWrite16 => "volatile_write16",
+            Builtin::VolWrite32 => "volatile_write32",
+            Builtin::VolWrite64 => "volatile_write64",
+            Builtin::MemoryBarrier => "memory_barrier",
+            Builtin::PortIn8 => "port_in8",
+            Builtin::PortIn16 => "port_in16",
+            Builtin::PortIn32 => "port_in32",
+            Builtin::PortOut8 => "port_out8",
+            Builtin::PortOut16 => "port_out16",
+            Builtin::PortOut32 => "port_out32",
+            Builtin::CpuHlt => "cpu_hlt",
+            Builtin::CpuCli => "cpu_cli",
+            Builtin::CpuSti => "cpu_sti",
+            Builtin::CpuPause => "cpu_pause",
         }
     }
 
@@ -434,6 +492,82 @@ impl Builtin {
                 params: &[ParamTy::Int],
                 ret: Type::Ptr(Box::new(Type::Byte)),
             },
+            Builtin::VolRead8 => Spec {
+                params: &[ParamTy::Ptr],
+                ret: Type::U8,
+            },
+            Builtin::VolRead16 => Spec {
+                params: &[ParamTy::Ptr],
+                ret: Type::U16,
+            },
+            Builtin::VolRead32 => Spec {
+                params: &[ParamTy::Ptr],
+                ret: Type::U32,
+            },
+            Builtin::VolRead64 => Spec {
+                params: &[ParamTy::Ptr],
+                ret: Type::U64,
+            },
+            Builtin::VolWrite8 => Spec {
+                params: &[ParamTy::Ptr, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::VolWrite16 => Spec {
+                params: &[ParamTy::Ptr, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::VolWrite32 => Spec {
+                params: &[ParamTy::Ptr, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::VolWrite64 => Spec {
+                params: &[ParamTy::Ptr, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::MemoryBarrier => Spec {
+                params: &[],
+                ret: Type::Void,
+            },
+            Builtin::PortIn8 => Spec {
+                params: &[ParamTy::Int],
+                ret: Type::U8,
+            },
+            Builtin::PortIn16 => Spec {
+                params: &[ParamTy::Int],
+                ret: Type::U16,
+            },
+            Builtin::PortIn32 => Spec {
+                params: &[ParamTy::Int],
+                ret: Type::U32,
+            },
+            Builtin::PortOut8 => Spec {
+                params: &[ParamTy::Int, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::PortOut16 => Spec {
+                params: &[ParamTy::Int, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::PortOut32 => Spec {
+                params: &[ParamTy::Int, ParamTy::Int],
+                ret: Type::Void,
+            },
+            Builtin::CpuHlt => Spec {
+                params: &[],
+                ret: Type::Void,
+            },
+            Builtin::CpuCli => Spec {
+                params: &[],
+                ret: Type::Void,
+            },
+            Builtin::CpuSti => Spec {
+                params: &[],
+                ret: Type::Void,
+            },
+            Builtin::CpuPause => Spec {
+                params: &[],
+                ret: Type::Void,
+            },
         }
     }
 
@@ -458,6 +592,25 @@ impl Builtin {
                     | Builtin::MemSet
                     | Builtin::PtrToInt
                     | Builtin::IntToPtr
+                    | Builtin::VolRead8
+                    | Builtin::VolRead16
+                    | Builtin::VolRead32
+                    | Builtin::VolRead64
+                    | Builtin::VolWrite8
+                    | Builtin::VolWrite16
+                    | Builtin::VolWrite32
+                    | Builtin::VolWrite64
+                    | Builtin::MemoryBarrier
+                    | Builtin::PortIn8
+                    | Builtin::PortIn16
+                    | Builtin::PortIn32
+                    | Builtin::PortOut8
+                    | Builtin::PortOut16
+                    | Builtin::PortOut32
+                    | Builtin::CpuHlt
+                    | Builtin::CpuCli
+                    | Builtin::CpuSti
+                    | Builtin::CpuPause
             ),
             Target::LinuxX64 => matches!(
                 self,
@@ -877,6 +1030,27 @@ impl<'a> RuntimeGen<'a> {
             Builtin::MemCopy => self.emit_heap_alias(&label, "__rt_memcpy"),
             Builtin::MemSet => self.emit_heap_alias(&label, "__rt_mem_set"),
             Builtin::PtrToInt | Builtin::IntToPtr => self.emit_heap_alias(&label, "__rt_ptr_identity"),
+            Builtin::VolRead8
+            | Builtin::VolRead16
+            | Builtin::VolRead32
+            | Builtin::VolRead64
+            | Builtin::VolWrite8
+            | Builtin::VolWrite16
+            | Builtin::VolWrite32
+            | Builtin::VolWrite64
+            | Builtin::MemoryBarrier
+            | Builtin::PortIn8
+            | Builtin::PortIn16
+            | Builtin::PortIn32
+            | Builtin::PortOut8
+            | Builtin::PortOut16
+            | Builtin::PortOut32
+            | Builtin::CpuHlt
+            | Builtin::CpuCli
+            | Builtin::CpuSti
+            | Builtin::CpuPause => {
+                unreachable!("hardware builtins are emitted inline by the code generator")
+            }
         }
     }
 

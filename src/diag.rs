@@ -606,6 +606,12 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
         }
         return Some("rename it; keywords and built-in names cannot be reused".to_string());
     }
+    if lower.contains("only the baremetal-x64 target allows") {
+        return Some(
+            "compile with `--target baremetal-x64 --emit-object` and link the object into your kernel; a hosted process has no hardware access"
+                .to_string(),
+        );
+    }
     if lower.contains("baremetal-x64") {
         if lower.contains("only produces relocatable objects") {
             return Some(
