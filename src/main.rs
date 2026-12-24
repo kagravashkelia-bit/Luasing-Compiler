@@ -275,7 +275,7 @@ fn parse_args(args: &[OsString]) -> Result<Action, String> {
     let target = match target {
         Some(t) => t,
         None => Target::host().ok_or_else(|| {
-            "cannot detect the host operating system; pass --target (win-x64, linux-x64 or uefi-x64)"
+            "cannot detect the host operating system; pass --target (win-x64, linux-x64, uefi-x64 or baremetal-x64)"
                 .to_string()
         })?,
     };
@@ -313,7 +313,7 @@ fn set_target(value: &str, target: &mut Option<Target>) -> Result<(), String> {
 
 fn parse_target(value: &str) -> Result<Target, String> {
     Target::parse(value)
-        .ok_or_else(|| format!("unknown target: {value} (use win-x64, linux-x64 or uefi-x64)"))
+        .ok_or_else(|| format!("unknown target: {value} (use win-x64, linux-x64, uefi-x64 or baremetal-x64)"))
 }
 
 fn default_output(input: &Path, target: Target) -> PathBuf {
@@ -439,6 +439,6 @@ mod tests {
     #[test]
     fn version_matches_manifest() {
         assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
-        assert_eq!(VERSION, "0.5.0");
+        assert_eq!(VERSION, "0.5.1");
     }
 }
