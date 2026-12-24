@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::asm::{Asm, Cond, Mem, Reg};
 use crate::ast::*;
-use crate::diag::{format_error, Span};
+use crate::diag::{format_error, format_message_without_source, Span};
 use crate::elf;
 use crate::pe::{self, DataSection};
 use crate::runtime::{self, Builtin, ParamTy, TrapKind};
@@ -217,7 +217,7 @@ fn compile_inner(
             funcs
                 .get("main")
                 .cloned()
-                .ok_or_else(|| format_error(source, Span::new(0, 0), "missing 'task main'"))?,
+                .ok_or_else(|| format_message_without_source("missing 'task main'"))?,
         )
     };
     if let Some(main_sig) = &main_sig {

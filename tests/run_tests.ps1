@@ -1288,8 +1288,43 @@ foreach ($case in $modnegs) {
     $argLine = (($case.Files | ForEach-Object { QuoteArg (Join-Path $mod $_) }) -join ' ') + ' -o ' + (QuoteArg $dst)
     $r = RunProcess $lsgc $argLine 60000
     $text = ($r.Out + $r.Err) -replace '\s+', ' '
-    Check ("modules reject " + $case.Name) (($r.Code -ne 0) -and ($text -match [regex]::Escape($case.Message)) -and (-not (Test-Path $dst))) ("code=" + $r.Code + " " + $text)
+    Check ("modules reject " + $case.Name) (($r.Code -ne 0) -and ($text -match [regex]::Escape($case.Message)) -and (-not ($text -match '#line')) -and (-not (Test-Path $dst))) ("code=" + $r.Code + " " + $text)
 }
+
+# ---- AD05: real locations and UTF-8 BOM handling ----
+Write-Host '== AD05 diagnostics and BOM =='
+$ad05 = Join-Path $out 'ad05'
+New-Item -ItemType Directory -Force -Path $ad05 | Out-Null
+$zeroOut = Join-Path $ad05 'zero.exe'
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'math3d.lsg')) + ' -o ' + (QuoteArg $zeroOut))) 60000
+$text = ($r.Out + $r.Err) -replace '\s+', ' '
+Check 'AD05 missing main has no fake location or #line' (($r.Code -eq 1) -and ($text -match "missing 'task main'") -and (-not ($text -match '#line')) -and (-not ($text -match '-->'))) ("code=" + $r.Code + " " + $text)
+$twoOut = Join-Path $ad05 'two.exe'
+Remove-Item $twoOut -Force -ErrorAction SilentlyContinue
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $mod 'neg_two_a.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'neg_two_b.lsg')) + ' ' + (QuoteArg (Join-Path $mod 'math3d.lsg')) + ' -o ' + (QuoteArg $twoOut))) 60000
+$text = ($r.Out + $r.Err) -replace '\s+', ' '
+Check 'AD05 two main tasks report both real locations' (($r.Code -eq 1) -and ($text -match 'neg_two_a\.lsg: line 3') -and ($text -match 'neg_two_b\.lsg: line 3') -and (-not ($text -match '#line'))) ("code=" + $r.Code + " " + $text)
+$bomBytes = [byte[]](0xEF, 0xBB, 0xBF)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllBytes((Join-Path $ad05 'header.lsgh'), $bomBytes + $utf8NoBom.GetBytes("namespace bomlib`n`nconst BOM_VALUE: integer = 7`n"))
+[IO.File]::WriteAllBytes((Join-Path $ad05 'main.lsg'), $bomBytes + $utf8NoBom.GetBytes("include `"header.lsgh`"`n`ntask main()`n    say(bomlib.BOM_VALUE)`nend`n"))
+$bomOut = Join-Path $ad05 'main.exe'
+$r = RunProcess $lsgc (((QuoteArg (Join-Path $ad05 'main.lsg')) + ' -o ' + (QuoteArg $bomOut))) 60000
+Check 'AD05 BOM .lsg and .lsgh compile' ($r.Code -eq 0) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
+if ($r.Code -eq 0) {
+    $rr = RunExe $bomOut
+    CheckLines 'AD05 BOM program output' $rr.Out @('7')
+} else {
+    CheckLines 'AD05 BOM program output' '' @('7')
+}
+$bomBad = Join-Path $ad05 'bad.lsg'
+[IO.File]::WriteAllBytes($bomBad, $bomBytes + $utf8NoBom.GetBytes("task main()`n    say(nope)`nend`n"))
+$r = RunProcess $lsgc (((QuoteArg $bomBad) + ' -o ' + (QuoteArg (Join-Path $ad05 'bad.exe')))) 60000
+Check 'AD05 BOM keeps diagnostic columns unshifted' (($r.Code -eq 1) -and ($r.Err -match 'line 2, column 9')) ("code=" + $r.Code + " " + $r.Err)
+$bomMid = Join-Path $ad05 'mid.lsg'
+[IO.File]::WriteAllBytes($bomMid, $utf8NoBom.GetBytes("task main()`n    say(1)`n" + [char]0xFEFF + "`n    say(2)`nend`n"))
+$r = RunProcess $lsgc (((QuoteArg $bomMid) + ' -o ' + (QuoteArg (Join-Path $ad05 'mid.exe')))) 60000
+Check 'AD05 rejects a BOM away from the start' (($r.Code -eq 1) -and ($r.Err -match 'unexpected character') -and (-not ($r.Err -match '#line'))) ("code=" + $r.Code + " " + $r.Err)
 
 # ---- callbacks with a trampoline (Z07) ----
 Write-Host '== callbacks (win-x64) =='

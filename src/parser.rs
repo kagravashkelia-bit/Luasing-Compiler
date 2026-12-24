@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::diag::{format_error, Span};
+use crate::diag::{format_error, format_message_without_source, Span};
 use crate::lexer::{Token, TokenKind};
 use crate::stdlib::prelude;
 const MAX_DEPTH: usize = 96;
@@ -1084,8 +1084,7 @@ impl<'a> Parser<'a> {
             functions.push(f);
         }
         if functions.is_empty() {
-            return Err(self.err(
-                Span::new(0, 0),
+            return Err(format_message_without_source(
                 "the program has no functions (missing 'task main')",
             ));
         }

@@ -84,6 +84,12 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
         line_end -= 1;
     }
     let line = &source[line_start..line_end];
+    // A generated marker is an implementation detail of textual includes,
+    // never source text the programmer wrote. If an internal caller hands us
+    // a zero span that lands on one, omit the location rather than leaking it.
+    if parse_line_marker(line).is_some() {
+        return format_message_without_source(message);
+    }
     let line_chars: Vec<char> = line.chars().collect();
     let col0 = source[line_start..start].chars().count().min(line_chars.len());
     let mark_len = source[start..end].chars().count().max(1);
@@ -169,6 +175,50 @@ pub fn format_error(source: &str, span: Span, message: &str) -> String {
         out.push_str(&format!("help: {help}\n"));
     }
     out
+}
+
+/// Format a program-wide diagnostic that has no meaningful source location.
+/// It never prints a fake line or a generated `#line` marker.
+pub fn format_message_without_source(message: &str) -> String {
+    let message = truncate_message(message);
+    let help = suggest_fix("", 0, 0, &message);
+    let mut out = message;
+    out.push('\n');
+    if let Some(help) = help {
+        out.push_str(&format!("help: {help}\n"));
+    }
+    out
+}
+
+/// Describe a real location for diagnostics that mention several source
+/// positions in one message. Expanded sources keep their `#line` mapping.
+pub fn describe_location(source: &str, span: Span) -> String {
+    let start = clamp_to_char_boundary(source, span.start.min(source.len()));
+    let mut line_no = 1usize;
+    let mut line_start = 0usize;
+    let mut i = 0usize;
+    while i < start {
+        let ch = source[i..].chars().next().unwrap();
+        let next = i + ch.len_utf8();
+        if ch == '\n' {
+            line_no += 1;
+            line_start = next;
+        }
+        i = next;
+    }
+    let origin = if source.contains("#line ") {
+        logical_origin(source, line_start)
+    } else {
+        None
+    };
+    if let Some((_, mapped_line)) = &origin {
+        line_no = *mapped_line;
+    }
+    let col = source[line_start..start].chars().count() + 1;
+    match origin {
+        Some((file, _)) => format!("{file}: line {line_no}, column {col}"),
+        None => format!("line {line_no}, column {col}"),
+    }
 }
 
 /// Return the original `(file, line)` for an expanded-source line by reading
@@ -899,6 +949,26 @@ mod tests {
         assert!(out.contains("integer x = \"hola\""));
         assert!(out.contains("^^^^^^"));
         assert!(out.contains("help: change this value to type 'integer'"));
+    }
+
+    #[test]
+    fn hides_generated_line_markers_from_diagnostics() {
+        let source = "#line 1 \"real.lsg\"\ntask main()\nend\n";
+        let out = format_error(
+            source,
+            Span::new(0, 0),
+            "the program declares more than one 'main' task",
+        );
+        assert!(!out.contains("#line"), "{out}");
+        assert!(out.contains("more than one 'main'"), "{out}");
+    }
+
+    #[test]
+    fn locationless_messages_have_no_fake_location() {
+        let out = format_message_without_source("missing 'task main'");
+        assert!(out.contains("missing 'task main'"), "{out}");
+        assert!(!out.contains("line "), "{out}");
+        assert!(out.contains("help: add `task main()`"), "{out}");
     }
 
     #[test]

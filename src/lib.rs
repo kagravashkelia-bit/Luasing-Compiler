@@ -97,6 +97,7 @@ pub fn compile_source_with_warnings(
     target: Target,
     triton: bool,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
+    let source = strip_utf8_bom(source);
     if source.len() > 8 * 1024 * 1024 {
         return Err(crate::diag::format_error(
             source,
@@ -135,6 +136,7 @@ pub fn compile_object_source_with_warnings(
     target: Target,
     triton: bool,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
+    let source = strip_utf8_bom(source);
     if source.len() > 8 * 1024 * 1024 {
         return Err(crate::diag::format_error(
             source,
@@ -334,6 +336,12 @@ pub fn compile_file_with_warnings(
     Ok(warnings)
 }
 
+/// Remove a UTF-8 byte-order mark only at the very start of a source file.
+/// Any BOM elsewhere is left in place so the lexer still rejects it.
+fn strip_utf8_bom(source: &str) -> &str {
+    source.strip_prefix('\u{feff}').unwrap_or(source)
+}
+
 /// Read a `.lsg` source file with the same limits as the executable path
 /// (8 MiB, must be regular UTF-8 content).
 pub(crate) fn read_source_limited(input: &Path) -> Result<String, String> {
@@ -365,7 +373,9 @@ pub(crate) fn read_source_limited(input: &Path) -> Result<String, String> {
             input.display()
         ));
     }
-    String::from_utf8(bytes).map_err(|_| format!("{} is not valid UTF-8", input.display()))
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("{} is not valid UTF-8", input.display()))?;
+    Ok(strip_utf8_bom(&text).to_string())
 }
 
 /// Write `image` next to `output` through a unique temporary file and rename

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::ast::*;
-use crate::diag::{format_error, Span};
+use crate::diag::{describe_location, format_error, Span};
 use crate::include;
 use crate::lexer::{self, TokenKind};
 use crate::parser;
@@ -141,19 +141,25 @@ pub fn prepare_with_include_paths(
 
     // A second definition is rejected at insertion time; this count covers a
     // program that is compiled as an object without any consumer.
-    let mut mains = 0usize;
-    for unit in &mut units {
-        for f in &mut unit.program.functions {
+    let mut mains: Vec<(usize, Span)> = Vec::new();
+    for (unit_index, unit) in units.iter().enumerate() {
+        for f in &unit.program.functions {
             if !f.declared && f.name == "main" {
-                mains += 1;
+                mains.push((unit_index, f.span));
             }
         }
     }
-    if mains > 1 {
+    if mains.len() > 1 {
+        let (first_unit, first_span) = mains[0];
+        let (second_unit, second_span) = mains[1];
+        let first = describe_location(&units[first_unit].source, first_span);
+        let second = describe_location(&units[second_unit].source, second_span);
         return Err(format_error(
-            &units[0].source,
-            Span::new(0, 0),
-            "the program declares more than one 'main' task",
+            &units[second_unit].source,
+            second_span,
+            &format!(
+                "the program declares more than one 'main' task (first at {first}, second at {second})"
+            ),
         ));
     }
 

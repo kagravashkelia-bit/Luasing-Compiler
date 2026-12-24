@@ -1397,7 +1397,7 @@ modfail() { # name message files...
     local code=$?
     local flat
     flat="$(tr '\n' ' ' <"$dst.log")"
-    if [ "$code" -ne 0 ] && printf '%s' "$flat" | grep -qF "$message" && [ ! -e "$dst" ]; then
+    if [ "$code" -ne 0 ] && printf '%s' "$flat" | grep -qF "$message" && ! printf '%s' "$flat" | grep -qF '#line' && [ ! -e "$dst" ]; then
         check "modules reject $name" ok ok
     else
         check "modules reject $name" ok "code=$code $flat"
@@ -1420,6 +1420,52 @@ modfail "unknown qualified enum member" "unknown enum value paint.Color.rojo" pa
 modfail "task value signature mismatch" "expected task(text) -> integer but got task(integer) -> integer" ops_bad_sig.lsg ops.lsg
 modfail "private task as value" 'unknown name `ops` in `ops.secret`' ops_private.lsg ops.lsg
 modfail "duplicate input file" "passed more than once" main.lsg main.lsg math3d.lsg
+
+# ---- AD05: real locations and UTF-8 BOM handling ----
+echo '== AD05 diagnostics and BOM (linux-x64) =='
+ad05="$out/ad05"
+mkdir -p "$ad05"
+timeout 60s "$LSGC" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$ad05/zero.exe")" >"$ad05/zero.log" 2>&1
+zero_code=$?
+if [ "$zero_code" -eq 1 ] && grep -qF "missing 'task main'" "$ad05/zero.log" && ! grep -qF '#line' "$ad05/zero.log" && ! grep -qF -- '-->' "$ad05/zero.log"; then
+    check "AD05 missing main has no fake location or #line" ok ok
+else
+    check "AD05 missing main has no fake location or #line" ok "code=$zero_code $(tr '\n' ' ' <"$ad05/zero.log")"
+fi
+timeout 60s "$LSGC" "$(hostpath "$mod/neg_two_a.lsg")" "$(hostpath "$mod/neg_two_b.lsg")" "$(hostpath "$mod/math3d.lsg")" --target linux-x64 -o "$(hostpath "$ad05/two.exe")" >"$ad05/two.log" 2>&1
+two_code=$?
+if [ "$two_code" -eq 1 ] && grep -qF 'neg_two_a.lsg: line 3' "$ad05/two.log" && grep -qF 'neg_two_b.lsg: line 3' "$ad05/two.log" && ! grep -qF '#line' "$ad05/two.log"; then
+    check "AD05 two main tasks report both real locations" ok ok
+else
+    check "AD05 two main tasks report both real locations" ok "code=$two_code $(tr '\n' ' ' <"$ad05/two.log")"
+fi
+printf '\357\273\277namespace bomlib\n\nconst BOM_VALUE: integer = 7\n' >"$ad05/header.lsgh"
+printf '\357\273\277include "header.lsgh"\n\ntask main()\n    say(bomlib.BOM_VALUE)\nend\n' >"$ad05/main.lsg"
+timeout 60s "$LSGC" "$(hostpath "$ad05/main.lsg")" --target linux-x64 -o "$(hostpath "$ad05/main.exe")" >"$ad05/main.log" 2>&1
+bom_code=$?
+check "AD05 BOM .lsg and .lsgh compile" 0 "$bom_code"
+if [ "$bom_code" -eq 0 ]; then
+    run_capture "$ad05/main.exe"
+    check "AD05 BOM program output" 7 "$run_out"
+else
+    check "AD05 BOM program output" 7 "$(tr '\n' ' ' <"$ad05/main.log")"
+fi
+printf '\357\273\277task main()\n    say(nope)\nend\n' >"$ad05/bad.lsg"
+timeout 60s "$LSGC" "$(hostpath "$ad05/bad.lsg")" --target linux-x64 -o "$(hostpath "$ad05/bad.exe")" >"$ad05/bad.log" 2>&1
+bad_code=$?
+if [ "$bad_code" -eq 1 ] && grep -qF 'line 2, column 9' "$ad05/bad.log"; then
+    check "AD05 BOM keeps diagnostic columns unshifted" ok ok
+else
+    check "AD05 BOM keeps diagnostic columns unshifted" ok "code=$bad_code $(tr '\n' ' ' <"$ad05/bad.log")"
+fi
+printf 'task main()\n    say(1)\n\357\273\277\n    say(2)\nend\n' >"$ad05/mid.lsg"
+timeout 60s "$LSGC" "$(hostpath "$ad05/mid.lsg")" --target linux-x64 -o "$(hostpath "$ad05/mid.exe")" >"$ad05/mid.log" 2>&1
+mid_code=$?
+if [ "$mid_code" -eq 1 ] && grep -qF 'unexpected character' "$ad05/mid.log" && ! grep -qF '#line' "$ad05/mid.log"; then
+    check "AD05 rejects a BOM away from the start" ok ok
+else
+    check "AD05 rejects a BOM away from the start" ok "code=$mid_code $(tr '\n' ' ' <"$ad05/mid.log")"
+fi
 
 # ---- repository examples ----
 echo '== repository examples (linux-x64) =='
