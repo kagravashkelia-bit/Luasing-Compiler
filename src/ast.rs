@@ -3,6 +3,17 @@ use crate::diag::Span;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Int,
+    /// Fixed-width integers (AA02): values stay canonical in 64-bit
+    /// registers (sign-extended for the signed ones, zero-extended for the
+    /// unsigned ones) and memory uses the exact width: 1, 2, 4 or 8 bytes.
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
     /// `real`: an IEEE-754 double-precision (64-bit) floating-point number.
     Real,
     Bool,
@@ -37,6 +48,14 @@ impl Type {
     pub fn name(&self) -> String {
         match self {
             Type::Int => "integer".into(),
+            Type::I8 => "i8".into(),
+            Type::I16 => "i16".into(),
+            Type::I32 => "i32".into(),
+            Type::I64 => "i64".into(),
+            Type::U8 => "u8".into(),
+            Type::U16 => "u16".into(),
+            Type::U32 => "u32".into(),
+            Type::U64 => "u64".into(),
             Type::Real => "real".into(),
             Type::Bool => "boolean".into(),
             Type::Str => "text".into(),
@@ -88,13 +107,73 @@ impl Type {
     }
 
     /// Byte width of one element when this type is a pointer's target.
-    /// Raw bytes and booleans are 1 byte; integer, real, text and pointer
-    /// targets are 8 bytes.
+    /// Raw bytes, booleans and the narrow fixed-width integers use their
+    /// memory size; integer, real, text and pointer targets are 8 bytes.
     pub fn ptr_elem_size(&self) -> usize {
         match self {
-            Type::Byte | Type::Bool => 1,
+            Type::Byte | Type::Bool | Type::I8 | Type::U8 => 1,
+            Type::I16 | Type::U16 => 2,
+            Type::I32 | Type::U32 => 4,
             Type::Struct(_, size) => *size,
             _ => 8,
+        }
+    }
+
+    /// True for the AA02 fixed-width integer types (not `integer`).
+    pub fn is_fixed_int(&self) -> bool {
+        matches!(
+            self,
+            Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
+        )
+    }
+
+    /// Fixed-width type from its spelling (`u8`, `i16`, ...), if any.
+    pub fn fixed_from_name(name: &str) -> Option<Type> {
+        Some(match name {
+            "i8" => Type::I8,
+            "i16" => Type::I16,
+            "i32" => Type::I32,
+            "i64" => Type::I64,
+            "u8" => Type::U8,
+            "u16" => Type::U16,
+            "u32" => Type::U32,
+            "u64" => Type::U64,
+            _ => return None,
+        })
+    }
+
+    /// Width in bits of a fixed-width integer type.
+    pub fn fixed_bits(&self) -> Option<u32> {
+        Some(match self {
+            Type::I8 | Type::U8 => 8,
+            Type::I16 | Type::U16 => 16,
+            Type::I32 | Type::U32 => 32,
+            Type::I64 | Type::U64 => 64,
+            _ => return None,
+        })
+    }
+
+    /// True for the unsigned fixed-width types (and never for `integer`).
+    pub fn is_unsigned_fixed(&self) -> bool {
+        matches!(self, Type::U8 | Type::U16 | Type::U32 | Type::U64)
+    }
+
+    /// Range of values of a fixed-width type, as (min, max).
+    pub fn fixed_range(&self) -> Option<(i128, i128)> {
+        let bits = self.fixed_bits()?;
+        if self.is_unsigned_fixed() {
+            Some((0, (1i128 << bits) - 1))
+        } else if bits == 64 {
+            Some((i64::MIN as i128, i64::MAX as i128))
+        } else {
+            Some((-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1))
         }
     }
 
@@ -111,6 +190,10 @@ impl Type {
     pub fn byte_size(&self) -> Option<usize> {
         match self {
             Type::Int | Type::Real | Type::Str | Type::Ptr(_) | Type::Fn(_, _) => Some(8),
+            Type::I8 | Type::U8 => Some(1),
+            Type::I16 | Type::U16 => Some(2),
+            Type::I32 | Type::U32 => Some(4),
+            Type::I64 | Type::U64 => Some(8),
             Type::Bool | Type::Byte => Some(1),
             Type::Struct(_, size) => Some(*size),
             Type::Array(n) => Some(*n),
@@ -161,6 +244,9 @@ pub struct FieldDef {
 #[derive(Clone, Debug)]
 pub struct RecordDef {
     pub name: String,
+    /// `packed record`: no alignment padding, size is the sum of the field
+    /// sizes and fields sit at consecutive offsets.
+    pub packed: bool,
     pub is_union: bool,
     pub fields: Vec<FieldDef>,
     pub size: usize,

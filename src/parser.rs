@@ -188,6 +188,9 @@ fn c_boundary_type_error(ty: &Type) -> Option<&'static str> {
         Type::Fn(_, _) => Some(
             "a task-pointer cannot cross from C into an exported task; callbacks go from Luasing to C (foreign parameter)",
         ),
+        t if t.is_fixed_int() => Some(
+            "a fixed-width integer cannot cross the C ABI v1 boundary; cast it to 'integer' at the boundary",
+        ),
         _ => None,
     }
 }
@@ -776,10 +779,27 @@ impl<'a> Parser<'a> {
                 consts.push(k);
                 continue;
             }
+            if self.is(&TokenKind::Packed) {
+                let pstart = self.advance().span;
+                if self.is(&TokenKind::Record) || self.is(&TokenKind::Union) {
+                    let is_union = self.is(&TokenKind::Union);
+                    self.advance();
+                    let def = self.record_item(pstart, is_union, true)?;
+                    let kind = if is_union { DeclKind::Union } else { DeclKind::Record };
+                    self.register_top_name(&mut top_names, &def.name, kind, def.span)?;
+                    std::rc::Rc::make_mut(&mut self.records).insert(def.name.clone(), def.clone());
+                    records.push(def);
+                    continue;
+                }
+                return Err(self.err(
+                    self.peek().span,
+                    "'packed' must be followed by 'record' or 'union'",
+                ));
+            }
             if self.is(&TokenKind::Record) || self.is(&TokenKind::Union) {
                 let is_union = self.is(&TokenKind::Union);
                 let start = self.advance().span;
-                let def = self.record_item(start, is_union)?;
+                let def = self.record_item(start, is_union, false)?;
                 let kind = if is_union { DeclKind::Union } else { DeclKind::Record };
                 self.register_top_name(&mut top_names, &def.name, kind, def.span)?;
                 std::rc::Rc::make_mut(&mut self.records).insert(def.name.clone(), def.clone());
@@ -959,7 +979,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `record Name` / `union Name` with `field: type` lines and `end`.
-    fn record_item(&mut self, start: Span, is_union: bool) -> Result<RecordDef, String> {
+    fn record_item(&mut self, start: Span, is_union: bool, packed: bool) -> Result<RecordDef, String> {
         let (name, nspan) = self.take_ident(if is_union { "a union name" } else { "a record name" })?;
         if self.aliases.contains_key(&name) || self.enums.contains_key(&name) || self.records.contains_key(&name) {
             return Err(self.err(nspan, &format!("duplicate type '{name}'")));
@@ -972,6 +992,7 @@ impl<'a> Parser<'a> {
             name.clone(),
             RecordDef {
                 name: name.clone(),
+                packed,
                 is_union,
                 fields: Vec::new(),
                 size: 0,
@@ -1005,8 +1026,14 @@ impl<'a> Parser<'a> {
                 return Err(self.err(fspan, "a field cannot have type 'nothing'"));
             }
             let fsize = fty.byte_size().ok_or_else(|| self.err(fspan, "bad field type"))?;
-            let falign = if matches!(fty, Type::Struct(_, _) | Type::Ptr(_) | Type::Fn(_, _) | Type::Real | Type::Str | Type::IntArray(_)) {
+            let falign = if packed {
+                1
+            } else if matches!(fty, Type::Struct(_, _) | Type::Ptr(_) | Type::Fn(_, _) | Type::Real | Type::Str | Type::IntArray(_)) {
                 8
+            } else if matches!(fty, Type::I32 | Type::U32) {
+                4
+            } else if matches!(fty, Type::I16 | Type::U16) {
+                2
             } else {
                 1
             };
@@ -1062,7 +1089,7 @@ impl<'a> Parser<'a> {
         }
         let too_large = format!("{kind} '{name}' is too large (compiler limit: 16 MiB)");
         let mut size = if is_union { max_size } else { offset };
-        if max_align > 1 {
+        if !packed && max_align > 1 {
             let rem = size % max_align;
             if rem != 0 {
                 size = size
@@ -1084,6 +1111,7 @@ impl<'a> Parser<'a> {
         }
         Ok(RecordDef {
             name,
+            packed,
             is_union,
             fields,
             size,
@@ -1153,7 +1181,15 @@ impl<'a> Parser<'a> {
         }
         if self.eat(TokenKind::Zero) {
             return Ok(match ty {
-                Type::Int => GlobalInit::Integer(0),
+                Type::Int
+                | Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64 => GlobalInit::Integer(0),
                 Type::Real => GlobalInit::Real(0.0),
                 Type::Bool | Type::Byte => GlobalInit::Boolean(false),
                 Type::Str => GlobalInit::Text(String::new()),
@@ -1164,6 +1200,27 @@ impl<'a> Parser<'a> {
         }
         let tok = self.peek().clone();
         match ty {
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::U8 | Type::U16 | Type::U32
+            | Type::U64 => {
+                let (v, vspan) = self.signed_int_literal("an integer literal")?;
+                let (lo, hi) = ty.fixed_range().unwrap();
+                if (v as i128) < lo || (v as i128) > hi {
+                    return Err(self.err(
+                        vspan,
+                        &format!(
+                            "the literal {v} does not fit in {} (range {lo}..={hi})",
+                            ty.name()
+                        ),
+                    ));
+                }
+                if self.eat(TokenKind::Comma) {
+                    return Err(self.err(
+                        vspan,
+                        &format!("a {} value does not take a comma-separated list", ty.name()),
+                    ));
+                }
+                Ok(GlobalInit::Integer(v))
+            }
             Type::Int => {
                 if let Some(ename) = enum_ty {
                     return Ok(GlobalInit::Integer(self.parse_enum_member(Some(ename))?));
@@ -1405,6 +1462,12 @@ impl<'a> Parser<'a> {
                         "foreign parameters support integer, real, boolean, text and pointer types",
                     ));
                 }
+                if ty.is_fixed_int() {
+                    return Err(self.err(
+                        pspan,
+                        "a fixed-width integer cannot cross the C ABI v1 boundary; cast it to 'integer' at the boundary",
+                    ));
+                }
                 if ty == Type::Void {
                     return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
                 }
@@ -1468,6 +1531,12 @@ impl<'a> Parser<'a> {
                     "foreign return types support integer, real, boolean, text, pointer or nothing",
                 ));
             }
+            if ret.is_fixed_int() {
+                return Err(self.err(
+                    start,
+                    "a fixed-width integer cannot cross the C ABI v1 boundary; cast it to 'integer' at the boundary",
+                ));
+            }
             if matches!(ret, Type::Fn(_, _)) {
                 return Err(self.err(
                     start,
@@ -1501,7 +1570,17 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokenKind::Assign, "'=' and a literal value")?;
         let tok = self.peek().clone();
-        let value = if ty == Type::Int && enum_ty.is_some() {
+        let value = if ty.is_fixed_int() {
+            let (v, vspan) = self.signed_int_literal("an integer literal")?;
+            let (lo, hi) = ty.fixed_range().unwrap();
+            if (v as i128) < lo || (v as i128) > hi {
+                return Err(self.err(
+                    vspan,
+                    &format!("the literal {v} does not fit in {} (range {lo}..={hi})", ty.name()),
+                ));
+            }
+            ConstValue::Integer(v)
+        } else if ty == Type::Int && enum_ty.is_some() {
             ConstValue::Integer(self.parse_enum_member(enum_ty.as_deref())?)
         } else if ty == Type::Int && self.at_enum_member() {
             ConstValue::Integer(self.parse_enum_member(None)?)
@@ -1934,6 +2013,12 @@ impl<'a> Parser<'a> {
 
     fn ty_inner(&mut self) -> Result<Type, String> {
         self.last_type_enum = None;
+        if let TokenKind::Ident(name) = &self.peek().kind {
+            if let Some(ft) = Type::fixed_from_name(name) {
+                self.advance();
+                return Ok(ft);
+            }
+        }
         if let TokenKind::Reserved(w) = self.peek().kind {
             let span = self.peek().span;
             return Err(match reserved_type_hint(w) {
@@ -2274,7 +2359,15 @@ impl<'a> Parser<'a> {
                     Type::Array(n) | Type::IntArray(n) | Type::Struct(_, n) => {
                         Expr::ArrayRepeat(Box::new(Expr::Int(0, zero_span)), *n, zspan)
                     }
-                    Type::Int => Expr::Int(0, zspan),
+                    Type::Int
+                    | Type::I8
+                    | Type::I16
+                    | Type::I32
+                    | Type::I64
+                    | Type::U8
+                    | Type::U16
+                    | Type::U32
+                    | Type::U64 => Expr::Int(0, zspan),
                     Type::Real => Expr::Real(0.0, zspan),
                     Type::Bool | Type::Byte => Expr::Bool(false, zspan),
                     Type::Str => Expr::Str(String::new(), zspan),
@@ -3473,6 +3566,7 @@ fn describe(kind: &TokenKind) -> String {
         return format!("'{name}'");
     }
     match kind {
+        TokenKind::Packed => "'packed'".into(),
         TokenKind::Export => "'export'".into(),
         TokenKind::Ident(name) => format!("'{name}'"),
         TokenKind::Int(_) | TokenKind::IntMin => "a number".into(),

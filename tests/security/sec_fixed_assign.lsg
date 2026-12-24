@@ -1,0 +1,5 @@
+task main()
+    make x: u8 = 1
+    make y: u16 = x
+    say(y)
+end

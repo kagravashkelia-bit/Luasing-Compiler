@@ -1,0 +1,48 @@
+# AA02: fixed-width integers: wrapping arithmetic, width-correct division
+# and comparisons, explicit casts, and same-type (or in-range literal) rules.
+task widen(v: i32) -> integer
+    give v as integer
+end
+
+task main()
+    make a: u8 = 200
+    make b: u8 = 100
+    say(a + b)
+    say(a - b)
+    say(b - a)
+    make x: i8 = 100
+    say(x + 100)
+    make y: i8 = -128
+    say(y / -1)
+    make u: u16 = 65535
+    say(u + 1)
+    make w: u32 = 4294967295
+    say(w + 1)
+    say(w / 2)
+    say(w > 100)
+    make s: i32 = -7
+    say(s / 2)
+    say(s % 2)
+    make m: u8 = 10
+    say(m as integer)
+    make n: i8 = -5
+    say(n as integer)
+    make big: integer = 300
+    say(big as u8)
+    make neg: integer = -1
+    say(neg as u8)
+    say(neg as i8)
+    make sh: u8 = 1
+    say(sh << 7)
+    say(sh << 8)
+    make bits: u8 = 0xF0
+    say(bits >> 4)
+    say(bits > 0x0F)
+    say(widen(-12345))
+    make e: u64 = 0
+    e = e - 1
+    say(e > 0)
+    make v: u16 = 1000
+    make q: u16 = 300
+    say(v * q)
+end

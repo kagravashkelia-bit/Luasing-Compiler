@@ -113,7 +113,8 @@ Everything else is rejected with a help line naming the alternative:
 
 - **AA01 (this phase)**: target, freestanding profile diagnostics, SysV
   export wrappers, `cli; hlt` trap path, this document.
-- AA02: fixed-width integers and `packed record`.
+- AA02 (done): fixed-width integers (`u8`..`i64`) and `packed record`; see
+  [fixed-width-integers.md](fixed-width-integers.md).
 - AA03: `volatile_read*/write*`, `memory_barrier`, `port_in*/out*`,
   `cpu_hlt/cli/sti/pause`.
 - AA04: heap opt-in declaration and `luasing_trap`.

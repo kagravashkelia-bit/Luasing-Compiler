@@ -49,6 +49,77 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     pub(crate) fn assignable_value(actual: &Type, expected: &Type, value: &Expr) -> bool {
         Self::assignable(actual, expected)
             || (matches!(value, Expr::Null(..)) && expected.is_pointer_like())
+            || (expected.is_fixed_int() && Self::literal_fits_fixed(value, expected))
+    }
+
+    /// Value of a literal integer expression (a plain integer literal or its
+    /// unary negation), if the expression is one.
+    pub(crate) fn literal_int_value(e: &Expr) -> Option<i128> {
+        match e {
+            Expr::Int(v, _) => Some(*v as i128),
+            Expr::Unary { op: UnOp::Neg, expr, .. } => match &**expr {
+                Expr::Int(v, _) => Some(-(*v as i128)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// True when `value` is an integer literal inside the range of the
+    /// fixed-width type `ty`. Literals adopt the target fixed type; any
+    /// non-literal value of a different integer type needs an explicit cast.
+    pub(crate) fn literal_fits_fixed(value: &Expr, ty: &Type) -> bool {
+        let Some((lo, hi)) = ty.fixed_range() else {
+            return false;
+        };
+        match Self::literal_int_value(value) {
+            Some(v) => v >= lo && v <= hi,
+            None => false,
+        }
+    }
+
+    /// Canonicalize RAX to a fixed-width type: sign-extend signed, zero-extend
+    /// unsigned (no-op for the 64-bit ones).
+    pub(crate) fn canonicalize_fixed(&mut self, ty: &Type) {
+        let (bits, signed) = match ty {
+            Type::I8 => (8u8, true),
+            Type::U8 => (8, false),
+            Type::I16 => (16, true),
+            Type::U16 => (16, false),
+            Type::I32 => (32, true),
+            Type::U32 => (32, false),
+            _ => return,
+        };
+        let shift = 64 - bits;
+        self.c.asm.shl_ri(Reg::Rax, shift);
+        if signed {
+            self.c.asm.sar_ri(Reg::Rax, shift);
+        } else {
+            self.c.asm.shr_ri(Reg::Rax, shift);
+        }
+    }
+
+    /// Store RAX into `mem` with the exact memory width of `ty`.
+    pub(crate) fn store_typed(&mut self, mem: Mem, ty: &Type) {
+        match ty {
+            Type::Byte | Type::Bool | Type::I8 | Type::U8 => self.c.asm.mov_mr_byte(mem, Reg::Rax),
+            Type::I16 | Type::U16 => self.c.asm.mov_mem16_reg(mem, Reg::Rax),
+            Type::I32 | Type::U32 => self.c.asm.mov_mr32(mem, Reg::Rax),
+            _ => self.c.asm.mov_mr(mem, Reg::Rax),
+        }
+    }
+
+    /// Load a value of `ty` from `mem` into RAX with the exact width.
+    pub(crate) fn load_typed_rax(&mut self, mem: Mem, ty: &Type) {
+        match ty {
+            Type::I8 => self.c.asm.movsx_rm8(Reg::Rax, mem),
+            Type::U8 => self.c.asm.movzx_rm8(Reg::Rax, mem),
+            Type::I16 => self.c.asm.movsx_rm16(Reg::Rax, mem),
+            Type::U16 => self.c.asm.movzx_rm16(Reg::Rax, mem),
+            Type::I32 => self.c.asm.movsxd_rm32(Reg::Rax, mem),
+            Type::U32 => self.c.asm.mov_rm32(Reg::Rax, mem),
+            _ => self.c.asm.mov_rm(Reg::Rax, mem),
+        }
     }
 
     pub(crate) fn expect_assignable(
@@ -62,6 +133,18 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if Self::assignable_value(actual, expected, value) {
             return Ok(());
         }
+        if expected.is_fixed_int() && *actual == Type::Int {
+            if let Some(v) = Self::literal_int_value(value) {
+                let (lo, hi) = expected.fixed_range().unwrap();
+                return Err(self.c.err(
+                    span,
+                    &format!(
+                        "the literal {v} does not fit in {} (range {lo}..={hi})",
+                        expected.name()
+                    ),
+                ));
+            }
+        }
         self.expect_type(actual, expected, span, what)
     }
 
@@ -69,6 +152,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// (or XMM0 for `real`) and return its language type.
     pub(crate) fn load_ptr_elem(&mut self, elem: &Type, mem: Mem) -> Type {
         match elem {
+            Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32 | Type::I64
+            | Type::U64 => {
+                self.load_typed_rax(mem, elem);
+                elem.clone()
+            }
             Type::Byte => {
                 self.c.asm.movzx_rm8(Reg::Rax, mem);
                 Type::Int
@@ -445,6 +533,25 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         if src == *target || (src.is_pointer_like() && target.is_pointer_like()) {
             return Ok(target.clone());
         }
+        if target.is_fixed_int() {
+            if src == Type::Int || src.is_fixed_int() || src == Type::Bool {
+                self.canonicalize_fixed(target);
+                return Ok(target.clone());
+            }
+            return Err(self.c.err(
+                span,
+                &format!("cannot cast {} to {}", src.name(), target.name()),
+            ));
+        }
+        if src.is_fixed_int() {
+            if *target == Type::Int {
+                return Ok(Type::Int);
+            }
+            if *target == Type::Real {
+                self.c.asm.cvtsi2sd(0, Reg::Rax);
+                return Ok(Type::Real);
+            }
+        }
         if src.is_pointer_like() && *target == Type::Bool {
             self.normalize_bool_reg(Reg::Rax);
             return Ok(Type::Bool);
@@ -515,6 +622,16 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     }
 
     pub(crate) fn compile_unary(&mut self, op: UnOp, expr: &Expr, span: Span) -> Result<Type, String> {
+        if op == UnOp::Neg {
+            if let Some(t) = self.static_ty(expr) {
+                if t.is_fixed_int() {
+                    let _ = self.compile_expr(expr)?;
+                    self.c.asm.neg_r(Reg::Rax);
+                    self.canonicalize_fixed(&t);
+                    return Ok(t);
+                }
+            }
+        }
         if let Some(k) = self.const_int_checked(expr) {
             let folded = match op {
                 UnOp::Neg => k.checked_neg(),
@@ -639,8 +756,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             } => {
                 if self.static_ty(expr) == Some(Type::Real) {
                     Some(Type::Real)
-                } else if self.static_ty(expr) == Some(Type::Int) {
-                    Some(Type::Int)
+                } else if let Some(t) = self.static_ty(expr) {
+                    if t == Type::Int || t.is_fixed_int() {
+                        Some(t)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -723,28 +844,46 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                             Some(Type::Real)
                         } else if a == Type::Int && b == Type::Int {
                             Some(Type::Int)
+                        } else if a.is_fixed_int() && a == b {
+                            Some(a)
                         } else {
                             None
                         }
                     }
-                    BinOp::Rem
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::Shl
-                    | BinOp::Shr => (a == Type::Int && b == Type::Int).then_some(Type::Int),
+                    BinOp::Rem | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                        if a == Type::Int && b == Type::Int {
+                            Some(Type::Int)
+                        } else if a.is_fixed_int() && a == b {
+                            Some(a)
+                        } else {
+                            None
+                        }
+                    }
+                    BinOp::Shl | BinOp::Shr => {
+                        if a == Type::Int && b == Type::Int {
+                            Some(Type::Int)
+                        } else if a.is_fixed_int() && (b == Type::Int || b == a) {
+                            Some(a)
+                        } else {
+                            None
+                        }
+                    }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         if (a == Type::Real && b == Type::Real)
                             || (a == Type::Int && b == Type::Int)
                             || (a == Type::Str && b == Type::Str)
+                            || (a.is_fixed_int() && (b == a || b == Type::Int))
+                            || (b.is_fixed_int() && a == Type::Int)
                         {
                             Some(Type::Bool)
                         } else {
                             None
                         }
                     }
-                    BinOp::Eq | BinOp::NotEq => (a == b
+                    BinOp::Eq | BinOp::NotEq => ((a == b
                         && matches!(a, Type::Int | Type::Bool | Type::Real))
+                        || (a.is_fixed_int() && (b == a || b == Type::Int))
+                        || (b.is_fixed_int() && a == Type::Int))
                     .then_some(Type::Bool),
                     BinOp::And | BinOp::Or => {
                         (a == Type::Bool && b == Type::Bool).then_some(Type::Bool)
@@ -990,6 +1129,192 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
     }
 
+    /// Binary operations on the fixed-width integer types (AA02): wrapping
+    /// arithmetic (no overflow traps), width-correct division and comparisons.
+    /// Both operands must have the same fixed type, or one of them can be an
+    /// integer literal inside the range of the other side's type.
+    pub(crate) fn compile_fixed_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<Type, String> {
+        let lt = self.static_ty(lhs);
+        let rt = self.static_ty(rhs);
+        let is_shift = matches!(op, BinOp::Shl | BinOp::Shr);
+        let ty = match (&lt, &rt) {
+            (Some(a), Some(b)) if a.is_fixed_int() && b.is_fixed_int() => {
+                if a != b {
+                    return Err(self.c.err(
+                        span,
+                        &format!("mixing {} and {} needs an explicit cast", a.name(), b.name()),
+                    ));
+                }
+                a.clone()
+            }
+            (Some(a), Some(b))
+                if a.is_fixed_int() && *b == Type::Int && Self::literal_fits_fixed(rhs, a) =>
+            {
+                a.clone()
+            }
+            (Some(a), Some(b))
+                if b.is_fixed_int() && *a == Type::Int && Self::literal_fits_fixed(lhs, b) =>
+            {
+                b.clone()
+            }
+            (Some(a), _) if a.is_fixed_int() && is_shift => a.clone(),
+            (Some(a), Some(b)) if a.is_fixed_int() || b.is_fixed_int() => {
+                let (f, o) = if a.is_fixed_int() { (a, b) } else { (b, a) };
+                return Err(self.c.err(
+                    span,
+                    &format!(
+                        "expected {} but got {}; cast explicitly (as {})",
+                        f.name(),
+                        o.name(),
+                        f.name()
+                    ),
+                ));
+            }
+            _ => return Err(self.c.err(span, "fixed-width arithmetic needs same-type operands")),
+        };
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return Err(self.c.err(span, "use 'and'/'or' only on boolean values"));
+        }
+        if is_shift {
+            let _ = self.compile_expr(lhs)?;
+            self.push_rax(span)?;
+            let r = self.compile_expr(rhs)?;
+            if !(r == Type::Int || r.is_fixed_int()) {
+                return Err(self.c.err(rhs.span(), "the shift count must be an integer"));
+            }
+            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+            self.pop_reg(Reg::Rax, span)?;
+            if op == BinOp::Shl {
+                self.c.asm.shl_cl(Reg::Rax);
+            } else if ty.is_unsigned_fixed() {
+                self.c.asm.shr_cl(Reg::Rax);
+            } else {
+                self.c.asm.sar_cl(Reg::Rax);
+            }
+            self.canonicalize_fixed(&ty);
+            return Ok(ty);
+        }
+        let _ = self.compile_expr(lhs)?;
+        self.push_rax(span)?;
+        let _ = self.compile_expr(rhs)?;
+        self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+        self.pop_reg(Reg::Rcx, span)?;
+        match op {
+            BinOp::Add => {
+                self.c.asm.add_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.canonicalize_fixed(&ty);
+                Ok(ty)
+            }
+            BinOp::Sub => {
+                self.c.asm.sub_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.canonicalize_fixed(&ty);
+                Ok(ty)
+            }
+            BinOp::Mul => {
+                self.c.asm.imul_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.canonicalize_fixed(&ty);
+                Ok(ty)
+            }
+            BinOp::BitAnd => {
+                self.c.asm.and_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.canonicalize_fixed(&ty);
+                Ok(ty)
+            }
+            BinOp::BitOr => {
+                self.c.asm.or_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.canonicalize_fixed(&ty);
+                Ok(ty)
+            }
+            BinOp::BitXor => {
+                self.c.asm.xor_rr(Reg::Rcx, Reg::R8);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                self.canonicalize_fixed(&ty);
+                Ok(ty)
+            }
+            BinOp::Div | BinOp::Rem => {
+                let nonzero = self.c.next_label("fdiv_nonzero");
+                self.c.asm.test_rr(Reg::R8, Reg::R8);
+                self.c.asm.jcc(Cond::Ne, &nonzero);
+                self.emit_trap(TrapKind::Division);
+                self.c.asm.label(&nonzero);
+                self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                if ty.is_unsigned_fixed() {
+                    self.c.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+                    self.c.asm.div_r(Reg::R8);
+                } else {
+                    if ty.fixed_bits() == Some(64) {
+                        let normal = self.c.next_label("fdiv_normal");
+                        self.c.asm.cmp_ri(Reg::R8, -1);
+                        self.c.asm.jcc(Cond::Ne, &normal);
+                        self.c.asm.mov_ri(Reg::R11, i64::MIN);
+                        self.c.asm.cmp_rr(Reg::Rcx, Reg::R11);
+                        self.c.asm.jcc(Cond::Ne, &normal);
+                        self.emit_trap(TrapKind::Division);
+                        self.c.asm.label(&normal);
+                    }
+                    self.c.asm.cqo();
+                    self.c.asm.idiv_r(Reg::R8);
+                }
+                if op == BinOp::Rem {
+                    self.c.asm.mov_rr(Reg::Rax, Reg::Rdx);
+                }
+                self.canonicalize_fixed(&ty);
+                Ok(ty)
+            }
+            BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                self.c.asm.cmp_rr(Reg::Rcx, Reg::R8);
+                let unsigned = ty.is_unsigned_fixed();
+                let cond = match op {
+                    BinOp::Eq => Cond::E,
+                    BinOp::NotEq => Cond::Ne,
+                    BinOp::Lt => {
+                        if unsigned {
+                            Cond::B
+                        } else {
+                            Cond::L
+                        }
+                    }
+                    BinOp::Le => {
+                        if unsigned {
+                            Cond::Be
+                        } else {
+                            Cond::Le
+                        }
+                    }
+                    BinOp::Gt => {
+                        if unsigned {
+                            Cond::A
+                        } else {
+                            Cond::G
+                        }
+                    }
+                    _ => {
+                        if unsigned {
+                            Cond::Ae
+                        } else {
+                            Cond::Ge
+                        }
+                    }
+                };
+                self.c.asm.setcc_al(cond);
+                self.c.asm.movzx_eax_al();
+                Ok(Type::Bool)
+            }
+            BinOp::And | BinOp::Or | BinOp::Shl | BinOp::Shr => unreachable!(),
+        }
+    }
+
     pub(crate) fn compile_binary(
         &mut self,
         op: BinOp,
@@ -1037,6 +1362,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             )
         {
             return self.compile_real_binary(op, lhs, rhs, span);
+        }
+        let fixed_l = self.static_ty(lhs).map_or(false, |t| t.is_fixed_int());
+        let fixed_r = self.static_ty(rhs).map_or(false, |t| t.is_fixed_int());
+        if fixed_l || fixed_r {
+            return self.compile_fixed_binary(op, lhs, rhs, span);
         }
         if self.static_ty(lhs).is_some() && self.static_ty(rhs).is_some() {
             if let Some(k) = self.const_int_checked(&Expr::Binary {

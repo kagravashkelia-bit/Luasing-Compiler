@@ -34,6 +34,7 @@ casts, function pointers, mutable globals, and Windows DLL imports.
 - [Tests](#tests)
 - [X pass fixes (0.3.3)](#x-pass-fixes-033)
 - [32-parameter ABI (0.4.0)](#32-parameter-abi-040)
+- [Fixed-width integers and packed records (AA02)](#fixed-width-integers-and-packed-records-aa02)
 - [C ABI v1 interop (0.5.0)](#c-abi-v1-interop-050)
 - [Limitations](#limitations)
 - [License](#license)
@@ -45,11 +46,11 @@ Verified for Luasing 0.5.1:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 26 checks passed, 0 failed (25 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **645 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **657 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **559 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **569 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 557 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 567 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -1421,6 +1422,19 @@ parameter). `tests/lang/ffi_createfile.lsg` declares the real 7-parameter
 and the Linux suite excludes it like `lang/ffi`. `sec_too_many_params` and
 `sec_tasktype_many` now use 33 parameters. Linux suite 569 checks, Windows
 suite 516 checks, all passing.
+
+## Fixed-width integers and packed records (AA02)
+
+Exact-width integer types `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`,
+`i64` with a defined memory width (1/2/4/8) and wrapping arithmetic on the
+fixed-width types (`integer` and `i64` keep the trapping 64-bit signed
+semantics; `u64` wraps). Comparisons, division and shifts use the signed or
+unsigned semantics of the type, values stay canonical in registers, and
+there are no implicit conversions: both sides must share the type, except
+in-range integer literals. `packed record` lays fields out with no padding
+and an exact `sizeof`; normal records keep their existing layout.
+Details and the cast rules are in
+[docs/fixed-width-integers.md](docs/fixed-width-integers.md).
 
 ## C ABI v1 interop (0.5.0)
 

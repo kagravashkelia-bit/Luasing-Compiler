@@ -65,7 +65,15 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Builtin::PrintReal
             };
             match t {
-                Type::Int => {
+                Type::Int
+                | Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64 => {
                     self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                     self.c.used.insert(int_builtin);
                     self.call_label(&int_builtin.label());
@@ -941,7 +949,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                 self.bounds_check(match var.ty {
                     Type::IntArray(n) | Type::Array(n) => n,
-                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str | Type::Ptr(_) | Type::Byte | Type::Struct(_, _) | Type::Fn(_, _) => unreachable!(),
+                    Type::Void | Type::Int | Type::Real | Type::Bool | Type::Str | Type::Ptr(_) | Type::Byte | Type::Struct(_, _) | Type::Fn(_, _) | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::U8 | Type::U16 | Type::U32 | Type::U64 => unreachable!(),
                 });
                 self.array_base(&var, Reg::Rax);
                 self.c.asm.lea(Reg::Rax, Mem::index(Reg::Rax, Reg::Rcx, 8, 0));

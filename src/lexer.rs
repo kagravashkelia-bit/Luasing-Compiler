@@ -38,6 +38,7 @@ pub enum TokenKind {
     Alias,
     Foreign,
     Export,
+    Packed,
     Fn,
     Returns,
     Return,
@@ -151,6 +152,7 @@ pub fn canonical_keyword_name(kind: &TokenKind) -> Option<&'static str> {
         TokenKind::Enum => "enum",
         TokenKind::Alias => "alias",
         TokenKind::Foreign => "foreign",
+        TokenKind::Packed => "packed",
         TokenKind::Export => "export",
         TokenKind::End => "end",
         TokenKind::Const => "const",
@@ -200,11 +202,6 @@ pub fn reserved_word(word: &str) -> Option<&'static str> {
         "sino" => "sino",
         "loop" => "loop",
         "repetir" => "repetir",
-        "i64" => "i64",
-        "u64" => "u64",
-        "i32" => "i32",
-        "u32" => "u32",
-        "u8" => "u8",
         "usize" => "usize",
         "bool" => "bool",
         "str" => "str",
@@ -334,6 +331,7 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
                 "alias" => TokenKind::Alias,
                 "make" => TokenKind::Make,
                 "foreign" => TokenKind::Foreign,
+                "packed" => TokenKind::Packed,
                 "export" => TokenKind::Export,
                 "give" => TokenKind::Return,
                 "end" => TokenKind::End,
@@ -377,12 +375,12 @@ fn lex_impl(source: &str, full_source: &str, base: usize) -> Result<Vec<Token>, 
                 "and" => TokenKind::And,
                 "or" => TokenKind::Or,
 
-                "i64" | "u64" | "i32" | "u32" | "u8" | "usize" => {
+                "usize" => {
                     return Err(keyword_hint(
                         source,
                         start,
                         i,
-                        "use 'integer' as the type name",
+                        "use 'integer' or 'u64' as the type name",
                     ))
                 }
                 "bool" => {

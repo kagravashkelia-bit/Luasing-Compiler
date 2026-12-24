@@ -405,6 +405,26 @@ impl Asm {
         self.emit_rm(&[], &[0x0F, 0xB6], true, dst.num(), src.into(), false);
     }
 
+    /// `movsx r64, r/m8` (sign-extend a byte).
+    pub fn movsx_rm8(&mut self, dst: Reg, src: impl Into<Rm>) {
+        self.emit_rm(&[], &[0x0F, 0xBE], true, dst.num(), src.into(), false);
+    }
+
+    /// `movsx r64, r/m16` (sign-extend a word).
+    pub fn movsx_rm16(&mut self, dst: Reg, src: impl Into<Rm>) {
+        self.emit_rm(&[], &[0x0F, 0xBF], true, dst.num(), src.into(), false);
+    }
+
+    /// `movsxd r64, r/m32` (sign-extend a dword).
+    pub fn movsxd_rm32(&mut self, dst: Reg, src: impl Into<Rm>) {
+        self.emit_rm(&[], &[0x63], true, dst.num(), src.into(), false);
+    }
+
+    /// `mov r/m32, r32` (32-bit store: only the low dword is written).
+    pub fn mov_mr32(&mut self, dst: Mem, src: Reg) {
+        self.emit_rm(&[], &[0x89], false, src.num(), Rm::Mem(dst), false);
+    }
+
     pub fn movzx_rm16(&mut self, dst: Reg, src: impl Into<Rm>) {
         self.emit_rm(&[], &[0x0F, 0xB7], true, dst.num(), src.into(), false);
     }

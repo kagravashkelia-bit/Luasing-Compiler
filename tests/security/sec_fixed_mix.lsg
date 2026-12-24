@@ -1,0 +1,6 @@
+task main()
+    make a: u8 = 1
+    make b: integer = 2
+    make c: u8 = a + b
+    say(c)
+end

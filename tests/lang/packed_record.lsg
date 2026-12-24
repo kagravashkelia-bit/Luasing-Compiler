@@ -1,0 +1,43 @@
+# AA02: packed record layout: no padding, exact offsets and width-correct
+# field reads/writes; natural alignment stays for a normal record.
+packed record Segment
+    limit_lo: u16
+    base_lo: u16
+    base_mid: u8
+    access: u8
+    limit_flags: u8
+    base_hi: u8
+end
+
+record Normal
+    a: u8
+    b: u32
+    c: u16
+end
+
+task main()
+    say(sizeof(Segment))
+    say(sizeof(Normal))
+    make s: Segment = zero
+    s.limit_lo = 0xFFFF
+    s.base_lo = 0x1234
+    s.base_mid = 0x56
+    s.access = 0x9A
+    s.limit_flags = 0xCF
+    s.base_hi = 0xAB
+    say(s.limit_lo)
+    say(s.base_lo)
+    say(s.base_mid)
+    say(s.access)
+    say(s.limit_flags)
+    say(s.base_hi)
+    make t: Segment = s
+    say(t.access)
+    make n: Normal = zero
+    n.a = 200
+    n.b = 70000
+    n.c = 50000
+    say(n.a)
+    say(n.b)
+    say(n.c)
+end

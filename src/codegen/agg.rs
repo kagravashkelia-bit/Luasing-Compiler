@@ -421,6 +421,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.pop_reg(Reg::Rdx, span)?;
                     self.c.asm.mov_mr_byte(Mem::base(Reg::Rdx, 0), Reg::Rax);
                 }
+                Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32 | Type::I64
+                | Type::U64 => {
+                    self.pop_reg(Reg::Rdx, span)?;
+                    self.store_typed(Mem::base(Reg::Rdx, 0), elem);
+                }
                 Type::Real => {
                     self.c.asm.movq_r_xmm(Reg::R11, 0);
                     self.pop_reg(Reg::Rdx, span)?;
@@ -489,6 +494,78 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 _ => unreachable!(),
             }
             self.c.asm.movsd_mem_xmm(Mem::base(Reg::Rdx, 0), 1);
+            return Ok(());
+        }
+        if elem.is_fixed_int() {
+            self.push_rax(span)?; // address
+            self.load_typed_rax(Mem::base(Reg::Rax, 0), elem);
+            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+            self.push_reg(Reg::Rcx, span)?;
+            let vt = self.compile_expr(value)?;
+            if !(vt == *elem || (vt == Type::Int && Self::literal_fits_fixed(value, elem))) {
+                return Err(self.c.err(
+                    value.span(),
+                    &format!("expected {} but got {}", elem.name(), vt.name()),
+                ));
+            }
+            self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+            self.pop_reg(Reg::Rcx, span)?;
+            let unsigned = elem.is_unsigned_fixed();
+            match op {
+                AssignOp::Add => self.c.asm.add_rr(Reg::Rcx, Reg::R8),
+                AssignOp::Sub => self.c.asm.sub_rr(Reg::Rcx, Reg::R8),
+                AssignOp::Mul => self.c.asm.imul_rr(Reg::Rcx, Reg::R8),
+                AssignOp::BitAnd => self.c.asm.and_rr(Reg::Rcx, Reg::R8),
+                AssignOp::BitOr => self.c.asm.or_rr(Reg::Rcx, Reg::R8),
+                AssignOp::BitXor => self.c.asm.xor_rr(Reg::Rcx, Reg::R8),
+                AssignOp::Shl | AssignOp::Shr => {
+                    self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::R8);
+                    if op == AssignOp::Shl {
+                        self.c.asm.shl_cl(Reg::Rax);
+                    } else if unsigned {
+                        self.c.asm.shr_cl(Reg::Rax);
+                    } else {
+                        self.c.asm.sar_cl(Reg::Rax);
+                    }
+                    self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                }
+                AssignOp::Div | AssignOp::Rem => {
+                    let nonzero = self.c.next_label("fdiv_nonzero");
+                    self.c.asm.test_rr(Reg::R8, Reg::R8);
+                    self.c.asm.jcc(Cond::Ne, &nonzero);
+                    self.emit_trap(TrapKind::Division);
+                    self.c.asm.label(&nonzero);
+                    self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+                    if unsigned {
+                        self.c.asm.xor_rr(Reg::Rdx, Reg::Rdx);
+                        self.c.asm.div_r(Reg::R8);
+                    } else {
+                        if elem.fixed_bits() == Some(64) {
+                            let normal = self.c.next_label("fdiv_normal");
+                            self.c.asm.cmp_ri(Reg::R8, -1);
+                            self.c.asm.jcc(Cond::Ne, &normal);
+                            self.c.asm.mov_ri(Reg::R11, i64::MIN);
+                            self.c.asm.cmp_rr(Reg::Rcx, Reg::R11);
+                            self.c.asm.jcc(Cond::Ne, &normal);
+                            self.emit_trap(TrapKind::Division);
+                            self.c.asm.label(&normal);
+                        }
+                        self.c.asm.cqo();
+                        self.c.asm.idiv_r(Reg::R8);
+                    }
+                    if op == AssignOp::Rem {
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rdx);
+                    } else {
+                        self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    }
+                }
+                AssignOp::Set => unreachable!(),
+            }
+            self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            self.canonicalize_fixed(elem);
+            self.pop_reg(Reg::Rdx, span)?;
+            self.store_typed(Mem::base(Reg::Rdx, 0), elem);
             return Ok(());
         }
         if *elem == Type::Int || *elem == Type::Byte {
@@ -779,6 +856,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.normalize_bool_reg(Reg::Rax);
                 Ok(Type::Bool)
             }
+            Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32 | Type::I64
+            | Type::U64 => {
+                let ty = g.ty.clone();
+                self.load_typed_rax(Mem::rip(&g.label), &ty);
+                Ok(ty)
+            }
             Type::Array(n) => {
                 let label = g.label.clone();
                 self.c.asm.lea(Reg::Rax, Mem::rip(&label));
@@ -840,10 +923,48 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Type::Bool | Type::Byte => {
                     self.c.asm.mov_mr_byte(Mem::rip(&label), Reg::Rax);
                 }
+                Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32
+                | Type::I64 | Type::U64 => {
+                    self.store_typed(Mem::rip(&label), &g.ty);
+                }
                 _ => {
                     self.c.asm.mov_mr(Mem::rip(&label), Reg::Rax);
                 }
             }
+            return Ok(());
+        }
+        if g.ty.is_fixed_int() {
+            let label = g.label.clone();
+            let ty = g.ty.clone();
+            self.load_typed_rax(Mem::rip(&label), &ty);
+            self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
+            self.push_reg(Reg::Rcx, span)?;
+            let vt = self.compile_expr(value)?;
+            if !(vt == ty || (vt == Type::Int && Self::literal_fits_fixed(value, &ty))) {
+                return Err(self.c.err(
+                    value.span(),
+                    &format!("expected {} but got {}", ty.name(), vt.name()),
+                ));
+            }
+            self.c.asm.mov_rr(Reg::R8, Reg::Rax);
+            self.pop_reg(Reg::Rcx, span)?;
+            let unsigned = ty.is_unsigned_fixed();
+            match op {
+                AssignOp::Add => self.c.asm.add_rr(Reg::Rcx, Reg::R8),
+                AssignOp::Sub => self.c.asm.sub_rr(Reg::Rcx, Reg::R8),
+                AssignOp::Mul => self.c.asm.imul_rr(Reg::Rcx, Reg::R8),
+                AssignOp::BitAnd => self.c.asm.and_rr(Reg::Rcx, Reg::R8),
+                AssignOp::BitOr => self.c.asm.or_rr(Reg::Rcx, Reg::R8),
+                AssignOp::BitXor => self.c.asm.xor_rr(Reg::Rcx, Reg::R8),
+                _ => {
+                    return Err(self.c
+                        .err(span, "compound assignment is not supported for this type"))
+                }
+            }
+            let _ = unsigned;
+            self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
+            self.canonicalize_fixed(&ty);
+            self.store_typed(Mem::rip(&label), &ty);
             return Ok(());
         }
         if g.ty.is_ptr() {

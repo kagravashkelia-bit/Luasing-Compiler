@@ -1,0 +1,5 @@
+foreign task f(x: u8) -> integer
+
+task main()
+    say(f(1))
+end

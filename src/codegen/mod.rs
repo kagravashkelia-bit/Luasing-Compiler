@@ -637,6 +637,21 @@ fn emit_global_field(
             c.asm.lea(Reg::R10, Mem::rip(label));
             c.asm.mov_mr(Mem::base(Reg::R10, off as i32), Reg::R11);
         }
+        (
+            Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32 | Type::I64
+            | Type::U64,
+            GlobalInit::Integer(v),
+        ) => {
+            c.asm.mov_ri(Reg::R11, *v);
+            c.asm.lea(Reg::R10, Mem::rip(label));
+            let mem = Mem::base(Reg::R10, off as i32);
+            match ty {
+                Type::I8 | Type::U8 => c.asm.mov_mr_byte(mem, Reg::R11),
+                Type::I16 | Type::U16 => c.asm.mov_mem16_reg(mem, Reg::R11),
+                Type::I32 | Type::U32 => c.asm.mov_mr32(mem, Reg::R11),
+                _ => c.asm.mov_mr(mem, Reg::R11),
+            }
+        }
         (Type::Bool, GlobalInit::Boolean(b)) => {
             c.asm.lea(Reg::R10, Mem::rip(label));
             if *b {
@@ -727,6 +742,19 @@ fn emit_global_init(c: &mut Compiler) -> Result<(), String> {
             (Type::Int, GlobalInit::Integer(v)) => {
                 c.asm.mov_ri(Reg::R11, *v);
                 c.asm.mov_mr(Mem::rip(&label), Reg::R11);
+            }
+            (
+                Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32 | Type::I64
+                | Type::U64,
+                GlobalInit::Integer(v),
+            ) => {
+                c.asm.mov_ri(Reg::R11, *v);
+                match &g.ty {
+                    Type::I8 | Type::U8 => c.asm.mov_mr_byte(Mem::rip(&label), Reg::R11),
+                    Type::I16 | Type::U16 => c.asm.mov_mem16_reg(Mem::rip(&label), Reg::R11),
+                    Type::I32 | Type::U32 => c.asm.mov_mr32(Mem::rip(&label), Reg::R11),
+                    _ => c.asm.mov_mr(Mem::rip(&label), Reg::R11),
+                }
             }
             (Type::Bool, GlobalInit::Boolean(b)) => {
                 c.asm.mov_mem8_imm(Mem::rip(&label), if *b { 1 } else { 0 });

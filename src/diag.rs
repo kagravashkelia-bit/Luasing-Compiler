@@ -706,6 +706,20 @@ fn suggest_fix(source: &str, start: usize, end: usize, message: &str) -> Option<
                 .to_string(),
         );
     }
+    if lower.contains("does not fit in ") {
+        return Some(
+            "pick a value inside the type's range, or cast explicitly with `as` when truncation is intended"
+                .to_string(),
+        );
+    }
+    if lower.contains("fixed-width integer cannot cross the c abi v1 boundary") {
+        return Some("cast it at the boundary: `x as integer` going out, `value as u8` coming in".to_string());
+    }
+    if lower.contains("cast explicitly (as ") {
+        return Some(
+            "fixed-width arithmetic needs the same type on both sides; cast the other operand".to_string(),
+        );
+    }
     if lower.contains("cannot cross the c abi boundary by value") {
         return Some(
             "pass a `pointer` plus an explicit length (or `pointer[Record]`) instead".to_string(),

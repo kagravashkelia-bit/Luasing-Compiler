@@ -1,0 +1,4 @@
+task main()
+    make x: u8 = -1
+    say(x)
+end
