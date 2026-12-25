@@ -15,12 +15,28 @@
           <File Id="LsgiExe" Name="lsgc.exe" Source="$(var.AssetPath)" KeyPath="yes"/>
           <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]"
                        Permanent="no" Part="last" Action="set" System="yes"/>
+          <RemoveFolder Id="RemoveInstallFolder" On="uninstall"/>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="LuasingMenuFolder" Name="Luasing">
+        <Component Id="UninstallShortcut" Guid="c5d7e9f1-2a3b-4c6d-8e9f-1a2b3c4d5e6f">
+          <Shortcut Id="UninstallShortcut" Name="Desinstalar Luasing"
+                    Description="Desinstala Luasing Compiler y elimina su entrada del PATH"
+                    Target="[SystemFolder]msiexec.exe" Arguments="/x [ProductCode]"
+                    WorkingDirectory="INSTALLFOLDER" Icon="Luasing.ico"/>
+          <RemoveFolder Id="RemoveLuasingMenuFolder" On="uninstall"/>
+          <RegistryValue Root="HKLM" Key="Software\Luasing\Compiler"
+                         Name="UninstallShortcut" Type="integer" Value="1" KeyPath="yes"/>
         </Component>
       </Directory>
     </StandardDirectory>
 
     <Feature Id="ProductFeature" Title="Luasing" Level="1">
       <ComponentRef Id="LsgiExe"/>
+      <ComponentRef Id="UninstallShortcut"/>
     </Feature>
 
     <ui:WixUI Id="WixUI_Minimal"/>
@@ -31,7 +47,7 @@
     <!-- The build passes the version and binary path; the installer shows
          success/version/PATH/uninstall guidance on the final page. -->
     <CustomAction Id="SetExitText" Property="WIXUI_EXITDIALOGOPTIONALTEXT"
-                  Value="Instalación completada correctamente. Versión [ProductVersion]. Luasing se añadió al PATH del sistema. Para desinstalar: Configuración &gt; Aplicaciones &gt; Luasing Compiler &gt; Desinstalar."/>
+                  Value="Instalación completada correctamente. Versión [ProductVersion]. Luasing se añadió al PATH del sistema. Para desinstalar y quitar todo lo instalado: Inicio &gt; Luasing &gt; Desinstalar Luasing, o Configuración &gt; Aplicaciones &gt; Luasing Compiler &gt; Desinstalar."/>
     <InstallUISequence>
       <Custom Action="SetExitText" After="FindRelatedProducts" Condition="NOT Installed"/>
     </InstallUISequence>

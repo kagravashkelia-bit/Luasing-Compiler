@@ -142,8 +142,10 @@ The Windows MSI runs a branded setup wizard with a progress page. Its final page
 confirms that the installation succeeded, shows the installed version and that
 `Luasing` was added to the system `PATH`, and explains how to uninstall. After
 installation, open a new terminal and run `lsgc --version` to confirm the
-version. To uninstall later, use **Settings > Apps > Installed apps > Luasing
-Compiler > Uninstall** (or "Apps & features" on older Windows versions).
+version. The MSI also installs a **Start menu > Luasing > Desinstalar Luasing**
+shortcut that removes the program, its folder and its `PATH` entry. Alternatively,
+use **Settings > Apps > Installed apps > Luasing Compiler > Uninstall** (or "Apps
+& features" on older Windows versions).
 
 Every binary asset is the `lsgc` compiler. It runs natively on the platform named in
 the table and emits x86-64 output for the `win-x64`, `linux-x64` and
