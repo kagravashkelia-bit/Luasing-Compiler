@@ -346,6 +346,11 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             let total = self.reserve_outgoing(args.len(), 0);
             for (i, a) in args.iter().enumerate() {
                 let declared = &f.params[i].ty;
+                if f.params[i].mutable {
+                    self.compile_out_arg(a, declared, i)?;
+                    self.store_arg(i);
+                    continue;
+                }
                 let t = if matches!(declared, Type::Fn(_, _)) {
                     self.compile_boundary_callback(declared, a)?
                 } else {
@@ -372,7 +377,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 }
             }
             for (i, p) in f.params.iter().enumerate().take(4) {
-                if p.ty == Type::Real {
+                if !p.mutable && p.ty == Type::Real {
                     self.c
                         .asm
                         .movsd_xmm_mem(i as u8, Mem::base(Reg::Rsp, arg_slot(i)));
@@ -391,6 +396,19 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.c.asm.call_label(&fname);
             }
             self.release_outgoing(total);
+            for i in 0..args.len() {
+                if !f.params[i].mutable {
+                    continue;
+                }
+                if let Expr::Var(name, _) = &args[i] {
+                    if let Some(var) = self.lookup(name) {
+                        if let (Some(r), false) = (var.reg, var.param_out) {
+                            let off = -(var.offset as i32);
+                            self.c.asm.mov_rm(r, Mem::base(Reg::Rbp, off));
+                        }
+                    }
+                }
+            }
             if f.ret == Type::Bool {
                 self.c.asm.movzx_eax_al();
                 self.c.asm.test_rr(Reg::Rax, Reg::Rax);
@@ -810,7 +828,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let mut x = 0usize;
         let mut st = 0usize;
         for p in &f.params {
-            if p.ty == Type::Real {
+            if !p.mutable && p.ty == Type::Real {
                 if x < 8 {
                     classes.push((1, x));
                     x += 1;
@@ -841,6 +859,12 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.outgoing += total / 8;
         for (i, a) in args.iter().enumerate() {
             let declared = &f.params[i].ty;
+            if f.params[i].mutable {
+                self.compile_out_arg(a, declared, i)?;
+                let off = (temp_base + 8 * i) as i32;
+                self.c.asm.mov_mr(Mem::base(Reg::Rsp, off), Reg::Rax);
+                continue;
+            }
             let t = if matches!(declared, Type::Fn(_, _)) {
                 self.compile_boundary_callback(declared, a)?
             } else {
@@ -882,9 +906,28 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 _ => {}
             }
         }
-        self.c.asm.call_label(&f.name);
+        if let Some(lib) = f.dll.as_ref() {
+            let lib_base = lib.rsplit(['/', '\\']).next().unwrap_or(lib);
+            let got = crate::pe::iat_label(lib_base, &f.name);
+            self.c.asm.call_import(&got);
+        } else {
+            self.c.asm.call_label(&f.name);
+        }
         self.c.asm.add_rsp(total as i32);
         self.outgoing -= total / 8;
+        for i in 0..args.len() {
+            if !f.params[i].mutable {
+                continue;
+            }
+            if let Expr::Var(name, _) = &args[i] {
+                if let Some(var) = self.lookup(name) {
+                    if let (Some(r), false) = (var.reg, var.param_out) {
+                        let off = -(var.offset as i32);
+                        self.c.asm.mov_rm(r, Mem::base(Reg::Rbp, off));
+                    }
+                }
+            }
+        }
         if f.ret == Type::Bool {
             self.c.asm.movzx_eax_al();
             self.c.asm.test_rr(Reg::Rax, Reg::Rax);

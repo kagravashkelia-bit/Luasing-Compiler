@@ -1,0 +1,7 @@
+# Linux dynamic import: resolved by the dynamic loader through a GOT slot.
+foreign "libc.so.6" task strlen(s: text) -> integer
+
+task main()
+    say(strlen("hello"))
+    say(strlen(""))
+end

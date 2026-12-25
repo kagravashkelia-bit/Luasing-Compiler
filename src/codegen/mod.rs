@@ -53,6 +53,7 @@ fn count_pinnable_scalars(f: &Function) -> usize {
                     }
                 }
                 Stmt::While { body, .. } | Stmt::Loop { body, .. } => count_block(body, n),
+                Stmt::Unsafe { body, .. } => count_block(body, n),
                 Stmt::Match {
                     arms, else_block, ..
                 } => {
@@ -275,11 +276,54 @@ fn compile_inner(
             foreign_undef.push(f.name.clone());
             continue;
         }
+        if target == Target::WinX64
+            && f.dll.is_some()
+            && f.params.iter().any(|p| p.mutable)
+        {
+            return Err(format_error(
+                source,
+                f.span,
+                "'mut' is not supported on foreign \"dll\" tasks; declare a pointer parameter instead",
+            ));
+        }
+        if target == Target::LinuxX64 {
+            if let Some(lib) = &f.dll {
+                if object {
+                    return Err(format_error(
+                        source,
+                        f.span,
+                        &format!(
+                            "linux-x64 object mode cannot embed the dynamic import \"{lib}\": declare a plain `foreign task` and link the object with `-l` or `-Wl` flags"
+                        ),
+                    ));
+                }
+                if !crate::parser::is_linux_shared_library(lib) {
+                    return Err(format_error(
+                        source,
+                        f.span,
+                        &format!(
+                            "foreign \"{lib}\" is not a linux-x64 shared library: use a name ending in .so (for example \"libc.so.6\")"
+                        ),
+                    ));
+                }
+                foreigns.insert(f.name.clone(), f.clone());
+                foreign_imports
+                    .entry(lib.clone())
+                    .or_default()
+                    .insert(f.name.clone());
+                continue;
+            }
+            return Err(format_error(
+                source,
+                f.span,
+                "`foreign task` without a library resolves through the system linker; it is only valid in object mode for linux-x64",
+            ));
+        }
         if target != Target::WinX64 {
             return Err(format_error(
                 source,
                 f.span,
-                "foreign tasks are only available on the win-x64 target",
+                "foreign library imports are only available on win-x64 (DLL) and linux-x64 (.so); this target has no dynamic loader",
             ));
         }
         let Some(dll) = f.dll.as_ref() else {
@@ -499,7 +543,32 @@ fn compile_inner(
         .label_offset("__entry")
         .ok_or_else(|| "internal error: missing entry point".to_string())?;
     let image = match target {
-        Target::LinuxX64 => elf::build(c.asm, c.data, target.name(), entry)?,
+        Target::LinuxX64 => {
+            if imports.is_empty() {
+                elf::build(c.asm, c.data, target.name(), entry)?
+            } else {
+                // Each imported function gets a GOT slot; the dynamic
+                // relocations fill those slots before the entry point runs.
+                let libraries: Vec<String> = imports.keys().cloned().collect();
+                let mut dynamic_imports: Vec<(String, String)> = Vec::new();
+                for (lib, funcs) in &imports {
+                    let lib_base = lib.rsplit(['/', '\\']).next().unwrap_or(lib);
+                    for func in funcs {
+                        let got = crate::pe::iat_label(lib_base, func);
+                        c.data.add_data(&got, &[0u8; 8], 8)?;
+                        dynamic_imports.push((func.clone(), got));
+                    }
+                }
+                elf::build_dynamic(
+                    c.asm,
+                    c.data,
+                    target.name(),
+                    entry,
+                    &dynamic_imports,
+                    &libraries,
+                )?
+            }
+        }
         Target::WinX64 | Target::UefiX64 => pe::build(c.asm, c.data, imports, target, entry)?,
         Target::BaremetalX64 => unreachable!("baremetal-x64 is object mode only"),
     };
@@ -853,6 +922,7 @@ fn emit_global_init(c: &mut Compiler) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct LoopCtx {
     break_label: String,
     continue_label: String,
@@ -971,6 +1041,12 @@ fn compile_function_body(
     let mut fc = make_fc(c, sig, epilogue.clone(), is_main);
     fc.bind_params(&f.params, pins)?;
     fc.compile_block(&f.body)?;
+    // --triton can omit declarations in dead branches, so fewer variables may
+    // claim a pinned register than the prologue reserved. Pad with the unused
+    // tail of the reserved pool so the epilogue always restores the same set.
+    while fc.reg_vars.len() < pins {
+        fc.reg_vars.push(PINNED_POOL[fc.reg_vars.len()]);
+    }
     fc.finish(&f.body)?;
     let frame = frame_for(pins, fc.stack_used);
     Ok((
@@ -1002,6 +1078,9 @@ fn compile_function_final(
     let mut fc = make_fc(c, sig, epilogue, is_main);
     fc.bind_params(&f.params, pins)?;
     fc.compile_block(&f.body)?;
+    while fc.reg_vars.len() < pins {
+        fc.reg_vars.push(PINNED_POOL[fc.reg_vars.len()]);
+    }
     fc.finish(&f.body)?;
     debug_assert_eq!(frame_for(pins, fc.stack_used), frame_size);
     Ok(())
@@ -1076,6 +1155,7 @@ fn emit_function_prologue(c: &mut Compiler, pins: usize, frame_size: usize, sig:
 }
 /// Fold/range cache entries for one name, saved when a variable of that
 /// name is declared in a nested scope and restored when the scope ends.
+#[derive(Clone)]
 struct CacheSave {
     name: String,
     literal: Option<i64>,
@@ -1466,6 +1546,7 @@ fn collect_calls_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             collect_calls_block(body, out);
         }
         Stmt::Loop { body, .. } => collect_calls_block(body, out),
+        Stmt::Unsafe { body, .. } => collect_calls_block(body, out),
         Stmt::Match {
             value,
             arms,
@@ -1543,6 +1624,7 @@ fn block_guarantees_return(block: &Block) -> bool {
 fn stmt_guarantees_return(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Return { .. } => true,
+        Stmt::Unsafe { body, .. } => block_guarantees_return(body),
         Stmt::If {
             then_block,
             else_block: Some(eb),

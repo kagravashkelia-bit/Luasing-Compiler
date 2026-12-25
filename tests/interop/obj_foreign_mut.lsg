@@ -1,0 +1,16 @@
+# AB03: plain foreign tasks accept `mut` parameters and pass them as out
+# pointers. Calls are resolved by the system linker.
+foreign task c_inc(mut x: integer) -> nothing
+foreign task c_double(mut x: real) -> nothing
+
+export task call_mut_integer() -> integer
+    make v: integer = 41
+    c_inc(v)
+    give v
+end
+
+export task call_mut_real() -> real
+    make r: real = 2.0
+    c_double(r)
+    give r
+end

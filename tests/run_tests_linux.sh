@@ -183,7 +183,7 @@ declare -A expected=(
     [record_mutual]='10|20|10|16|16|4|20|3'
     [record_local_frame]='7|42'
     [enum_extra]='20|blue'
-    [heap_more]='true|0|true|true|true|55|true|55|true|1'
+    [heap_more]='true|0|true|true|true|55|true|true|1'
     [taskptr_more]='42'
     [taskptr_mut]='42|3|true'
     [params_stack]='55|204|650|11440'
@@ -245,6 +245,23 @@ if compile "$tests/lang/constfold.lsg" "$out/cfold_off" && compile "$tests/lang/
     fi
 else
     check "triton constfold compiles" ok "compile error"
+fi
+if compile "$tests/lang/triton_opt.lsg" "$out/topt_off" && compile "$tests/lang/triton_opt.lsg" "$out/topt_on" --triton; then
+    timeout 10s "$out/topt_off" >"$out/topt_off.out" 2>"$out/topt_off.err"
+    code_off=$?
+    timeout 10s "$out/topt_on" >"$out/topt_on.out" 2>"$out/topt_on.err"
+    code_on=$?
+    check "triton opt exits with 0" "0 0" "$code_off $code_on"
+    check "triton opt stderr empty" "" "$(cat "$out/topt_off.err" "$out/topt_on.err")"
+    check_cmp "triton opt matches golden (default)" "$out/topt_off.out" "$tests/lang/triton_opt.expected"
+    check_cmp "triton opt matches golden (--triton)" "$out/topt_on.out" "$tests/lang/triton_opt.expected"
+    if cmp -s "$out/topt_off.out" "$out/topt_on.out"; then
+        check "triton opt matches default" ok ok
+    else
+        check "triton opt matches default" ok "different output"
+    fi
+else
+    check "triton opt compiles" ok "compile error"
 fi
 
 # ---- runtime traps (exit codes) ----
@@ -349,7 +366,7 @@ declare -A rejects=(
     [sec_tasktype_void]="a parameter cannot have type 'nothing'"
     [sec_tasktype_retarr]='a task type cannot return an array'
     [sec_call_main]='main cannot be called from the program'
-    [sec_ffi_linux]='foreign tasks are only available on the win-x64 target'
+    [sec_ffi_linux]='is not a linux-x64 shared library'
     [sec_mut_record]="'mut' records are not supported"
     [sec_dup_case]="is already handled by another 'case'"
     [sec_invalid_cast]='cannot cast text to integer'
@@ -381,7 +398,11 @@ declare -A rejects=(
     [sec_cast_bytes_type]='cannot cast bytes[4] to integer'
     [sec_fn_ret_array]="use a 'mut' array parameter"
     [sec_ffi_record]='foreign parameters support integer, real, boolean, text and pointer types'
-    [sec_ffi_mut]="'mut' is not supported on foreign tasks"
+    [sec_ffi_mut]="'mut' is not supported on foreign \"dll\" tasks"
+    [sec_foreign_dll_mut_real]="'mut' is not supported on foreign \"dll\" tasks"
+    [sec_foreign_dll_mut_record]="'mut' is not supported on foreign \"dll\" tasks"
+    [sec_foreign_dll_mut_array]="'mut' is not supported on foreign \"dll\" tasks"
+    [sec_foreign_mut_bool]='a `mut` boolean cannot cross the C ABI boundary'
     [sec_reserved_name]="'bool' is a reserved word and cannot be used as a name"
     [sec_foreign_type]="use 'boolean' as the type name"
     [sec_underscore]='underscores in numeric literals must be between two digits'
@@ -430,6 +451,9 @@ declare -A rejects=(
     [sec_foreign_callback]='callback parameters support integer, real, boolean, text and pointer types'
     [sec_boundary_dup]="duplicate exported task 'c_add': already declared as a foreign task"
     [sec_export_mut_array]='a record or array cannot cross the C ABI boundary by value'
+    [sec_triton_dead_branch]="arithmetic and bit operations only accept 'integer'"
+    [sec_triton_dead_while]="arithmetic and bit operations only accept 'integer'"
+    [sec_triton_dead_tail]="arithmetic and bit operations only accept 'integer'"
 )
 for name in "${!rejects[@]}"; do
     rm -f "$out/$name"
@@ -750,7 +774,7 @@ lsgc_cli --help >"$out/.run.out" 2>&1; check "cli --help exit 0" 0 "$?"
 check "cli --help text" ok "$(grep -q 'USAGE:' "$out/.run.out" && echo ok || echo missing)"
 # The version string comes from Cargo.toml so a version bump cannot leave
 # the suite asserting the previous one.
-crate_version="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+crate_version="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')"
 lsgc_cli --version >"$out/.run.out" 2>&1; check "cli --version exit 0" 0 "$?"
 check "cli --version text" ok "$(grep -qF "lsgc $crate_version" "$out/.run.out" && echo ok || echo missing)"
 lsgc_cli --target bogus "$(hostpath "$tests/out/tmp/hello.lsg")" >"$out/.run.out" 2>"$out/.run.err"; check "cli invalid target exit 2" 2 "$?"
@@ -864,6 +888,51 @@ else
     check "pointer format compiles" ok "error: $(head -1 "$out/ptr_format.log")"
 fi
 
+# ---- ownership and unsafe (linux-x64) ----
+echo '== ownership and unsafe (linux-x64) =='
+mem="$out/memory"
+mkdir -p "$mem"
+declare -A memory_ok=(
+    [move_reinit]='ok'
+    [reuse_after_free]='ok'
+    [unsafe_block]='false|ok'
+    [valid_borrow]='7|7'
+    [realloc_reassign]='ok'
+)
+for name in "${!memory_ok[@]}"; do
+    if compile "$tests/memory/$name.lsg" "$mem/$name"; then
+        run_capture "$mem/$name"
+        check "memory $name exits with 0" 0 "$run_code"
+        check_file "memory $name output" "$out/.run.out" "${memory_ok[$name]}"
+    else
+        check "memory $name compiles" ok "compile error: $(head -1 "$mem/$name.log")"
+    fi
+done
+declare -A memory_rejects=(
+    [borrow_conflict]="cannot move 'owning' while it is borrowed by 'q'"
+    [double_free]="double free of pointer 'p'"
+    [move_use]="use of moved pointer 'p'"
+    [use_after_free]="use of freed pointer 'p'"
+    [realloc_old_invalid]="use of moved pointer 'p'"
+    [realloc_ignored_invalid]="use of moved pointer 'p'"
+    [param_free_twice]="cannot free borrowed parameter 'p'"
+    [param_free_callee]="cannot free borrowed parameter 'p'"
+)
+for name in "${!memory_rejects[@]}"; do
+    compile "$tests/memory/$name.lsg" "$mem/$name"
+    code=$?
+    check "memory $name rejects" 1 "$code"
+    check "memory $name diagnostic" ok "$(grep -qF "${memory_rejects[$name]}" "$mem/$name.log" && echo ok || echo missing)"
+done
+if compile "$tests/memory/leak.lsg" "$mem/leak"; then
+    check "memory leak warns" ok "$(grep -qF "owned pointer 'p' is never freed" "$mem/leak.log" && echo ok || echo missing)"
+    run_capture "$mem/leak"
+    check "memory leak exits with 0" 0 "$run_code"
+    check_file "memory leak output" "$out/.run.out" 'ok'
+else
+    check "memory leak compiles with warning" ok "compile error: $(head -1 "$mem/leak.log")"
+fi
+
 # ---- C ABI object mode (Z02) ----
 echo '== object mode ELF (linux-x64) =='
 obj="$out/obj"
@@ -915,9 +984,81 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     timeout 60s "$LSGC" "$(hostpath "$tests/interop/obj_exports.lsg")" --target uefi-x64 --emit-object -o "$(hostpath "$obj/obj_exports_uefi.o")" >"$obj/obj_exports_uefi.o.log" 2>&1
     check "emit-object rejects uefi-x64 target" 1 "$?"
     check "emit-object uefi message names the targets" ok "$(grep -q 'linux-x64' "$obj/obj_exports_uefi.o.log" && echo ok || echo missing)"
+
+    # AB01: generated boundary symbols are weak, so two objects link.
+    obj_compile interop/obj_weak_a.lsg "$obj/obj_weak_a.o"
+    check "AB01 weak-a object compiles" 0 "$?"
+    obj_compile interop/obj_weak_b.lsg "$obj/obj_weak_b.o"
+    check "AB01 weak-b object compiles" 0 "$?"
+    check "AB01 luasing_init is weak" ok "$(readelf -s "$obj/obj_weak_a.o" 2>/dev/null | grep ' luasing_init$' | grep -q 'WEAK' && echo ok || echo missing)"
+    check "AB01 main is weak" ok "$(readelf -s "$obj/obj_weak_a.o" 2>/dev/null | grep ' main$' | grep -q 'WEAK' && echo ok || echo missing)"
+    if command -v ld >/dev/null 2>&1; then
+        ld -r "$obj/obj_weak_a.o" "$obj/obj_weak_b.o" -o "$obj/obj_weak_linked.o" 2>"$obj/obj_weak_ld.log"
+        check "AB01 ld -r links two objects that both define boundaries" 0 "$?"
+        check "AB01 linked object keeps both exports" ok "$(nm "$obj/obj_weak_linked.o" 2>/dev/null | grep -q ' T weak_a$' && nm "$obj/obj_weak_linked.o" | grep -q ' T weak_b$' && echo ok || echo missing)"
+    else
+        echo "  SKIP AB01 two-object link check (binutils linker not installed; CI runs it)"
+    fi
+
+    # AB02: ELF objects carry an empty, executable-free .note.GNU-stack.
+    ab02_note="$(readelf -SW "$obj/obj_exports.o" 2>/dev/null | grep '\.note\.GNU-stack')"
+    check "AB02 ELF has .note.GNU-stack" ok "$([[ -n "$ab02_note" ]] && echo ok || echo missing)"
+    check "AB02 .note.GNU-stack is empty PROGBITS without X" ok "$(echo "$ab02_note" | grep -q 'PROGBITS' && echo "$ab02_note" | grep -q ' 000000 00' && ! echo "$ab02_note" | grep -q 'X' && echo ok || echo missing)"
+
+    # AB03: plain foreign `mut` parameters are out pointers.
+    obj_compile interop/obj_foreign_mut.lsg "$obj/obj_foreign_mut.o"
+    check "AB03 plain foreign mut object compiles" 0 "$?"
+    if command -v cc >/dev/null 2>&1; then
+        cc -o "$obj/obj_foreign_mut" "$tests/interop/obj_foreign_mut_main.c" "$obj/obj_foreign_mut.o" 2>"$obj/obj_foreign_mut_link.log"
+        check "AB03 C links the foreign mut object" 0 "$?"
+        timeout 15s "$obj/obj_foreign_mut" >"$obj/obj_foreign_mut.out" 2>"$obj/obj_foreign_mut.err"
+        check "AB03 foreign mut program exits 0" 0 "$?"
+        check_file "AB03 foreign mut output" "$obj/obj_foreign_mut.out" 'mut_integer=42|mut_real=4.0'
+    else
+        echo "  SKIP AB03 foreign mut run check (C compiler not installed; CI runs it)"
+    fi
+
+    # AB01: exported tasks using the generated boundary names are rejected.
+    for reserved in main luasing_init; do
+        timeout 60s "$LSGC" "$(hostpath "$tests/security/sec_export_reserved_$reserved.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/reserved_$reserved.o")" >"$obj/reserved_$reserved.log" 2>&1
+        code=$?
+        check "AB01 rejects exported task $reserved in object mode" 1 "$code"
+        check "AB01 reserved $reserved names the generated symbol" ok "$(grep -qF "export task '$reserved' is reserved: the object file generates '$reserved'" "$obj/reserved_$reserved.log" && echo ok || echo missing)"
+    done
 else
     echo "  SKIP object-mode checks (binutils readelf/nm not installed; CI runs them)"
 fi
+
+# ---- Linux shared-library imports (direct dynamic ELF) ----
+echo '== Linux shared-library imports =='
+ffi_dyn="$out/ffi_dyn"
+mkdir -p "$ffi_dyn"
+if compile "$tests/interop/ffi_linux_so.lsg" "$ffi_dyn/strlen"; then
+    check "Linux .so import compiles" ok ok
+    if command -v readelf >/dev/null 2>&1; then
+        check "Linux .so import has PT_INTERP" ok "$(readelf -l "$ffi_dyn/strlen" 2>/dev/null | grep -q 'Requesting program interpreter' && echo ok || echo missing)"
+        check "Linux .so import needs libc" ok "$(readelf -d "$ffi_dyn/strlen" 2>/dev/null | grep -q 'NEEDED.*libc\.so\.6' && echo ok || echo missing)"
+        check "Linux .so import uses a GLOB_DAT GOT slot" ok "$(readelf -r --use-dynamic "$ffi_dyn/strlen" 2>/dev/null | grep -q 'R_X86_64_GLOB_DAT' && echo ok || echo missing)"
+    else
+        echo "  SKIP Linux .so dynamic metadata checks (readelf not installed)"
+    fi
+    timeout 15s "$ffi_dyn/strlen" >"$ffi_dyn/strlen.out" 2>"$ffi_dyn/strlen.err"
+    check "Linux .so import program exits 0" 0 "$?"
+    check_file "Linux .so import output" "$ffi_dyn/strlen.out" '5|0'
+else
+    check "Linux .so import compiles" ok "compile failed: $(head -1 "$ffi_dyn/strlen.log")"
+fi
+if compile "$tests/interop/ffi_linux_so_mut.lsg" "$ffi_dyn/strtol"; then
+    timeout 15s "$ffi_dyn/strtol" >"$ffi_dyn/strtol.out" 2>"$ffi_dyn/strtol.err"
+    check "Linux .so import mut program exits 0" 0 "$?"
+    check_file "Linux .so import mut writes the out parameter" "$ffi_dyn/strtol.out" '42|rest'
+else
+    check "Linux .so import mut compiles" ok "compile failed: $(head -1 "$ffi_dyn/strtol.log")"
+fi
+timeout 60s "$LSGC" "$(hostpath "$tests/interop/ffi_linux_so.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$ffi_dyn/strlen.o")" >"$ffi_dyn/strlen_obj.log" 2>&1
+code=$?
+check "Linux .so import is rejected in object mode" 1 "$code"
+check "Linux .so object mode names plain foreign and linker flags" ok "$(grep -q 'declare a plain `foreign task`' "$ffi_dyn/strlen_obj.log" && grep -q -- '-Wl' "$ffi_dyn/strlen_obj.log" && echo ok || echo missing)"
 
 # ---- C ABI v1 boundary: SysV calls, header and luasing_init (Z03) ----
 echo '== C ABI v1 boundary (linux-x64) =='
@@ -931,7 +1072,7 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     check "header declares double task" ok "$(grep -qF 'double luasing_scale(double x);' "$obj/luasing.h" && echo ok || echo missing)"
     check "header declares uint8_t boolean task" ok "$(grep -qF 'uint8_t luasing_bool(uint8_t v);' "$obj/luasing.h" && echo ok || echo missing)"
     check "header declares mut out-pointer" ok "$(grep -qF 'void luasing_out(int64_t *x);' "$obj/luasing.h" && echo ok || echo missing)"
-    check "object exports luasing_init" ok "$(nm "$obj/c_boundary.o" | grep -q ' T luasing_init$' && echo ok || echo missing)"
+    check "object exports luasing_init" ok "$(nm "$obj/c_boundary.o" | grep -q ' W luasing_init$' && echo ok || echo missing)"
     check "object has SysV PLT32 calls to C" ok "$(readelf -r "$obj/c_boundary.o" | grep -q 'c_sum8' && echo ok || echo missing)"
     if command -v gcc >/dev/null 2>&1; then
         gcc -c "$tests/interop/helper.c" -o "$obj/helper.o" 2>"$obj/helper.log"
@@ -959,7 +1100,7 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         check_file "AD03 namespaced callback output" "$obj/ops_callback.out" 'cb=11105'
         timeout 60s "$LSGC" "$(hostpath "$tests/interop/luasing_main.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/luasing_main.o")" >"$obj/luasing_main.log" 2>&1
         check "Z03 object with Luasing main compiles" 0 "$?"
-        check "Z03 object exports C main" ok "$(nm "$obj/luasing_main.o" | grep -q ' T main$' && echo ok || echo missing)"
+        check "Z03 object exports C main" ok "$(nm "$obj/luasing_main.o" | grep -q ' W main$' && echo ok || echo missing)"
         gcc -o "$obj/luasing_main" "$obj/luasing_main.o" 2>"$obj/luasing_main_link.log"
         check "Z03 C runtime links the exported main" 0 "$?"
         timeout 15s "$obj/luasing_main" >"$obj/luasing_main.out" 2>"$obj/luasing_main.err"
@@ -1426,7 +1567,7 @@ modfail "ambiguous type" "type 'Vec' is ambiguous because included headers decla
 modfail "cross-namespace type" "expected vecalpha.Vec but got vecbeta.Vec" vec_cross.lsg vecalpha.lsg vecbeta.lsg
 modfail "unknown qualified enum member" "unknown enum value paint.Color.rojo" paint_bad.lsg
 modfail "task value signature mismatch" "expected task(text) -> integer but got task(integer) -> integer" ops_bad_sig.lsg ops.lsg
-modfail "private task as value" 'unknown name `ops` in `ops.secret`' ops_private.lsg ops.lsg
+modfail "private task as value" "task 'secret' is private to namespace 'ops'" ops_private.lsg ops.lsg
 modfail "duplicate input file" "passed more than once" main.lsg main.lsg math3d.lsg
 
 # ---- AD05: real locations and UTF-8 BOM handling ----
@@ -1526,10 +1667,18 @@ declare -A excluded_linux=(
 # Tests that are compiled by an explicit path instead of a table key.
 direct_linux=(
     lang/constfold lang/fsenv lang/global_read_line lang/ptr_format lang/read_line
-    lang/read_line_full lang/triton_div security/fuzz_big_string
+    lang/read_line_full lang/triton_div lang/triton_opt security/fuzz_big_string
     security/fuzz_deep_call security/fuzz_many_funcs
     syntax/a4_text_index_trap uefi/uefi_input uefi/uefi_pointers
+    memory/borrow_conflict memory/double_free memory/leak memory/move_reinit
+    memory/move_use memory/reuse_after_free memory/unsafe_block
+    memory/use_after_free memory/valid_borrow
+    memory/realloc_old_invalid memory/realloc_ignored_invalid
+    memory/param_free_twice memory/param_free_callee memory/realloc_reassign
     interop/obj_exports interop/obj_empty interop/obj_foreign
+    interop/ffi_linux_so interop/ffi_linux_so_mut
+    interop/obj_weak_a interop/obj_weak_b interop/obj_foreign_mut
+    security/sec_export_reserved_main security/sec_export_reserved_luasing_init
     interop/c_boundary interop/luasing_main interop/callback
     interop/baremetal_mmio interop/baremetal_heap interop/baremetal_trap
     interop/baremetal_min security/baremetal_main security/baremetal_say

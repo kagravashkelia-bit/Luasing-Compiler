@@ -19,6 +19,7 @@ pub mod modules;
 pub mod parser;
 pub mod pe;
 pub mod runtime;
+pub mod safety;
 pub mod stdlib;
 
 use std::path::{Path, PathBuf};
@@ -115,7 +116,10 @@ pub fn compile_source_with_warnings(
     let tokens = lexer::lex(source)?;
     let program = parser::parse(tokens, source)?;
     parser::check_direct_mode(&program, source, target)?;
-    codegen::compile_with_warnings(program, source, target, triton)
+    let safety_warnings = safety::check(&program, source)?;
+    let (image, mut warnings) = codegen::compile_with_warnings(program, source, target, triton)?;
+    warnings.extend(safety_warnings);
+    Ok((image, warnings))
 }
 
 /// Compile one source buffer into a relocatable object (`--emit-object`).
@@ -146,7 +150,10 @@ pub fn compile_object_source_with_warnings(
     }
     let tokens = lexer::lex(source)?;
     let program = parser::parse(tokens, source)?;
-    codegen::compile_object(program, source, target, triton)
+    let safety_warnings = safety::check(&program, source)?;
+    let (object, mut warnings) = codegen::compile_object(program, source, target, triton)?;
+    warnings.extend(safety_warnings);
+    Ok((object, warnings))
 }
 
 fn compile_paths_bytes(
@@ -158,10 +165,17 @@ fn compile_paths_bytes(
 ) -> Result<(Vec<u8>, Vec<String>), String> {
     let (program, source) = modules::prepare_with_include_paths(paths, include_paths)?;
     if object {
-        codegen::compile_object(program, &source, target, triton)
+        let safety_warnings = safety::check(&program, &source)?;
+        let (object, mut warnings) = codegen::compile_object(program, &source, target, triton)?;
+        warnings.extend(safety_warnings);
+        Ok((object, warnings))
     } else {
         parser::check_direct_mode(&program, &source, target)?;
-        codegen::compile_with_warnings(program, &source, target, triton)
+        let safety_warnings = safety::check(&program, &source)?;
+        let (image, mut warnings) =
+            codegen::compile_with_warnings(program, &source, target, triton)?;
+        warnings.extend(safety_warnings);
+        Ok((image, warnings))
     }
 }
 

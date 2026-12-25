@@ -403,6 +403,13 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    /// `unsafe ... end`: a block in which ownership diagnostics are emitted
+    /// only for effects that outlive the block. The ownership state is still
+    /// updated so code after the block sees the real state.
+    Unsafe {
+        body: Block,
+        span: Span,
+    },
     /// `match value` with `case` integer literal arms and an optional `else`.
     Match {
         value: Expr,

@@ -1,0 +1,5 @@
+task main()
+    while false
+        say("x" + 1)
+    end
+end

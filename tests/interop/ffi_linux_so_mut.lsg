@@ -1,0 +1,9 @@
+# A `mut` parameter on a Linux shared-library import is an out parameter.
+foreign "libc.so.6" task strtol(s: text, mut endptr: text, base: integer) -> integer
+
+task main()
+    make rest: text = ""
+    make value: integer = strtol("42rest", rest, 10)
+    say(value)
+    say(rest)
+end

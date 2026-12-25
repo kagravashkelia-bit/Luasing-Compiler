@@ -1,0 +1,4 @@
+task main()
+    make p: pointer = malloc(16)
+    say("ok")
+end

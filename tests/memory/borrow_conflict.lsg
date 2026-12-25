@@ -1,0 +1,6 @@
+task main()
+    make owning: pointer = malloc(16)
+    make q: pointer = &owning
+    make r: pointer = owning
+    free(r)
+end

@@ -15,6 +15,7 @@ use crate::pe::DataSection;
 const ELF_HEADER_SIZE: usize = 64;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
+const STB_WEAK: u8 = 2;
 const STT_NOTYPE: u8 = 0;
 const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
@@ -191,9 +192,16 @@ pub fn build_object(
             ));
         };
         let idx = syms.len() as u32;
+        // The generated C boundary entries are weak so every object file in
+        // a multi-object link can provide them without a duplicate definition.
+        let binding = if public == "luasing_init" || public == "main" {
+            STB_WEAK
+        } else {
+            STB_GLOBAL
+        };
         syms.push(Sym {
             name: strtab.intern(public),
-            info: (STB_GLOBAL << 4) | STT_FUNC,
+            info: (binding << 4) | STT_FUNC,
             other: 0,
             shndx: 1,
             value: *off as u64,
@@ -307,6 +315,7 @@ pub fn build_object(
         ".symtab",
         ".strtab",
         ".shstrtab",
+        ".note.GNU-stack",
     ];
     let name_offs: Vec<u32> = names.iter().map(|n| shstrtab.intern(n)).collect();
 
@@ -316,14 +325,14 @@ pub fn build_object(
     let bss_align = data.max_align(crate::pe::Section::Bss).max(8) as u64;
 
     let mut out: Vec<u8> = vec![0u8; ELF_HEADER_SIZE];
-    let mut sec_off = [0u64; 9];
-    let mut sec_size = [0u64; 9];
+    let mut sec_off = [0u64; 10];
+    let mut sec_size = [0u64; 10];
     let place = |out: &mut Vec<u8>,
                      idx: usize,
                      bytes: &[u8],
                      align: u64,
-                     off_arr: &mut [u64; 9],
-                     size_arr: &mut [u64; 9]| {
+                     off_arr: &mut [u64; 10],
+                     size_arr: &mut [u64; 10]| {
         while out.len() as u64 % align != 0 {
             out.push(0);
         }
@@ -341,6 +350,9 @@ pub fn build_object(
     place(&mut out, 6, &symtab, 8, &mut sec_off, &mut sec_size);
     place(&mut out, 7, &strtab.bytes, 1, &mut sec_off, &mut sec_size);
     place(&mut out, 8, &shstrtab.bytes, 1, &mut sec_off, &mut sec_size);
+    // An empty, non-executable stack note keeps linkers from marking the
+    // whole output executable-stack because of this object.
+    place(&mut out, 9, &[], 1, &mut sec_off, &mut sec_size);
     while out.len() % 8 != 0 {
         out.push(0);
     }
@@ -363,7 +375,7 @@ pub fn build_object(
     put_u16(&mut out, 54, 0); // e_phentsize
     put_u16(&mut out, 56, 0); // e_phnum
     put_u16(&mut out, 58, 64); // e_shentsize
-    put_u16(&mut out, 60, 9); // e_shnum
+    put_u16(&mut out, 60, 10); // e_shnum
     put_u16(&mut out, 62, 8); // e_shstrndx
 
     let shdr = |out: &mut Vec<u8>,
@@ -405,5 +417,7 @@ pub fn build_object(
     shdr(&mut out, name_offs[6], 3, 0, sec_off[7], sec_size[7], 0, 0, 1, 0);
     // 8: .shstrtab
     shdr(&mut out, name_offs[7], 3, 0, sec_off[8], sec_size[8], 0, 0, 1, 0);
+    // 9: .note.GNU-stack (PROGBITS, no ALLOC and no EXECINSTR, empty)
+    shdr(&mut out, name_offs[8], 1, 0, sec_off[9], sec_size[9], 0, 0, 1, 0);
     Ok(out)
 }

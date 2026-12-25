@@ -1,0 +1,8 @@
+# AB01: a second object with its own generated boundary symbols.
+export task weak_b() -> integer
+    give 22
+end
+
+task main() -> integer
+    give weak_b()
+end

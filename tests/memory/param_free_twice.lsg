@@ -1,0 +1,9 @@
+task release_twice(p: pointer)
+    free(p)
+    free(p)
+end
+
+task main()
+    make q: pointer = malloc(16)
+    release_twice(q)
+end

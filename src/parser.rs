@@ -245,6 +245,13 @@ fn c_boundary_type_error(ty: &Type) -> Option<&'static str> {
     }
 }
 
+/// A Linux dynamic import names a shared object, optionally with a version
+/// suffix (`libc.so.6`) or a path to an `.so` file.
+pub(crate) fn is_linux_shared_library(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    base.ends_with(".so") || base.contains(".so.")
+}
+
 /// Boundary declarations (`export task`, `foreign task` without a DLL) live
 /// in a relocatable object where an external linker resolves symbols. The
 /// direct mode writes a self-contained executable, so it rejects them with a
@@ -267,6 +274,18 @@ pub fn check_direct_mode(
         }
     }
     for f in &program.foreigns {
+        if let Some(lib) = &f.dll {
+            if target == "linux-x64" && !is_linux_shared_library(lib) {
+                return Err(crate::diag::format_error(
+                    source,
+                    f.span,
+                    &format!(
+                        "foreign \"{lib}\" is not a linux-x64 shared library: use a name ending in .so (for example \"libc.so.6\")"
+                    ),
+                ));
+            }
+            continue;
+        }
         if f.dll.is_none() {
             return Err(crate::diag::format_error(
                 source,
@@ -423,6 +442,7 @@ fn resolve_block_sizes(
                 resolve_block_sizes(body, records);
             }
             Stmt::Loop { body, .. } => resolve_block_sizes(body, records),
+            Stmt::Unsafe { body, .. } => resolve_block_sizes(body, records),
             Stmt::Match {
                 value,
                 arms,
@@ -1034,6 +1054,15 @@ impl<'a> Parser<'a> {
                 }
                 let mut f = self.function()?;
                 f.exported = true;
+                if f.name == "luasing_init" || f.name == "main" {
+                    return Err(self.err(
+                        f.span,
+                        &format!(
+                            "export task '{}' is reserved: the object file generates '{}' for the C boundary; rename the task",
+                            f.name, f.name
+                        ),
+                    ));
+                }
                 self.check_c_boundary(&f, estart)?;
                 self.register_top_name(&mut top_names, &f.name, DeclKind::Exported, f.span)?;
                 functions.push(f);
@@ -1654,8 +1683,17 @@ impl<'a> Parser<'a> {
         let mut seen_params = std::collections::HashSet::new();
         if !self.is(&TokenKind::RParen) {
             loop {
-                if self.eat(TokenKind::Mut) {
-                    return Err(self.err(self.peek().span, "'mut' is not supported on foreign tasks"));
+                let mut_span = self.peek().span;
+                let mutable = self.eat(TokenKind::Mut);
+                if mutable
+                    && dll
+                        .as_deref()
+                        .is_some_and(|name| !is_linux_shared_library(name))
+                {
+                    return Err(self.err(
+                        mut_span,
+                        "'mut' is not supported on foreign \"dll\" tasks; declare a pointer parameter instead",
+                    ));
                 }
                 let (pname, pspan) = self.take_ident("a parameter name")?;
                 if !seen_params.insert(pname.clone()) {
@@ -1678,6 +1716,12 @@ impl<'a> Parser<'a> {
                 }
                 if ty == Type::Void {
                     return Err(self.err(pspan, "a parameter cannot have type 'nothing'"));
+                }
+                if mutable && ty == Type::Bool {
+                    return Err(self.err(
+                        pspan,
+                        "a `mut` boolean cannot cross the C ABI boundary; use a `pointer` or an `integer` out-parameter",
+                    ));
                 }
                 if let Type::Fn(cb_params, cb_ret) = &ty {
                     for (ct, is_mut) in cb_params {
@@ -1714,7 +1758,7 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 }
-                params.push(Param { name: pname, ty, mutable: false, span: pspan });
+                params.push(Param { name: pname, ty, mutable, span: pspan });
                 if params.len() > MAX_PARAMS {
                     return Err(self.err(
                         pspan,
@@ -2743,6 +2787,19 @@ impl<'a> Parser<'a> {
                 start,
                 "the old 'of'/'all' syntax was removed; use 'bytes[N]' and 'zero'",
             ));
+        }
+
+        if self.is(&TokenKind::Unsafe) {
+            self.advance();
+            self.line_end("after 'unsafe'")?;
+            let body = self.block_until(&[TokenKind::End])?;
+            let end = self
+                .expect(TokenKind::End, "'end' to close the 'unsafe' block")?
+                .span;
+            return Ok(Stmt::Unsafe {
+                body,
+                span: start.join(end),
+            });
         }
 
         // The only declaration form is `type name = value`, optionally
@@ -4114,6 +4171,7 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::While => "'while'".into(),
         TokenKind::Repeat => "'repeat'".into(),
         TokenKind::Loop => "'repeat'".into(),
+        TokenKind::Unsafe => "'unsafe'".into(),
         TokenKind::For => "'for'".into(),
         TokenKind::In => "'in'".into(),
         TokenKind::Match => "'match'".into(),

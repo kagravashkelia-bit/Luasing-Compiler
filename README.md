@@ -12,7 +12,8 @@ objects for kernels with no OS underneath. In direct mode there is no LLVM,
 no external assembler, no linker and no runtime.
 
 The language has a compact, English-like syntax and low-level systems
-features: typed pointers, a heap allocator, records, unions, enums, aliases,
+features: typed pointers with lightweight ownership/borrow checking and
+`unsafe` blocks, a heap allocator, records, unions, enums, aliases,
 explicit casts, function pointers, mutable globals, Windows DLL imports,
 C ABI object interop, libraries with hand-written `.lsgh` headers and
 optional namespaces, and baremetal hardware access (volatile MMIO, port I/O,
@@ -32,6 +33,7 @@ interrupts) through the freestanding target.
 - [Constants and globals](#constants-and-globals)
 - [Pointers, casts and task pointers](#pointers-casts-and-task-pointers)
 - [Heap and memory](#heap-and-memory)
+- [Memory safety and unsafe blocks](#memory-safety-and-unsafe-blocks)
 - [Foreign tasks (FFI)](#foreign-tasks-ffi)
 - [Runtime traps](#runtime-traps)
 - [Builtins](#builtins)
@@ -40,21 +42,22 @@ interrupts) through the freestanding target.
 - [32-parameter ABI (0.4.0)](#32-parameter-abi-040)
 - [Fixed-width integers and packed records (AA02)](#fixed-width-integers-and-packed-records-aa02)
 - [C ABI v1 interop (0.5.0)](#c-abi-v1-interop-050)
+- [Release 0.6.0](#release-060)
 - [Limitations](#limitations)
 - [License](#license)
 
 ## Status
 
-Verified for Luasing 0.5.2:
+Verified for Luasing 0.6.0:
 
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 28 checks passed, 0 failed (27 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **801 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **868 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **663 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **718 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 661 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 716 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -159,12 +162,12 @@ running it:
 # Linux (in the directory with the downloaded assets)
 sha256sum -c SHA256SUMS.txt --ignore-missing
 chmod +x lsgc-*-linux-*
-./lsgc-0.5.2-linux-x86_64 --version
+./lsgc-0.6.0-linux-x86_64 --version
 ```
 
 ```powershell
 # Windows PowerShell: compare with the matching line of SHA256SUMS.txt
-Get-FileHash .\lsgc-0.5.2-windows-x86_64.exe -Algorithm SHA256
+Get-FileHash .\lsgc-0.6.0-windows-x86_64.exe -Algorithm SHA256
 ```
 
 ## Quick start
@@ -181,14 +184,14 @@ end
 With a downloaded release asset (Windows):
 
 ```powershell
-.\lsgc-0.5.2-windows-x86_64.exe hello.lsg -o hello.exe
+.\lsgc-0.6.0-windows-x86_64.exe hello.lsg -o hello.exe
 .\hello.exe
 ```
 
-Or on Linux (after `chmod +x lsgc-0.5.2-linux-x86_64`):
+Or on Linux (after `chmod +x lsgc-0.6.0-linux-x86_64`):
 
 ```bash
-./lsgc-0.5.2-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
+./lsgc-0.6.0-linux-x86_64 hello.lsg --target linux-x64 -o hello && ./hello
 ```
 
 Or build from source (Rust 1.100.1, the toolchain CI and releases use):
@@ -216,12 +219,17 @@ Options:
 - `-o <path>` / `--output <path>`: output file path.
 - `--target <target>`: `win-x64`, `linux-x64`, `uefi-x64`, or `native`
   (defaults to the host).
-- `--triton`: enables extra optimizations (magic-number signed division and
-  remainder by constants); bounds checks are still preserved.
+- `--triton`: enables extra optimizations: constant branch and loop folding,
+  unreachable-tail pruning, integer identities, magic-number signed division
+  and remainder by constants, and fixed-width division and remainder by powers
+  of two. Dead code is still type-checked, and index bounds checks are
+  preserved.
 - `--emit-object`: emit a relocatable object (`linux-x64` ELF `.o`, `win-x64`
   COFF `.obj`) instead of a self-contained executable. No `main` is required
   and `export task` / `foreign task` (no DLL) are allowed; the system linker
-  resolves the symbols. `uefi-x64` is rejected.
+  resolves the symbols. A named `foreign "lib.so"` import is direct-mode only:
+  object mode rejects it and asks for a plain `foreign task` plus `-l`/`-Wl`
+  linker flags. `uefi-x64` is rejected.
 - `--include-path <dir>`: add a directory searched for `include` headers after
   the including file's own directory. Repeatable; directories are tried in
   command-line order. `--include-path=<dir>` is also accepted.
@@ -273,7 +281,7 @@ CLI details:
 | Target | Format | Notes |
 |---|---|---|
 | `win-x64` | PE32+ console executable | Windows runtime APIs emitted by the compiler; filesystem/env/time builtins; Windows vault; foreign DLL tasks. |
-| `linux-x64` | Static ELF64 executable | Raw Linux syscalls, no libc; filesystem/env/time builtins; no foreign tasks. |
+| `linux-x64` | ELF64 executable | Raw Linux syscalls, no libc by default; filesystem/env/time builtins; static unless a `foreign "lib.so"` import requests a dynamic library. |
 | `uefi-x64` | PE32+ UEFI application | Entry point and console services emitted by the compiler; no filesystem/process/argument/env/random/clock/vault builtins; no foreign tasks. |
 | `baremetal-x64` (`baremetal`, `bare-metal`) | ELF64 relocatable object (`.o`) with `--emit-object` | Freestanding: no OS, no firmware, no console. Indexed in [docs/baremetal.md](docs/baremetal.md). **Breaking change:** before 0.6.0 `baremetal` and `bare-metal` were aliases of `uefi-x64`; they now select this freestanding target, and a direct executable is rejected with the `--emit-object` command. |
 
@@ -300,6 +308,9 @@ allowed pure builtins and the difference with `uefi-x64` are in
 - One statement per line.
 - Functions are declared with `task`, return with `give`.
 - Variables are declared with `make name: type = value`.
+- `unsafe` introduces a statement block that disables the ownership/borrow
+  diagnostics (see [Memory safety and unsafe blocks](#memory-safety-and-unsafe-blocks)).
+  It is a reserved word and exists only as a block statement, closed by `end`.
 - Conditionals use `when`, `otherwise`, and `otherwise when`.
 - Loops: `while cond`, `repeat` (infinite loop), and
   `for name in start..end` (exclusive upper bound).
@@ -313,8 +324,9 @@ allowed pure builtins and the difference with `uefi-x64` are in
   missing header reports every path it tried. Header identity is its canonical
   path, so reaching the same file through a relative path and an include path
   includes it once. Resolution does not depend on the compiler's working
-  directory. Diagnostics point at the header's own line and column. The
-  bundled `examples/baremetal/boot.lsgh` is a working header.
+  directory. Diagnostics point at the header's own line and column. On
+  Windows the reported path no longer carries the `\\?\` verbatim prefix.
+  The bundled `examples/baremetal/boot.lsgh` is a working header.
 - A header whose first declaration is `namespace name` is a module interface:
   it may contain types, constants, globals, `foreign task` and bodyless `task`
   declarations. Compile implementations and consumers together as separate
@@ -342,7 +354,7 @@ as `ñ` is an error). These words are reserved and cannot be used as names:
 - Current keywords: `task`, `foreign`, `record`, `union`, `enum`, `alias`,
   `make`, `mut`, `const`, `give`, `as`, `end`, `when`, `otherwise`, `while`,
   `repeat`, `for`, `in`, `match`, `case`, `break`, `continue`, `and`, `or`,
-  `not`, `true`, `false`, `null`, `zero`, `sizeof`, `integer`/`int`,
+  `not`, `unsafe`, `true`, `false`, `null`, `zero`, `sizeof`, `integer`/`int`,
   `real`/`float`/`double`, `boolean`, `text`, `bytes`, `pointer`, `nothing`.
 - Dead tokens: `is`, `equal`, `less`, `greater`, `than`, `of`, `all`.
 - Old keyword spellings and Spanish words (hinted only where the old word
@@ -699,6 +711,11 @@ arrays cannot be assigned as a whole (assign element by element).
 - `&x` takes the address of a variable, array element, field, global, or `*p`.
   Taking the address of a scalar forces it out of registers/fold caches so
   later pointer stores are visible.
+- Local pointer variables are tracked by the ownership/borrow checker
+  (ownership, moves, frees and live borrows are described under
+  [Memory safety and unsafe blocks](#memory-safety-and-unsafe-blocks)). Raw
+  `*p` reads/writes, indexing and casts remain allowed in safe code; `unsafe`
+  is not required for them in this version.
 - `*p` reads/writes the pointee; `p[i]` indexes without bounds checks.
   Supported writes: `*p = v`, `*p += v`, `p[i] = v`, `p[i] += v`; pointer
   variables support `p += n` and `p -= n`; struct pointer elements support
@@ -761,6 +778,9 @@ called with `f(args)`. Task-pointer parameters/returns follow the same
 on the stack); record parameters/returns are copied/materialized like normal
 task calls.
 
+Using a private task as a value is rejected with a diagnostic that says the
+task is private, not that its name is unknown.
+
 The `mut` flags of the parameters are part of the task-pointer type:
 `task(integer)` passes a value, while `task(mut integer)` passes the address
 of a variable and writes back through it, exactly like a direct call. A task
@@ -810,12 +830,72 @@ allocator is a bump pointer plus an address-sorted first-fit free list with
 splitting and coalescing. These builtins are available on all three targets.
 `realloc` keeps the same pointer when the new size fits in the existing block.
 
-Limits: null dereference/store traps 76; invalid/double `free` traps 77, and
-so does a corrupted or forged free-list link encountered by `malloc`,
-`calloc` or `realloc` (see the trap 77 note under [Builtins](#builtins)).
-Out-of-bounds pointer access and use-after-free are raw-pointer undefined
-behaviour (process fault), as in C. Stack arrays `bytes[N]`/`integer[N]` remain
-bounds-checked.
+Limits: the compile-time ownership/borrow checker (see
+[Memory safety and unsafe blocks](#memory-safety-and-unsafe-blocks)) rejects
+use of a moved pointer, use-after-free, double free, freeing/moving an owner
+with a live borrow, and overwriting an owned pointer without freeing it.
+Runtime guards still apply on raw paths: null dereference/store traps 76;
+invalid `free`, double `free`, and a corrupted or forged free-list link
+encountered by `malloc`, `calloc` or `realloc` trap 77 (see the trap 77 note
+under [Builtins](#builtins)). Raw pointer out-of-bounds access, and
+use-after-free or a forged header that the static checker or runtime guard
+cannot see, remain undefined behaviour (process fault), as in C. Stack arrays
+`bytes[N]`/`integer[N]` remain bounds-checked.
+
+## Memory safety and unsafe blocks
+
+Luasing has a lightweight, Rust-like ownership/borrow checker for local
+variables with pointer types. It runs in a single pass during compilation, so
+the added compile-time cost is negligible. It is deliberately not a full Rust
+borrow checker; its limits are listed at the end of this section.
+
+An `unsafe` statement block disables the ownership/borrow diagnostics for its
+statements. Blocks end with `end`, like every Luasing block, and `unsafe` is a
+reserved keyword available only as a block statement:
+
+```lsg
+unsafe
+    make p: pointer = malloc(8)
+    *p = 1
+    free(p)
+end
+```
+
+The checker works on locals with pointer types:
+
+- `malloc`, `calloc` and `realloc` results are **owning**. Assigning an owning
+  pointer **moves** it and marks the source moved; using a moved variable
+  afterwards is a compile error. Overwriting an owned variable without freeing
+  its previous value is an error.
+- `realloc(p, n)` **consumes** its source pointer as well as returning a new
+  owner. Using or freeing the old variable afterwards is a compile error unless
+  the result is assigned back first (`p = realloc(p, n)`).
+- `free` **consumes** its argument. Double free and use-after-free are compile
+  errors; the runtime still traps 77 for unsafe/raw paths. `free(null)` is
+  allowed. Pointer parameters are **borrowed** by the callee: freeing or
+  reallocating a parameter is a compile error (`cannot free borrowed parameter
+  'p'`, `cannot realloc borrowed parameter 'p'`).
+- `&x` **borrows** `x`. A pointer local derived from `&x` holds a live borrow;
+  moving or freeing `x` while that borrow is live is an error.
+- An `unsafe` block suppresses these diagnostics for the code it contains, but
+  it does **not** suppress runtime traps. It is an escape hatch, not a proof
+  that the code is free of memory bugs.
+- An owned pointer that leaves a task unfreed produces a **warning**, not an
+  error.
+
+Limitations, stated plainly:
+
+- Parameters are non-owning. Passing an owned pointer to a user task is
+  treated as a borrow, and the callee cannot free or realloc that borrowed
+  parameter; there is no interprocedural move analysis.
+- Raw pointer dereference, indexing and casts remain allowed in safe code: the
+  existing pointer type is raw, and Luasing has no Rust references or
+  lifetimes. `unsafe` is not required for raw pointer dereference in this
+  version.
+- Records and unions do not get drop glue and there are no destructors.
+- Globals and foreign boundaries are not tracked by the ownership checker.
+- Loops and branches use a conservative merge.
+- The checker is a lightweight pass, not a full Rust borrow checker.
 
 ## Foreign tasks (FFI)
 
@@ -833,9 +913,35 @@ task main()
 end
 ```
 
-- Supported foreign parameter/return types: `integer`, `boolean`, `text`,
-  pointer/task-pointer types, and `nothing`. `real`, records, arrays and `mut`
-  are rejected on foreign declarations.
+On `linux-x64`, the same declaration names a shared object (`.so` or a
+versioned name such as `libc.so.6`) and uses the SysV x64 calling convention.
+The compiler emits `PT_INTERP`, a `DT_NEEDED` entry, a `GLOB_DAT` relocation
+and a GOT slot for each imported function, then calls through the GOT:
+
+```lsg
+foreign "libc.so.6" task strlen(s: text) -> integer
+
+task main()
+    say(strlen("hello"))
+end
+```
+
+- Linux foreign parameter/return types support the same set, and `mut`
+  scalar parameters are accepted as out-pointers (for example `strtol`'s
+  `char **` end pointer).
+- A Linux import needs a name ending in `.so` or containing `.so.`. The
+  direct output is static when there are no library imports; it becomes a
+  dynamic ELF only when a named import is present.
+- In Linux object mode a named `.so` import cannot be embedded. Declare a
+  plain `foreign task` instead and let the system linker resolve it with
+  `-l` or `-Wl` flags.
+
+- Supported foreign parameter/return types: `integer`, `real`, `boolean`,
+  `text`, pointer/task-pointer types, and `nothing`. Records, arrays and `mut`
+  are rejected on Windows `foreign "dll" task` declarations. Linux `.so`
+  imports and plain object-mode `foreign task` declarations accept `mut`
+  scalars as out-pointers (see
+  [C ABI v1 boundary](#c-abi-v1-boundary-foreign-task-export-task)).
 - Foreign names are reserved from redefinition with tasks/globals/constants.
 - Calling a foreign task validates argument count/types and uses the exact
   Windows x64 ABI: the first four arguments in `rcx`, `rdx`, `r8`, `r9`, a
@@ -852,8 +958,9 @@ task main()
     say(CloseHandle(h))
 end
 ```
-- `foreign` is rejected at compile time on `linux-x64` and `uefi-x64` because
-  those outputs are static images without a system dynamic loader.
+- `foreign` library imports are still rejected on `uefi-x64` (no dynamic
+  loader), and a plain `foreign task` without a library needs object mode on
+  every target.
 
 ### C ABI v1 boundary (`foreign task`, `export task`)
 
@@ -866,9 +973,9 @@ to C, C++ and assembly; C++ only through `extern "C"`). Both declarations
 belong to the relocatable object mode: the direct executable mode keeps its
 self-contained output and rejects them with a diagnostic and a help line.
 The parser accepts both forms and rejects, with a diagnostic in both suites,
-direct-mode use, records/arrays by value, `mut` on foreign parameters,
-duplicate symbols and callback (task-pointer) parameters until the trampoline
-phase.
+direct-mode use, records/arrays by value, `mut` on `foreign "dll" task` on
+Windows, and duplicate symbols. `mut` scalars on plain object-mode
+`foreign task` declarations are accepted as out-pointers per ABI C v1.
 
 `--emit-object` writes a relocatable ELF64 (`ET_REL`) object for `linux-x64`
 with `.text`, `.rodata`, `.data` and `.bss`, a symbol table (exported tasks
@@ -877,6 +984,12 @@ undefined) and `.rela.text` relocations (`R_X86_64_PLT32` for calls,
 `R_X86_64_PC32` for RIP-relative data). No `main` is required in object mode,
 and an object without exports links with `ld -r` and `cc -shared`; the Linux
 suite checks all of this with `readelf`, `nm`, `ld` and `cc`.
+
+The generated `luasing_init` and generated C `main` are weak symbols in the
+object file, so two Luasing objects can be linked together. Declaring
+`export task luasing_init` or `export task main` is rejected with a clear
+diagnostic. Linux ELF objects also carry an empty `.note.GNU-stack` section,
+so a linked binary does not get an executable stack by default.
 
 On `win-x64`, `--emit-object` writes a COFF object with `.text`, `.rdata`,
 `.data` and `.bss`, a symbol table (exported tasks external, internal tasks
@@ -1534,18 +1647,55 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
   varargs, dynamic FFI (`.so`/PLT), C++ classes/exceptions across the
   boundary, threads and a custom linker.
 
+## Release 0.6.0
+
+This release adds the ownership/borrow checker with `unsafe` blocks, Linux
+`.so` imports through the GOT, stronger `--triton` folding and the AB fixes:
+
+- **Memory safety.** Local pointer ownership is tracked across allocation,
+  moves, borrows, `free` and `realloc`; use-after-free, double free, freeing a
+  borrowed owner and leaks are diagnosed. `unsafe ... end` is the explicit
+  escape hatch. Function pointer parameters are borrowed inputs and cannot be
+  freed by the callee. See
+  [Memory safety and unsafe blocks](#memory-safety-and-unsafe-blocks).
+- **Linux shared libraries.** On `linux-x64`, `foreign "libc.so.6" task ...`
+  emits a dynamic ELF with `PT_INTERP`, `DT_NEEDED`, a GOT and
+  `R_X86_64_GLOB_DAT` relocations; calls use the GOT and follow the SysV ABI,
+  including `mut` out-parameters. Object mode keeps plain `foreign task` for
+  resolution with `-l`/`-Wl`.
+- **`--triton`.** Constant branches and loops are folded, unreachable tails
+  are removed, integer identities and fixed-width power-of-two division or
+  remainder are simplified, and signed division uses magic numbers. Bounds
+  checks are preserved, and removed code is still type-checked.
+- **AB01–AB03.** `export task luasing_init` and `export task main` are
+  rejected; ELF objects carry `.note.GNU-stack`; `mut` is accepted on
+  object-mode `foreign task` and still rejected on Windows DLL imports.
+- **Diagnostics.** `.lsgh` paths no longer show the Windows `\\?\` prefix, and
+  a private task used as a value is reported as private instead of unknown.
+
+See [Status](#status) for the verification counts and the
+[ABI document](docs/abi-c-v1.md) for the C boundary details.
+
 ## Limitations
 
 - Heap storage is a fixed `.bss` arena (64 MiB / 8 MiB UEFI); no OS-backed
   growth.
-- Raw pointer out-of-bounds access and use-after-free are undefined behaviour
-  (process fault), as raw pointers carry no bounds/lifetime metadata. Null
-  dereference traps 76; an invalid or double free, a corrupted block header,
-  or a free-list link that leaves the heap traps 77 (the link and the
+- Raw pointer out-of-bounds access is still undefined behaviour (process
+  fault), as raw pointers carry no bounds metadata. For tracked local
+  pointers, the compile-time ownership/borrow checker catches use-after-free,
+  double free, use of a moved pointer and freeing/moving a borrowed owner; an
+  `unsafe` block disables those diagnostics, and untracked paths remain
+  undefined, so use-after-free through unsafe/raw code is not guaranteed to be
+  diagnosed. Null dereference traps 76; an invalid `free`, a corrupted block
+  header, or a free-list link that leaves the heap traps 77 (the link and the
   capacity of each free block are checked in `free`, `malloc`/`calloc` and
   `realloc`; see the trap 77 note under
   [Builtins](#builtins) for what still cannot be detected without a side
-table).
+  table).
+- The ownership/borrow checker is a lightweight single-pass analysis over
+  local pointer variables, not a full Rust borrow checker; its limits are
+  listed under
+  [Memory safety and unsafe blocks](#memory-safety-and-unsafe-blocks).
 - The heap free list splits and coalesces adjacent blocks; total heap capacity
   is still the fixed `.bss` arena.
 - Records are copied into callee frames by value; very large records are limited

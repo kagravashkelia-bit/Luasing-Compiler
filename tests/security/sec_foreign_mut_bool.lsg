@@ -1,0 +1,1 @@
+foreign task f(mut x: boolean) -> nothing

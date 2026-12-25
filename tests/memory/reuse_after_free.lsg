@@ -1,0 +1,7 @@
+task main()
+    make p: pointer = malloc(16)
+    free(p)
+    p = malloc(24)
+    say("ok")
+    free(p)
+end

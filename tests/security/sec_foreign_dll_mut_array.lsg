@@ -1,0 +1,1 @@
+foreign "x.dll" task f(mut a: integer[4]) -> nothing

@@ -1,0 +1,103 @@
+# --triton constant-branch elimination, dead-tail pruning, arithmetic
+# identities, and fixed-width power-of-two division.
+task early() -> integer
+    give 42
+    say("unreachable return tail")
+end
+
+task main()
+    # Constant conditions select an arm at compile time.
+    when 2 + 2 == 4
+        say("then")
+    otherwise
+        say("bad then")
+    end
+    when 0 == 1
+        say("bad else")
+    otherwise
+        say("else")
+    end
+
+    # Constant loops: false never runs, true keeps break/continue working.
+    make n: integer = 0
+    while false
+        n = n + 1
+    end
+    say(n)
+    make i: integer = 0
+    while true
+        i = i + 1
+        when i == 3
+            break
+        end
+    end
+    say(i)
+    make j: integer = 0
+    while j < 4
+        j = j + 1
+        when j == 2
+            continue
+            say("unreachable continue tail")
+        end
+        when j == 3
+            break
+            say("unreachable break tail")
+        end
+    end
+    say(j)
+    say(early())
+
+    # Integer identities, including the minimum value (no false overflow).
+    make x: integer = -9223372036854775808
+    say(x + 0)
+    say(0 + x)
+    say(x - 0)
+    say(x * 1)
+    say(1 * x)
+    say(x * 0)
+    say(x / 1)
+    say(x % 1)
+    say(x | 0)
+    say(x ^ 0)
+    say(x & -1)
+    say(x << 0)
+    say(x >> 0)
+    make x2: integer = 17
+    say(0 | x2)
+    say(0 ^ x2)
+    say(-1 & x2)
+
+    # Index bounds checks must still precede the identity result.
+    make arr: integer[4] = zero
+    arr[0] = 5
+    make idx: integer = 0
+    say(arr[idx] * 1)
+
+    # Fixed-width power-of-two division/remainder.
+    make u: u16 = 65535
+    say(u / 4)
+    say(u % 16)
+    make u8v: u8 = 200
+    say(u8v / 8)
+    say(u8v % 8)
+    make s: i32 = -7
+    say(s / 2)
+    say(s % 2)
+    make n8: i8 = -128
+    say(n8 / 4)
+    say(n8 % 8)
+    make s64: i64 = -9223372036854775808
+    say(s64 / 4)
+    say(s64 % 8)
+    make u1: u32 = 4294967295
+    say(u1 / 1)
+    say(u1 % 1)
+    make s1: i16 = -32768
+    say(s1 / 1)
+    say(s1 % 1)
+
+    # A u64 remainder mask above i32 must use a register, not an imm32.
+    make u64v: u64 = 5000000000
+    say(u64v % 4294967296)
+    say(u64v / 4294967296)
+end

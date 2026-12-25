@@ -1,0 +1,1 @@
+foreign "x.dll" task f(mut x: real) -> nothing

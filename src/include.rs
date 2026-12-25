@@ -131,13 +131,18 @@ pub fn expand_file_with_aliases_and_paths(
     Ok((out, aliases))
 }
 
+fn display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+        .unwrap_or(raw.as_ref());
+    trimmed.to_string()
+}
+
 impl Expander {
     fn display(&self, path: &Path) -> String {
-        let shown = path
-            .strip_prefix(&self.root_dir)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let shown = display_path(path.strip_prefix(&self.root_dir).unwrap_or(path));
         if shown.is_empty() {
             "source.lsg".to_string()
         } else {
@@ -354,7 +359,7 @@ impl Expander {
             None => {
                 let tried = attempted
                     .iter()
-                    .map(|p| p.display().to_string())
+                    .map(|p| display_path(p))
                     .collect::<Vec<_>>()
                     .join(", ");
                 return Err(fail(format!(

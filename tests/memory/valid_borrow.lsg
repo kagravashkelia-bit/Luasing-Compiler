@@ -1,0 +1,6 @@
+task main()
+    make n: integer = 7
+    make p: pointer[integer] = &n
+    say(to_string(n))
+    say(to_string(*p))
+end

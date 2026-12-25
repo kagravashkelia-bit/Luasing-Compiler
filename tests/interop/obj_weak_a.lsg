@@ -1,0 +1,9 @@
+# AB01: this object and obj_weak_b.lsg both provide the generated
+# luasing_init and main boundary symbols. They must be weak so both link.
+export task weak_a() -> integer
+    give 11
+end
+
+task main() -> integer
+    give weak_a()
+end

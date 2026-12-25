@@ -1,0 +1,5 @@
+record R
+    x: integer
+end
+
+foreign "x.dll" task f(mut r: R) -> nothing

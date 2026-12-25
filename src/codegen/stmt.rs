@@ -1,10 +1,126 @@
 use super::*;
 
 impl<'a, 'b> FnCompiler<'a, 'b> {
+    /// Compile `f` against a throwaway assembler and restore every piece of
+    /// compiler state it may have changed. This lets --triton check the types
+    /// of code it proves unreachable without emitting it or leaking labels,
+    /// data, warnings, or fold caches into the real function.
+    fn validate_dead_code<F>(&mut self, f: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut Self) -> Result<(), String>,
+    {
+        let real_asm = std::mem::replace(&mut self.c.asm, Asm::new());
+        let real_data = std::mem::replace(&mut self.c.data, DataSection::new());
+        let real_label_count = self.c.label_count;
+        let real_strings = std::mem::take(&mut self.c.strings);
+        let real_string_count = self.c.string_count;
+        let real_used = std::mem::take(&mut self.c.used);
+        let real_traps = std::mem::take(&mut self.c.traps);
+        let real_warnings = std::mem::take(&mut self.c.warnings);
+        let real_warnings_seen = std::mem::take(&mut self.c.warnings_seen);
+        let real_extra_helpers = std::mem::take(&mut self.c.extra_helpers);
+        let real_callback_thunks = std::mem::take(&mut self.c.callback_thunks);
+        let real_callback_count = self.c.callback_count;
+        let real_const_arrays = std::mem::take(&mut self.c.const_arrays);
+        let real_foreign_imports = std::mem::take(&mut self.c.foreign_imports);
+
+        self.c.string_count = 0;
+        self.c.callback_count = 0;
+
+        let saved_stack_used = self.stack_used;
+        let saved_reg_vars = self.reg_vars.clone();
+        let saved_scopes = self.scopes.clone();
+        let saved_cache_saves = self.cache_saves.clone();
+        let saved_literal_lets = self.literal_lets.clone();
+        let saved_alias_lets = self.alias_lets.clone();
+        let saved_loops = self.loops.clone();
+        let saved_depth = self.depth;
+        let saved_outgoing = self.outgoing;
+        let saved_cur_span = self.cur_span;
+
+        let result = f(self);
+
+        self.c.asm = real_asm;
+        self.c.data = real_data;
+        self.c.label_count = real_label_count;
+        self.c.strings = real_strings;
+        self.c.string_count = real_string_count;
+        self.c.used = real_used;
+        self.c.traps = real_traps;
+        self.c.warnings = real_warnings;
+        self.c.warnings_seen = real_warnings_seen;
+        self.c.extra_helpers = real_extra_helpers;
+        self.c.callback_thunks = real_callback_thunks;
+        self.c.callback_count = real_callback_count;
+        self.c.const_arrays = real_const_arrays;
+        self.c.foreign_imports = real_foreign_imports;
+
+        self.stack_used = saved_stack_used;
+        self.reg_vars = saved_reg_vars;
+        self.scopes = saved_scopes;
+        self.cache_saves = saved_cache_saves;
+        self.literal_lets = saved_literal_lets;
+        self.alias_lets = saved_alias_lets;
+        self.loops = saved_loops;
+        self.depth = saved_depth;
+        self.outgoing = saved_outgoing;
+        self.cur_span = saved_cur_span;
+
+        result
+    }
+
+    /// Type-check an untaken branch without emitting it. `loop_scope` installs
+    /// a throwaway loop context so `break`/`continue` in a `while false` body
+    /// are validated against that loop rather than an enclosing one.
+    fn validate_dead_block(&mut self, block: &Block, loop_scope: bool) -> Result<(), String> {
+        self.validate_dead_code(|this| {
+            if !loop_scope {
+                return this.compile_block(block);
+            }
+            let break_label = this.c.next_label("dead_break");
+            let continue_label = this.c.next_label("dead_continue");
+            this.loops.push(LoopCtx {
+                break_label,
+                continue_label,
+            });
+            let result = this.compile_block(block);
+            this.loops.pop();
+            result
+        })
+    }
+
+    /// Validate statements pruned from a block after a terminator. They stay
+    /// in the same lexical scope, matching how a non-optimized compile would
+    /// check them.
+    fn validate_dead_statements(&mut self, statements: &[Stmt]) -> Result<(), String> {
+        self.validate_dead_code(|this| {
+            for stmt in statements {
+                this.compile_stmt(stmt)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn compile_block(&mut self, block: &Block) -> Result<(), String> {
         self.push_scope();
-        for stmt in &block.statements {
+        for i in 0..block.statements.len() {
+            let stmt = &block.statements[i];
             self.compile_stmt(stmt)?;
+            // --triton: statements after an unconditional exit can never run.
+            // The terminator itself has already been emitted; dropping the
+            // rest also drops any proven-dead traps in that tail. Check the
+            // tail's types first so unreachable invalid code is still rejected.
+            if self.c.triton
+                && matches!(
+                    stmt,
+                    Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_)
+                )
+            {
+                if i + 1 < block.statements.len() {
+                    self.validate_dead_statements(&block.statements[i + 1..])?;
+                }
+                break;
+            }
         }
         self.pop_scope();
         Ok(())
@@ -24,6 +140,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             | Stmt::While { span, .. }
             | Stmt::Loop { span, .. }
             | Stmt::Match { span, .. }
+            | Stmt::Unsafe { span, .. }
             | Stmt::Return { span, .. } => *span,
         };
         match stmt {
@@ -84,6 +201,25 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 else_block,
                 ..
             } => {
+                // --triton: a condition that folds to a compile-time boolean
+                // (and is therefore side-effect-free) selects its arm at
+                // compile time. The untaken arm is never emitted.
+                if self.c.triton && self.static_ty(cond) == Some(Type::Bool) {
+                    if let Some(k) = self.const_int_checked(cond) {
+                        if k != 0 {
+                            self.compile_block(then_block)?;
+                            if let Some(eb) = else_block {
+                                self.validate_dead_block(eb, false)?;
+                            }
+                        } else {
+                            if let Some(eb) = else_block {
+                                self.compile_block(eb)?;
+                            }
+                            self.validate_dead_block(then_block, false)?;
+                        }
+                        return Ok(());
+                    }
+                }
                 let else_label = self.c.next_label("else");
                 let end_label = self.c.next_label("endif");
                 // Branch directly on the comparison: no setcc/movzx/test detour
@@ -110,6 +246,29 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 Ok(())
             }
             Stmt::While { cond, body, .. } => {
+                // --triton: constant loop conditions. `while false` emits
+                // nothing; `while true` drops the test and relies on `break`
+                // for the only way out (the loop context is still installed,
+                // so `continue` and `break` keep their meaning).
+                if self.c.triton && self.static_ty(cond) == Some(Type::Bool) {
+                    if let Some(k) = self.const_int_checked(cond) {
+                        if k == 0 {
+                            return self.validate_dead_block(body, true);
+                        }
+                        let start = self.c.next_label("while");
+                        let end = self.c.next_label("endwhile");
+                        self.c.asm.label(&start);
+                        self.loops.push(LoopCtx {
+                            break_label: end.clone(),
+                            continue_label: start.clone(),
+                        });
+                        self.compile_block(body)?;
+                        self.loops.pop();
+                        self.c.asm.jmp_label(&start);
+                        self.c.asm.label(&end);
+                        return Ok(());
+                    }
+                }
                 let start = self.c.next_label("while");
                 let end = self.c.next_label("endwhile");
                 self.c.asm.label(&start);
@@ -214,6 +373,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 self.c.asm.jmp_label(&label);
                 Ok(())
             }
+            Stmt::Unsafe { body, .. } => self.compile_block(body),
             Stmt::Return { value, span } => {
                 if let Type::Struct(_, size) = self.sig.ret.clone() {
                     let expr = value

@@ -87,6 +87,10 @@ platform C ABI.
 - When the `.lsg` program has a `main` and is compiled to an object, the
   object exports a C-compatible `main` that calls `luasing_init()` and then
   the Luasing `main`.
+- In object files the generated `luasing_init` and the generated C `main` are
+  **weak** symbols, so two Luasing objects can be linked together without a
+  duplicate-symbol error. `export task luasing_init` and `export task main`
+  are reserved and rejected with a clear diagnostic.
 
 ## Callbacks
 
@@ -103,7 +107,8 @@ cannot take or return a task-pointer.
 
 - `linux-x64` object mode: implemented (System V AMD64): `foreign task` calls,
   exported SysV wrappers, `luasing_init()`, C-compatible `main` and
-  `--emit-header`.
+  `--emit-header`. ELF objects contain an empty `.note.GNU-stack` section, so
+  a linked binary does not get an executable stack by default.
 - `win-x64` object mode: implemented (Microsoft x64): COFF objects (symbols,
   `REL32` relocations), generated wrappers for `export task` (position-based
   `rcx/rdx/r8/r9` and `xmm0`–`xmm3`, 32-byte shadow space, stack from
@@ -117,13 +122,14 @@ cannot take or return a task-pointer.
 - Using `export task` or `foreign task` without a DLL in direct mode.
 - A record or an array by value in a boundary signature (including
   `mut a: bytes[N]` / `mut a: integer[N]`).
-- `mut` on a `foreign` parameter: the foreign side declares its own
-  pointer.
+- `mut` on a `foreign "dll" task` parameter on Windows: the DLL side declares
+  its own pointer. (Plain object-mode `foreign task` accepts `mut` scalars as
+  out-pointers; see the type mapping above.)
 - `mut` written where the language does not accept it (before the type, on
   a return type).
 - The same name declared as both `export task` and `foreign task`, or
-  duplicated in any other way.
-- A task-pointer parameter or return until the trampoline phase lands.
+  duplicated in any other way, including `export task luasing_init` and
+  `export task main`.
 - A `mut` boolean (`boolean` out-pointer): the C side passes a `uint8_t *`,
   while the internal out-parameter writes a machine word; use a `pointer` or
   an `integer` out-parameter instead.

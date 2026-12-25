@@ -25,6 +25,8 @@ const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
 const SYM_CLASS_EXTERNAL: u8 = 2;
 const SYM_CLASS_STATIC: u8 = 3;
+const SYM_CLASS_WEAK_EXTERNAL: u8 = 105;
+const IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY: u32 = 1;
 const SYM_TYPE_FUNC: u16 = 0x20;
 
 const SECT_TEXT: i16 = 1;
@@ -39,6 +41,10 @@ struct Sym {
     section: i16,
     ty: u16,
     class: u8,
+    /// For `IMAGE_SYM_CLASS_WEAK_EXTERNAL`: the logical symbol table index
+    /// of the default definition used when no other object provides the
+    /// symbol. A weak external entry carries one auxiliary record.
+    weak_default: Option<u32>,
 }
 
 fn put_u16(buf: &mut [u8], off: usize, v: u16) {
@@ -117,6 +123,23 @@ pub fn build_object(
     let mut text = code.code.clone();
     let text_len = text.len();
 
+    // A COFF weak external's default must be an external symbol for GNU ld to
+    // resolve references from other objects. Give each object's boundary
+    // default an object-specific name so two linked objects do not collide.
+    let mut weak_hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in &text {
+        weak_hash ^= *byte as u64;
+        weak_hash = weak_hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut hash_tags: Vec<(&str, &str)> = exported.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    hash_tags.sort();
+    for (public, label) in &hash_tags {
+        for byte in public.bytes().chain(label.bytes()) {
+            weak_hash ^= byte as u64;
+            weak_hash = weak_hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
     let mut text_labels: Vec<(String, usize)> = code
         .labels()
         .map(|(n, o)| (n.to_string(), o))
@@ -152,6 +175,7 @@ pub fn build_object(
             section: num,
             ty: 0,
             class: SYM_CLASS_STATIC,
+            weak_default: None,
         });
     }
     for (n, o) in &text_labels {
@@ -165,6 +189,7 @@ pub fn build_object(
             section: SECT_TEXT,
             ty: SYM_TYPE_FUNC,
             class: SYM_CLASS_STATIC,
+            weak_default: None,
         });
     }
     let mut data_sorted: Vec<(&String, &(i16, usize))> = data_labels.iter().collect();
@@ -177,6 +202,7 @@ pub fn build_object(
             section: *sec,
             ty: 0,
             class: SYM_CLASS_STATIC,
+            weak_default: None,
         });
     }
     let mut exported_sorted: Vec<&(String, String)> = exported.iter().collect();
@@ -187,6 +213,51 @@ pub fn build_object(
                 "internal error: exported task '{public}' has no code label '{label}'"
             ));
         };
+        if public == "luasing_init" || public == "main" {
+            // COFF has no weak definition. Emit the generated boundary entry
+            // as a weak external alias whose default is a local code label for
+            // internal fixups plus an external, object-specific alias for
+            // references from other objects (GNU ld ignores static defaults).
+            let default_idx = if let Some(existing) = index_by_name.get(label.as_str()) {
+                *existing
+            } else {
+                let idx = syms.len() as u32;
+                index_by_name.insert(label.clone(), idx);
+                syms.push(Sym {
+                    name: label.clone(),
+                    value: *off as u32,
+                    section: SECT_TEXT,
+                    ty: SYM_TYPE_FUNC,
+                    class: SYM_CLASS_STATIC,
+                    weak_default: None,
+                });
+                idx
+            };
+            let _ = default_idx;
+            let alias_name = format!("__luasing_weak_{public}_{weak_hash:016x}");
+            let alias_idx = syms.len() as u32;
+            // Leave alias_name out of index_by_name: no fixup or public export
+            // should refer to it, only the weak external's aux record.
+            syms.push(Sym {
+                name: alias_name,
+                value: *off as u32,
+                section: SECT_TEXT,
+                ty: SYM_TYPE_FUNC,
+                class: SYM_CLASS_EXTERNAL,
+                weak_default: None,
+            });
+            let idx = syms.len() as u32;
+            index_by_name.insert(public.clone(), idx);
+            syms.push(Sym {
+                name: public.clone(),
+                value: 0,
+                section: SECT_UNDEF,
+                ty: 0,
+                class: SYM_CLASS_WEAK_EXTERNAL,
+                weak_default: Some(alias_idx),
+            });
+            continue;
+        }
         if let Some(existing) = index_by_name.get(public.as_str()) {
             // The public name is already a symbol (rare, e.g. a label with
             // the same spelling): make it external in place.
@@ -204,6 +275,7 @@ pub fn build_object(
             section: SECT_TEXT,
             ty: SYM_TYPE_FUNC,
             class: SYM_CLASS_EXTERNAL,
+            weak_default: None,
         });
     }
     let iat_names: HashMap<&str, &str> = iat_map
@@ -223,11 +295,14 @@ pub fn build_object(
             section: SECT_UNDEF,
             ty: 0,
             class: SYM_CLASS_EXTERNAL,
+            weak_default: None,
         });
     }
 
-    // Relocations for .text.
+    // Relocations for .text. Logical symbol indices are converted after all
+    // symbols exist because a weak external entry occupies two records.
     let mut relocs: Vec<u8> = Vec::new();
+    let mut reloc_entries: Vec<(u32, u32)> = Vec::new();
     let mut reloc_count: u16 = 0;
     for fix in code.fixups() {
         if fix.size == 1 {
@@ -259,6 +334,7 @@ pub fn build_object(
                 section: SECT_UNDEF,
                 ty: 0,
                 class: SYM_CLASS_EXTERNAL,
+                weak_default: None,
             });
             idx
         };
@@ -275,12 +351,25 @@ pub fn build_object(
             return Err("too many relocations in .text for a COFF object".to_string());
         }
         reloc_count += 1;
-        relocs.extend_from_slice(&(fix.at as u32).to_le_bytes());
-        relocs.extend_from_slice(&sym_idx.to_le_bytes());
-        relocs.extend_from_slice(&IMAGE_REL_AMD64_REL32.to_le_bytes());
+        reloc_entries.push((fix.at as u32, sym_idx));
     }
     let _ = IMAGE_REL_AMD64_ADDR64;
     let _ = IMAGE_SCN_LNK_INFO;
+
+    // Physical symbol table slots: a weak external's auxiliary record counts
+    // as a slot, so later symbol indices shift by one.
+    let mut slots: Vec<u32> = Vec::with_capacity(syms.len());
+    let mut next_slot = 0u32;
+    for s in &syms {
+        slots.push(next_slot);
+        next_slot += if s.weak_default.is_some() { 2 } else { 1 };
+    }
+    let num_symbols = next_slot;
+    for (at, logical) in &reloc_entries {
+        relocs.extend_from_slice(&at.to_le_bytes());
+        relocs.extend_from_slice(&slots[*logical as usize].to_le_bytes());
+        relocs.extend_from_slice(&IMAGE_REL_AMD64_REL32.to_le_bytes());
+    }
 
     // String table: 4-byte total size followed by NUL-terminated names.
     let mut strings: Vec<u8> = vec![0, 0, 0, 0];
@@ -292,7 +381,14 @@ pub fn build_object(
         symtab.extend_from_slice(&s.section.to_le_bytes());
         symtab.extend_from_slice(&s.ty.to_le_bytes());
         symtab.push(s.class);
-        symtab.push(0); // NumberOfAuxSymbols
+        symtab.push(if s.weak_default.is_some() { 1 } else { 0 });
+        if let Some(default) = s.weak_default {
+            // IMAGE_AUX_SYMBOL for a weak external: TagIndex, Characteristics,
+            // and 10 reserved bytes.
+            symtab.extend_from_slice(&slots[default as usize].to_le_bytes());
+            symtab.extend_from_slice(&IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY.to_le_bytes());
+            symtab.extend_from_slice(&[0u8; 10]);
+        }
     }
     let strtab_size = strings.len() as u32;
     strings[0..4].copy_from_slice(&strtab_size.to_le_bytes());
@@ -328,7 +424,6 @@ pub fn build_object(
     let _ = symtab_size;
     let strtab_ptr = file.len() as u32;
     file.extend_from_slice(&strings);
-    let num_symbols = syms.len() as u32;
 
     // COFF file header.
     put_u16(&mut file, 0, MACHINE_AMD64);

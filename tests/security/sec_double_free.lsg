@@ -1,5 +1,7 @@
 task main()
-    make p: pointer = malloc(16)
-    free(p)
-    free(p)
+    unsafe
+        make p: pointer = malloc(16)
+        free(p)
+        free(p)
+    end
 end

@@ -1222,6 +1222,44 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             self.canonicalize_fixed(&ty);
             return Ok(ty);
         }
+        // --triton: power-of-two division/remainder on fixed-width types.
+        // Unsigned values simply shift/mask; signed values use the same
+        // truncating-toward-zero sequence as `idiv` (the canonicalization
+        // after every operation keeps the sign bit usable for the bias).
+        if self.c.triton && matches!(op, BinOp::Div | BinOp::Rem) {
+            if let Some(k) = self.const_int_checked(rhs) {
+                if k > 0 && (k as u64).is_power_of_two() {
+                    let bits = ty.fixed_bits().unwrap_or(64);
+                    let shift = k.trailing_zeros();
+                    if shift < bits {
+                        let _ = self.compile_expr(lhs)?;
+                        if shift == 0 {
+                            // `x / 1` is x and `x % 1` is zero. The signed
+                            // power-of-two sequence requires shift >= 1.
+                            if op == BinOp::Rem {
+                                self.c.asm.xor_eax_eax();
+                            }
+                        } else if ty.is_unsigned_fixed() {
+                            if op == BinOp::Div {
+                                self.c.asm.shr_ri(Reg::Rax, shift as u8);
+                            } else {
+                                let mask = k - 1;
+                                if mask <= i32::MAX as i64 {
+                                    self.c.asm.and_ri(Reg::Rax, mask);
+                                } else {
+                                    self.c.asm.mov_ri(Reg::R9, mask);
+                                    self.c.asm.and_rr(Reg::Rax, Reg::R9);
+                                }
+                            }
+                        } else {
+                            self.emit_div_rem_pow2(Reg::Rax, op, shift as u8);
+                        }
+                        self.canonicalize_fixed(&ty);
+                        return Ok(ty);
+                    }
+                }
+            }
+        }
         let _ = self.compile_expr(lhs)?;
         self.push_rax(span)?;
         let _ = self.compile_expr(rhs)?;
@@ -1412,6 +1450,59 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                 };
                 self.c.asm.mov_ri(Reg::Rax, k);
                 return Ok(ty);
+            }
+        }
+        // --triton: arithmetic identities for `integer`. Both operands are
+        // still evaluated (left to right) so side effects and traps survive;
+        // only the identity operation and its overflow check disappear.
+        // `x / 1`, `x % 1` and `x * 0` never overflow, unlike `x / -1`.
+        if self.c.triton
+            && self.static_ty(lhs) == Some(Type::Int)
+            && self.static_ty(rhs) == Some(Type::Int)
+        {
+            let lk = self.const_int_checked(lhs);
+            let rk = self.const_int_checked(rhs);
+            #[derive(Clone, Copy)]
+            enum TritonIdent {
+                Left,
+                Right,
+                Zero,
+            }
+            let ident = match op {
+                BinOp::Add if rk == Some(0) => Some(TritonIdent::Left),
+                BinOp::Add if lk == Some(0) => Some(TritonIdent::Right),
+                BinOp::Sub if rk == Some(0) => Some(TritonIdent::Left),
+                BinOp::Mul if rk == Some(1) => Some(TritonIdent::Left),
+                BinOp::Mul if lk == Some(1) => Some(TritonIdent::Right),
+                BinOp::Mul if rk == Some(0) || lk == Some(0) => Some(TritonIdent::Zero),
+                // `x / 1` and `x / k` with a known nonzero k and zero
+                // dividend cannot trap; `x % 1` is always zero.
+                BinOp::Div if rk == Some(1) => Some(TritonIdent::Left),
+                BinOp::Div if lk == Some(0) && matches!(rk, Some(k) if k != 0) => {
+                    Some(TritonIdent::Zero)
+                }
+                BinOp::Rem if rk == Some(1) => Some(TritonIdent::Zero),
+                BinOp::Rem if lk == Some(0) && matches!(rk, Some(k) if k != 0) => {
+                    Some(TritonIdent::Zero)
+                }
+                BinOp::BitAnd if rk == Some(-1) => Some(TritonIdent::Left),
+                BinOp::BitAnd if lk == Some(-1) => Some(TritonIdent::Right),
+                BinOp::BitOr | BinOp::BitXor if rk == Some(0) => Some(TritonIdent::Left),
+                BinOp::BitOr | BinOp::BitXor if lk == Some(0) => Some(TritonIdent::Right),
+                BinOp::Shl | BinOp::Shr if rk == Some(0) => Some(TritonIdent::Left),
+                _ => None,
+            };
+            if let Some(ident) = ident {
+                let _ = self.compile_expr(lhs)?;
+                self.push_rax(span)?;
+                let _ = self.compile_expr(rhs)?;
+                self.pop_reg(Reg::Rcx, span)?; // lhs; RAX holds rhs
+                match ident {
+                    TritonIdent::Left => self.c.asm.mov_rr(Reg::Rax, Reg::Rcx),
+                    TritonIdent::Right => {}
+                    TritonIdent::Zero => self.c.asm.xor_eax_eax(),
+                }
+                return Ok(Type::Int);
             }
         }
         // Register fast path (no push/pop): `pinned_var <arith> imm`,

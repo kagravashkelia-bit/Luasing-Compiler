@@ -21,6 +21,7 @@ struct Unit {
     aliases: Vec<include::IncludeAlias>,
     index: usize,
     offset: usize,
+    private_names: std::collections::HashSet<String>,
 }
 
 /// Expand, parse and link all inputs. A single input without any namespaced
@@ -53,6 +54,7 @@ pub fn prepare_with_include_paths(
             aliases,
             index,
             offset: 0,
+            private_names: std::collections::HashSet::new(),
         });
     }
     let has_namespaces = units.iter().any(|u| {
@@ -86,6 +88,42 @@ pub fn prepare_with_include_paths(
             &mut global_declarations,
             &mut global_definitions,
         )?;
+    }
+
+    // A private task has no public symbol, so a qualified use as a value
+    // cannot resolve. Report why it is unavailable instead of letting codegen
+    // call it an unknown name.
+    let mut private_tasks: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    for unit in &units {
+        let mut namespaces: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for f in &unit.program.functions {
+            if let Some(ns) = &f.namespace {
+                namespaces.insert(ns.clone());
+            }
+        }
+        for c in &unit.program.consts {
+            if let Some(ns) = &c.namespace {
+                namespaces.insert(ns.clone());
+            }
+        }
+        for g in &unit.program.globals {
+            if let Some(ns) = &g.namespace {
+                namespaces.insert(ns.clone());
+            }
+        }
+        for alias in &unit.aliases {
+            namespaces.insert(alias.namespace.clone());
+        }
+        for raw in &unit.private_names {
+            for ns in &namespaces {
+                private_tasks.insert((ns.clone(), raw.clone()));
+            }
+        }
+    }
+    for unit in &units {
+        check_private_value_uses(unit, &private_tasks)?;
     }
 
     for (key, (decl, decl_unit)) in &global_declarations {
@@ -625,7 +663,207 @@ fn resolve_unit(
             ));
         }
         definitions.insert(key, (f.clone(), unit.index));
-        let _ = &private_names;
+    }
+    unit.private_names = private_names;
+    Ok(())
+}
+
+fn check_private_value_uses(
+    unit: &Unit,
+    private_tasks: &std::collections::HashSet<(String, String)>,
+) -> Result<(), String> {
+    if private_tasks.is_empty() {
+        return Ok(());
+    }
+    let aliases: HashMap<String, String> = unit
+        .aliases
+        .iter()
+        .map(|a| (a.name.clone(), a.namespace.clone()))
+        .collect();
+    let mut namespaces: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for f in &unit.program.functions {
+        if let Some(ns) = &f.namespace {
+            namespaces.insert(ns.clone());
+        }
+    }
+    for c in &unit.program.consts {
+        if let Some(ns) = &c.namespace {
+            namespaces.insert(ns.clone());
+        }
+    }
+    for g in &unit.program.globals {
+        if let Some(ns) = &g.namespace {
+            namespaces.insert(ns.clone());
+        }
+    }
+    for alias in &unit.aliases {
+        namespaces.insert(alias.namespace.clone());
+    }
+    for f in &unit.program.functions {
+        if f.declared || f.from_prelude {
+            continue;
+        }
+        check_private_block(
+            unit,
+            &f.body,
+            &aliases,
+            &namespaces,
+            private_tasks,
+        )?;
+    }
+    Ok(())
+}
+
+fn check_private_block(
+    unit: &Unit,
+    block: &Block,
+    aliases: &HashMap<String, String>,
+    namespaces: &std::collections::HashSet<String>,
+    private_tasks: &std::collections::HashSet<(String, String)>,
+) -> Result<(), String> {
+    for stmt in &block.statements {
+        match stmt {
+            Stmt::Let { value, .. } => {
+                check_private_expr(unit, value, aliases, namespaces, private_tasks)?
+            }
+            Stmt::Assign { value, .. } => {
+                check_private_expr(unit, value, aliases, namespaces, private_tasks)?
+            }
+            Stmt::IndexAssign { index, value, .. } => {
+                check_private_expr(unit, index, aliases, namespaces, private_tasks)?;
+                check_private_expr(unit, value, aliases, namespaces, private_tasks)?;
+            }
+            Stmt::Expr { expr, .. } => {
+                check_private_expr(unit, expr, aliases, namespaces, private_tasks)?
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                check_private_expr(unit, cond, aliases, namespaces, private_tasks)?;
+                check_private_block(unit, then_block, aliases, namespaces, private_tasks)?;
+                if let Some(b) = else_block {
+                    check_private_block(unit, b, aliases, namespaces, private_tasks)?;
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                check_private_expr(unit, cond, aliases, namespaces, private_tasks)?;
+                check_private_block(unit, body, aliases, namespaces, private_tasks)?;
+            }
+            Stmt::Loop { body, .. } => {
+                check_private_block(unit, body, aliases, namespaces, private_tasks)?
+            }
+            Stmt::Unsafe { body, .. } => {
+                check_private_block(unit, body, aliases, namespaces, private_tasks)?
+            }
+            Stmt::Match {
+                value,
+                arms,
+                else_block,
+                ..
+            } => {
+                check_private_expr(unit, value, aliases, namespaces, private_tasks)?;
+                for arm in arms {
+                    check_private_block(unit, &arm.body, aliases, namespaces, private_tasks)?;
+                }
+                if let Some(b) = else_block {
+                    check_private_block(unit, b, aliases, namespaces, private_tasks)?;
+                }
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    check_private_expr(unit, v, aliases, namespaces, private_tasks)?;
+                }
+            }
+            Stmt::DerefAssign { pointer, value, .. } => {
+                check_private_expr(unit, pointer, aliases, namespaces, private_tasks)?;
+                check_private_expr(unit, value, aliases, namespaces, private_tasks)?;
+            }
+            Stmt::FieldAssign { base, value, .. } => {
+                check_private_expr(unit, base, aliases, namespaces, private_tasks)?;
+                check_private_expr(unit, value, aliases, namespaces, private_tasks)?;
+            }
+            Stmt::StoreAssign { target, value, .. } => {
+                check_private_expr(unit, target, aliases, namespaces, private_tasks)?;
+                check_private_expr(unit, value, aliases, namespaces, private_tasks)?;
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_private_expr(
+    unit: &Unit,
+    expr: &Expr,
+    aliases: &HashMap<String, String>,
+    namespaces: &std::collections::HashSet<String>,
+    private_tasks: &std::collections::HashSet<(String, String)>,
+) -> Result<(), String> {
+    if let Expr::Field { base, field, span } = expr {
+        if let Expr::Var(base_name, _) = &**base {
+            let ns = aliases.get(base_name).unwrap_or(base_name);
+            if namespaces.contains(ns) && private_tasks.contains(&(ns.clone(), field.clone())) {
+                return Err(format_error(
+                    &unit.source,
+                    *span,
+                    &format!(
+                        "task '{field}' is private to namespace '{ns}'; declare it in a namespace header to make it public"
+                    ),
+                ));
+            }
+        }
+    }
+    match expr {
+        Expr::Interp(parts, _) | Expr::ArrayLit(parts, _) => {
+            for part in parts {
+                check_private_expr(unit, part, aliases, namespaces, private_tasks)?;
+            }
+        }
+        Expr::Deref(e, _) | Expr::AddrOf(e, _) | Expr::Cast(e, _, _) => {
+            check_private_expr(unit, e, aliases, namespaces, private_tasks)?
+        }
+        Expr::Field { base, .. } => {
+            check_private_expr(unit, base, aliases, namespaces, private_tasks)?
+        }
+        Expr::IndexPost { base, index, .. } => {
+            check_private_expr(unit, base, aliases, namespaces, private_tasks)?;
+            check_private_expr(unit, index, aliases, namespaces, private_tasks)?;
+        }
+        Expr::RecordLit { args, .. } => {
+            for arg in args {
+                check_private_expr(unit, arg, aliases, namespaces, private_tasks)?;
+            }
+        }
+        Expr::ArrayRepeat(e, _, _) => {
+            check_private_expr(unit, e, aliases, namespaces, private_tasks)?
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_private_expr(unit, lhs, aliases, namespaces, private_tasks)?;
+            check_private_expr(unit, rhs, aliases, namespaces, private_tasks)?;
+        }
+        Expr::Unary { expr, .. } => {
+            check_private_expr(unit, expr, aliases, namespaces, private_tasks)?
+        }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                check_private_expr(unit, arg, aliases, namespaces, private_tasks)?;
+            }
+        }
+        Expr::Index { index, .. } => {
+            check_private_expr(unit, index, aliases, namespaces, private_tasks)?
+        }
+        Expr::Assign { value, .. } => {
+            check_private_expr(unit, value, aliases, namespaces, private_tasks)?
+        }
+        Expr::IndexAssign { index, value, .. } => {
+            check_private_expr(unit, index, aliases, namespaces, private_tasks)?;
+            check_private_expr(unit, value, aliases, namespaces, private_tasks)?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -736,6 +974,9 @@ fn rename_stmt(
             rename_block(body, local, qualified, unique, source)?;
         }
         Stmt::Loop { body, .. } => {
+            rename_block(body, local, qualified, unique, source)?
+        }
+        Stmt::Unsafe { body, .. } => {
             rename_block(body, local, qualified, unique, source)?
         }
         Stmt::Match {
@@ -943,6 +1184,7 @@ fn rename_value_stmt(stmt: &mut Stmt, pass: &ValuePass) -> Result<(), String> {
             rename_value_block(body, pass)?;
         }
         Stmt::Loop { body, .. } => rename_value_block(body, pass)?,
+        Stmt::Unsafe { body, .. } => rename_value_block(body, pass)?,
         Stmt::Match {
             value,
             arms,
@@ -1117,6 +1359,10 @@ fn shift_stmt(stmt: &mut Stmt, offset: usize) {
             shift_span(span, offset);
         }
         Stmt::Loop { body, span } => {
+            shift_block(body, offset);
+            shift_span(span, offset);
+        }
+        Stmt::Unsafe { body, span } => {
             shift_block(body, offset);
             shift_span(span, offset);
         }

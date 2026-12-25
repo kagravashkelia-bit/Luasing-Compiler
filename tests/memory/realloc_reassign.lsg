@@ -1,0 +1,6 @@
+task main()
+    make p: pointer = malloc(16)
+    p = realloc(p, 32)
+    free(p)
+    say("ok")
+end

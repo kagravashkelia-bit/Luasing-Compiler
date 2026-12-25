@@ -235,7 +235,7 @@ $lang = [ordered]@{
     'record_mutual' = @('10', '20', '10', '16', '16', '4', '20', '3');
     'record_local_frame' = @('7', '42');
     'enum_extra' = @('20', 'blue');
-    'heap_more' = @('true', '0', 'true', 'true', 'true', '55', 'true', '55', 'true', '1');
+    'heap_more' = @('true', '0', 'true', 'true', 'true', '55', 'true', 'true', '1');
     'taskptr_more' = @('42');
     'taskptr_mut' = @('42', '3', 'true');
     'params_stack' = @('55', '204', '650', '11440');
@@ -294,6 +294,58 @@ if ($cfOff.Ok -and $cfOn.Ok) {
     $r2 = RunExe (Join-Path $out 'cfold_on.exe')
     Check 'triton constfold matches default' ($r1.Text -eq $r2.Text) 'outputs differ'
 } else { Check 'triton constfold compiles' $false ($cfOff.Text + ' ' + $cfOn.Text) }
+
+$toOff = Compile (Join-Path $tests 'lang/triton_opt.lsg') (Join-Path $out 'triton_opt_off.exe')
+$toOn = Compile (Join-Path $tests 'lang/triton_opt.lsg') (Join-Path $out 'triton_opt_on.exe') 'win-x64' '--triton'
+if ($toOff.Ok -and $toOn.Ok) {
+    $t1 = RunExe (Join-Path $out 'triton_opt_off.exe')
+    $t2 = RunExe (Join-Path $out 'triton_opt_on.exe')
+    Check 'triton opt exits with 0' (($t1.Code -eq 0) -and ($t2.Code -eq 0)) ("off=" + $t1.Code + " on=" + $t2.Code)
+    Check 'triton opt matches default' ($t1.Text -eq $t2.Text) 'outputs differ'
+    $toGolden = ([System.IO.File]::ReadAllText((Join-Path $tests 'lang/triton_opt.expected'))).Replace([string][char]13, '').TrimEnd([char[]](10, 13, 32))
+    Check 'triton opt matches golden (default)' ($t1.Out -eq $toGolden) 'output differs from triton_opt.expected'
+    Check 'triton opt matches golden (--triton)' ($t2.Out -eq $toGolden) 'output differs from triton_opt.expected'
+} else { Check 'triton opt compiles' $false ($toOff.Text + ' ' + $toOn.Text) }
+
+Write-Host '== ownership and unsafe (win-x64) =='
+$memoryOk = [ordered]@{
+    'move_reinit'      = @('ok');
+    'reuse_after_free' = @('ok');
+    'unsafe_block'     = @('false', 'ok');
+    'valid_borrow'     = @('7', '7');
+    'realloc_reassign' = @('ok');
+}
+foreach ($name in $memoryOk.Keys) {
+    $c = Compile (Join-Path $tests "memory/$name.lsg") (Join-Path $out "mem_$name.exe")
+    Check "memory $name compiles" $c.Ok $c.Text
+    if ($c.Ok) {
+        $r = RunExe (Join-Path $out "mem_$name.exe")
+        Check "memory $name exits with 0" ($r.Code -eq 0) "code=$($r.Code)"
+        CheckLines "memory $name output" $r.Text $memoryOk[$name]
+    }
+}
+$memoryRejects = [ordered]@{
+    'borrow_conflict' = "cannot move 'owning' while it is borrowed by 'q'";
+    'double_free'     = "double free of pointer 'p'";
+    'move_use'        = "use of moved pointer 'p'";
+    'use_after_free'  = "use of freed pointer 'p'";
+    'realloc_old_invalid'      = "use of moved pointer 'p'";
+    'realloc_ignored_invalid'  = "use of moved pointer 'p'";
+    'param_free_twice'         = "cannot free borrowed parameter 'p'";
+    'param_free_callee'        = "cannot free borrowed parameter 'p'";
+}
+foreach ($name in $memoryRejects.Keys) {
+    $c = Compile (Join-Path $tests "memory/$name.lsg") (Join-Path $out "mem_$name.exe")
+    Check "memory $name rejects" (-not $c.Ok) 'compiled unexpectedly'
+    Check "memory $name diagnostic" ($c.Text -match [regex]::Escape($memoryRejects[$name])) $c.Text
+}
+$leak = Compile (Join-Path $tests 'memory/leak.lsg') (Join-Path $out 'mem_leak.exe')
+Check 'memory leak compiles with warning' ($leak.Ok -and ($leak.Text -match "owned pointer 'p' is never freed")) $leak.Text
+if ($leak.Ok) {
+    $r = RunExe (Join-Path $out 'mem_leak.exe')
+    Check 'memory leak exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines 'memory leak output' $r.Text @('ok')
+}
 
 Write-Host '== read_line CRLF, LF and buffer full (win-x64) =='
 $c = Compile (Join-Path $tests 'lang/read_line.lsg') (Join-Path $out 'read_line.exe')
@@ -424,7 +476,11 @@ $rejects = [ordered]@{
     'sec_tasktype_retarr' = 'a task type cannot return an array';
     'sec_call_main'     = 'main cannot be called from the program';
     'sec_ffi_record'    = 'foreign parameters support integer, real, boolean, text and pointer types';
-    'sec_ffi_mut'       = '''mut'' is not supported on foreign tasks';
+    'sec_ffi_mut'       = '''mut'' is not supported on foreign "dll" tasks';
+    'sec_foreign_dll_mut_real' = '''mut'' is not supported on foreign "dll" tasks';
+    'sec_foreign_dll_mut_record' = '''mut'' is not supported on foreign "dll" tasks';
+    'sec_foreign_dll_mut_array' = '''mut'' is not supported on foreign "dll" tasks';
+    'sec_foreign_mut_bool' = 'a `mut` boolean cannot cross the C ABI boundary';
     'sec_mut_record'    = '''mut'' records are not supported';
     'sec_dup_case'      = 'is already handled by another ''case''';
     'sec_invalid_cast'  = 'cannot cast text to integer';
@@ -503,6 +559,9 @@ $rejects = [ordered]@{
     'sec_foreign_callback' = 'callback parameters support integer, real, boolean, text and pointer types'
     'sec_boundary_dup' = "duplicate exported task 'c_add': already declared as a foreign task"
     'sec_export_mut_array' = 'a record or array cannot cross the C ABI boundary by value'
+    'sec_triton_dead_branch' = "arithmetic and bit operations only accept 'integer'"
+    'sec_triton_dead_while' = "arithmetic and bit operations only accept 'integer'"
+    'sec_triton_dead_tail' = "arithmetic and bit operations only accept 'integer'"
 }
 foreach ($name in $rejects.Keys) {
     $src = Join-Path $tests "security/$name.lsg"
@@ -969,7 +1028,7 @@ if ($coffc.Ok) {
     Check 'COFF sections text rdata data bss' ($ci -match 'sections=\.text,\.rdata,\.data,\.bss') $ci
     Check 'COFF has REL32 relocations' ($ci -match 'relocs=[1-9][0-9]*') $ci
     Check 'COFF exports win_add' ($ci -match 'externals=[^\r\n]*win_add') $ci
-    Check 'COFF exports luasing_init' ($ci -match 'externals=[^\r\n]*luasing_init') $ci
+    Check 'COFF keeps a local boundary default' ($ci -match 'statics=[^\r\n]*__exp_init') $ci
     Check 'COFF keeps internal task static' ($ci -match 'statics=[^\r\n]*__fn_0') $ci
     Check 'COFF leaves foreign ext_add undefined' ($ci -match 'undefined=[^\r\n]*ext_add') $ci
     $cc = $null
@@ -999,6 +1058,62 @@ if ($coffc.Ok) {
         }
     } else {
         Skip 'COFF link with C main' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
+    }
+
+    # AB01: generated boundary symbols are weak externals with local defaults.
+    $weakA = Join-Path $coffdir 'obj_weak_a.obj'
+    $weakB = Join-Path $coffdir 'obj_weak_b.obj'
+    $weakAc = Compile (Join-Path $tests 'interop/obj_weak_a.lsg') $weakA 'win-x64' '--emit-object'
+    $weakBc = Compile (Join-Path $tests 'interop/obj_weak_b.lsg') $weakB 'win-x64' '--emit-object'
+    Check 'AB01 weak-a COFF object compiles' $weakAc.Ok $weakAc.Text
+    Check 'AB01 weak-b COFF object compiles' $weakBc.Ok $weakBc.Text
+    if ($weakAc.Ok -and $weakBc.Ok) {
+        $ld = Get-Command ld -ErrorAction SilentlyContinue
+        if ($ld) {
+            $combined = Join-Path $coffdir 'obj_weak_combined.obj'
+            & $ld.Source -r $weakA $weakB -o $combined 2>&1 | Out-Null
+            Check 'AB01 ld -r links two COFF objects that both define boundaries' ($LASTEXITCODE -eq 0) ("ld=" + $ld.Source + " exit=" + $LASTEXITCODE)
+        } else {
+            Skip 'AB01 two-object COFF link' 'no binutils ld found on PATH'
+        }
+    }
+
+    # AB03: plain foreign `mut` parameters are C out pointers.
+    $mutObj = Join-Path $coffdir 'obj_foreign_mut.obj'
+    $mutc = Compile (Join-Path $tests 'interop/obj_foreign_mut.lsg') $mutObj 'win-x64' '--emit-object'
+    Check 'AB03 plain foreign mut COFF object compiles' $mutc.Ok $mutc.Text
+    if ($mutc.Ok) {
+        $mutcc = $cc
+        if (-not $mutcc) {
+            foreach ($cand in @('gcc', 'clang')) {
+                $g = Get-Command $cand -ErrorAction SilentlyContinue
+                if ($g) { $mutcc = $g.Source; break }
+            }
+        }
+        if ($mutcc) {
+            $mutexe = Join-Path $coffdir 'obj_foreign_mut_test.exe'
+            & $mutcc (Join-Path $tests 'interop/obj_foreign_mut_main.c') $mutObj -o $mutexe 2>&1 | Out-Null
+            Check 'AB03 C links the foreign mut COFF object' ($LASTEXITCODE -eq 0) ("compiler=" + $mutcc + " exit=" + $LASTEXITCODE)
+            if (Test-Path $mutexe) {
+                $mr = RunExe $mutexe
+                Check 'AB03 foreign mut COFF program exits 0' ($mr.Code -eq 0) ("code=" + $mr.Code + " " + $mr.Text)
+                CheckLines 'AB03 foreign mut COFF output' $mr.Out @('mut_integer=42', 'mut_real=4.0')
+            } else {
+                Check 'AB03 foreign mut COFF program exits 0' $false 'executable not created'
+                CheckLines 'AB03 foreign mut COFF output' '' @('mut_integer=42', 'mut_real=4.0')
+            }
+        } else {
+            Skip 'AB03 foreign mut COFF run' 'no C compiler found'
+        }
+    }
+
+    # AB01: exported tasks using the generated boundary names are rejected.
+    foreach ($reserved in @('main', 'luasing_init')) {
+        $reservedOut = Join-Path $coffdir ("reserved_$reserved.obj")
+        Remove-Item $reservedOut -Force -ErrorAction SilentlyContinue
+        $r = RunProcess $lsgc (((QuoteArg (Join-Path $tests "security/sec_export_reserved_$reserved.lsg")) + ' --target win-x64 --emit-object -o ' + (QuoteArg $reservedOut))) 60000
+        $reservedText = ($r.Out + $r.Err) -replace '\s+', ' '
+        Check "AB01 rejects exported task $reserved in object mode" (($r.Code -eq 1) -and ($reservedText -match [regex]::Escape("export task '$reserved' is reserved: the object file generates '$reserved'")) -and (-not (Test-Path $reservedOut))) ("code=" + $r.Code + " " + $reservedText)
     }
 }
 
@@ -1147,6 +1262,7 @@ $missingOut = Join-Path $searchOut 'missing.exe'
 $r = RunProcess $lsgc (((QuoteArg (Join-Path $search 'missing.lsg')) + ' --include-path ' + (QuoteArg $searchInc) + ' -o ' + (QuoteArg $missingOut))) 60000
 Check 'include path missing header exit code' ($r.Code -eq 1) ("code=" + $r.Code + " " + (($r.Out + $r.Err) -replace '\s+', ' '))
 Check 'include path missing header lists tried paths' (($r.Err -match 'tried:') -and $r.Err.Contains((Join-Path $search 'nothere.lsgh')) -and $r.Err.Contains((Join-Path $searchInc 'nothere.lsgh'))) $r.Err
+Check 'include path missing header omits verbatim prefix' ((-not $r.Err.Contains('\\?\')) -and (-not $r.Err.Contains('//?/'))) $r.Err
 Check 'include path missing header creates no output' (-not (Test-Path $missingOut)) 'output file created'
 $r = RunProcess $lsgc '--help' 15000
 Check 'include path is documented in --help' (($r.Code -eq 0) -and $r.Out.Contains('--include-path')) (($r.Out + $r.Err) -replace '\s+', ' ')
@@ -1279,7 +1395,7 @@ $modnegs = @(
     @{ Name = 'cross-namespace type'; Files = @('vec_cross.lsg', 'vecalpha.lsg', 'vecbeta.lsg'); Message = 'expected vecalpha.Vec but got vecbeta.Vec' };
     @{ Name = 'unknown qualified enum member'; Files = @('paint_bad.lsg'); Message = 'unknown enum value paint.Color.rojo' };
     @{ Name = 'task value signature mismatch'; Files = @('ops_bad_sig.lsg', 'ops.lsg'); Message = 'expected task(text) -> integer but got task(integer) -> integer' };
-    @{ Name = 'private task as value'; Files = @('ops_private.lsg', 'ops.lsg'); Message = 'unknown name `ops` in `ops.secret`' };
+    @{ Name = 'private task as value'; Files = @('ops_private.lsg', 'ops.lsg'); Message = "task 'secret' is private to namespace 'ops'" };
     @{ Name = 'duplicate input file'; Files = @('main.lsg', 'main.lsg', 'math3d.lsg'); Message = 'passed more than once' }
 )
 foreach ($case in $modnegs) {
@@ -1464,13 +1580,20 @@ $excludedWin = @{
     'interop/obj_empty' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
     'interop/obj_exports' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
     'interop/obj_foreign' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
+    'interop/ffi_linux_so' = 'Linux shared-library imports (direct ELF) are run by the Linux suite'
+    'interop/ffi_linux_so_mut' = 'Linux shared-library imports (direct ELF) are run by the Linux suite'
     'interop/c_boundary' = 'C ABI boundary (object mode, gcc link) is linux-x64 only; run by the Linux suite'
     'interop/luasing_main' = 'C ABI boundary (object mode, gcc link) is linux-x64 only; run by the Linux suite'
 }
 $directWin = @(
     'lang/constfold', 'lang/ffi', 'lang/ffi_createfile', 'lang/fsenv', 'lang/global_read_line',
     'lang/ptr_format', 'lang/read_line', 'lang/read_line_full', 'lang/readpwd',
-    'lang/sleep_clamp', 'lang/triton_div',
+    'lang/sleep_clamp', 'lang/triton_div', 'lang/triton_opt',
+    'memory/move_reinit', 'memory/reuse_after_free', 'memory/unsafe_block',
+    'memory/valid_borrow', 'memory/borrow_conflict', 'memory/double_free',
+    'memory/move_use', 'memory/use_after_free', 'memory/leak',
+    'memory/realloc_old_invalid', 'memory/realloc_ignored_invalid',
+    'memory/param_free_twice', 'memory/param_free_callee', 'memory/realloc_reassign',
     'security/fuzz_big_string', 'security/fuzz_deep_call',
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',
     'syntax/a4_text_index_trap',
@@ -1505,6 +1628,10 @@ foreach ($k in $rejects.Keys) { $referenced["security/$k"] = $true }
 foreach ($k in $traps.Keys) { $referenced["security/$k"] = $true }
 foreach ($k in $syn.Keys) { $referenced["syntax/$k"] = $true }
 foreach ($d in $directWin) { $referenced[$d] = $true }
+foreach ($d in @('interop/obj_weak_a', 'interop/obj_weak_b', 'interop/obj_foreign_mut',
+                 'security/sec_export_reserved_main', 'security/sec_export_reserved_luasing_init')) {
+    $referenced[$d] = $true
+}
 $orphans = @()
 $testsPrefix = $tests.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 # The exclusion is a full directory prefix (with the trailing separator), so
