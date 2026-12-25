@@ -985,8 +985,12 @@ undefined) and `.rela.text` relocations (`R_X86_64_PLT32` for calls,
 and an object without exports links with `ld -r` and `cc -shared`; the Linux
 suite checks all of this with `readelf`, `nm`, `ld` and `cc`.
 
-The generated `luasing_init` and generated C `main` are weak symbols in the
-object file, so two Luasing objects can be linked together. Declaring
+On Linux, the generated `luasing_init` and generated C `main` are weak
+symbols in the ELF object, so two Luasing objects can be linked together.
+On `win-x64`, older COFF linkers do not resolve weak external defaults
+reliably. There the generated boundary labels stay local; an object with no
+`task main` exports a strong `luasing_init` for C callers, while an object
+with its own `task main` exports neither generated entry point. Declaring
 `export task luasing_init` or `export task main` is rejected with a clear
 diagnostic. Linux ELF objects also carry an empty `.note.GNU-stack` section,
 so a linked binary does not get an executable stack by default.

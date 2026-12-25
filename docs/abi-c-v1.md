@@ -87,9 +87,13 @@ platform C ABI.
 - When the `.lsg` program has a `main` and is compiled to an object, the
   object exports a C-compatible `main` that calls `luasing_init()` and then
   the Luasing `main`.
-- In object files the generated `luasing_init` and the generated C `main` are
-  **weak** symbols, so two Luasing objects can be linked together without a
-  duplicate-symbol error. `export task luasing_init` and `export task main`
+- In Linux ELF object files the generated `luasing_init` and generated C
+  `main` are **weak** symbols, so two Luasing objects can be linked together
+  without a duplicate-symbol error. On Windows COFF, older linkers do not
+  resolve weak external defaults reliably, so the generated boundary labels
+  remain local: an object without a `task main` exports a strong
+  `luasing_init`, and an object with its own `task main` exports neither
+  generated entry point. `export task luasing_init` and `export task main`
   are reserved and rejected with a clear diagnostic.
 
 ## Callbacks
