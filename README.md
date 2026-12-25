@@ -135,8 +135,15 @@ stripped), after the Linux and Windows suites passed on the same commit.
 | `windows-arm64.exe` | Windows 11 on ARM64 | Same static CRT and the same four imports as the x86-64 asset. It has only been inspected statically, never executed: Windows 10 on ARM64 (1709+) is not claimed as tested. |
 | `linux-x86_64` | Linux x86-64 | Static musl binary: no shared libraries and no glibc version requirement. Run `chmod +x lsgc-<version>-linux-x86_64` after downloading. |
 | `linux-arm64` | Linux ARM64 | Static musl binary: no shared libraries. Run `chmod +x lsgc-<version>-linux-arm64` after downloading. |
-| `windows-x86_64.msi` | Windows x86-64 | MSI installer that places `lsgc.exe` in `Program Files\Luasing` and adds it to `PATH`. |
+| `windows-x86_64.msi` | Windows x86-64 | Graphical MSI installer that places `lsgc.exe` in `Program Files\Luasing`, adds it to `PATH`, and shows a progress bar, the installed version, confirmation that installation succeeded, and uninstall instructions. |
 | `install.sh` | Linux x86-64 / ARM64 | Installer script that downloads the matching binary for this machine and installs `lsgc` to `~/.local/bin`. |
+
+The Windows MSI runs a branded setup wizard with a progress page. Its final page
+confirms that the installation succeeded, shows the installed version and that
+`Luasing` was added to the system `PATH`, and explains how to uninstall. After
+installation, open a new terminal and run `lsgc --version` to confirm the
+version. To uninstall later, use **Settings > Apps > Installed apps > Luasing
+Compiler > Uninstall** (or "Apps & features" on older Windows versions).
 
 Every binary asset is the `lsgc` compiler. It runs natively on the platform named in
 the table and emits x86-64 output for the `win-x64`, `linux-x64` and

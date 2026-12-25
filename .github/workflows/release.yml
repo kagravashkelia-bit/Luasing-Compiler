@@ -225,29 +225,11 @@ jobs:
           $version = "${{ env.VERSION }}"
           $asset = "${{ env.ASSET }}"
           $msi = "lsgc-$version-windows-x86_64.msi"
+          $wix = "$env:RUNNER_TEMP\wix\wix"
           dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.1
-          @"
-          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-            <Package Name="Luasing Compiler $version" Manufacturer="Luasing"
-                     Version="$version" UpgradeCode="c2b5f4a1-8d3e-4c6b-a7f9-1e2d3c4b5a69">
-              <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
-              <MediaTemplate EmbedCab="yes"/>
-              <StandardDirectory Id="ProgramFiles64Folder">
-                <Directory Id="INSTALLFOLDER" Name="Luasing">
-                  <Component Id="LsgiExe" Guid="b4a6c8d0-1e2f-4a5b-8c9d-0e1f2a3b4c5d">
-                    <File Id="LsgiExe" Source="$asset" KeyPath="yes"/>
-                    <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]"
-                                 Permanent="no" Part="last" Action="set" System="yes"/>
-                  </Component>
-                </Directory>
-              </StandardDirectory>
-              <Feature Id="ProductFeature" Title="Luasing" Level="1">
-                <ComponentRef Id="LsgiExe"/>
-              </Feature>
-            </Package>
-          </Wix>
-          "@ | Set-Content -Encoding utf8 luasing.wxs
-          & "$env:RUNNER_TEMP\wix\wix" build -arch x64 -o "$msi" luasing.wxs
+          & $wix extension add -g WixToolset.UI.wixext/5.0.1
+          $assetPath = (Resolve-Path $asset).Path
+          & $wix build -arch x64 -ext WixToolset.UI.wixext -loc installer\luasing.es-ES.wxl -d "Version=$version" -d "AssetPath=$assetPath" -o "$msi" installer\luasing.wxs
           if (-not (Test-Path $msi)) { Write-Error "MSI was not produced"; exit 1 }
       - name: Upload MSI asset
         if: matrix.os == 'windows-latest' && matrix.arch == 'x86_64'
@@ -332,7 +314,7 @@ jobs:
           | \`lsgc-$version-windows-arm64.exe\` | Windows 11 on ARM64 | same static CRT and same four imports as the x86-64 asset |
           | \`lsgc-$version-linux-x86_64\` | Linux x86-64 | static musl binary, no runtime dependencies; run \`chmod +x\` after downloading |
           | \`lsgc-$version-linux-arm64\` | Linux ARM64 | static musl binary, no runtime dependencies; run \`chmod +x\` after downloading |
-          | \`lsgc-$version-windows-x86_64.msi\` | Windows x86-64 | MSI installer for \`lsgc.exe\` with PATH setup (Program Files\Luasing) |
+          | \`lsgc-$version-windows-x86_64.msi\` | Windows x86-64 | graphical MSI installer (progress bar, version, PATH and uninstall guidance) that places \`lsgc.exe\` in Program Files\Luasing |
           | \`lsgc-$version-install.sh\` | Linux x86-64 / ARM64 | installer script that downloads and installs \`lsgc\` to \`~/.local/bin\` |
 
           Every asset is the \`lsgc\` compiler. It runs natively on the platform named in

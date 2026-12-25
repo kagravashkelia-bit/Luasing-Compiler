@@ -1,0 +1,39 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Luasing Compiler" Manufacturer="Luasing"
+           Version="$(var.Version)" UpgradeCode="c2b5f4a1-8d3e-4c6b-a7f9-1e2d3c4b5a69">
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="Luasing.ico" SourceFile="installer\luasing.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="Luasing.ico"/>
+    <Property Id="ARPCOMMENTS" Value="Luasing Compiler $(var.Version)"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/kagravashkelia-bit/Luasing-Compiler"/>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Luasing">
+        <Component Id="LsgiExe" Guid="b4a6c8d0-1e2f-4a5b-8c9d-0e1f2a3b4c5d">
+          <File Id="LsgiExe" Source="$(var.AssetPath)" KeyPath="yes"/>
+          <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]"
+                       Permanent="no" Part="last" Action="set" System="yes"/>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="ProductFeature" Title="Luasing" Level="1">
+      <ComponentRef Id="LsgiExe"/>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_Minimal"/>
+    <WixVariable Id="WixUIBannerBmp" Value="installer\banner.bmp"/>
+    <WixVariable Id="WixUIDialogBmp" Value="installer\dialog.bmp"/>
+    <WixVariable Id="WixUILicenseRtf" Value="installer\license.rtf"/>
+
+    <!-- The build passes the version and binary path; the installer shows
+         success/version/PATH/uninstall guidance on the final page. -->
+    <CustomAction Id="SetExitText" Property="WIXUI_EXITDIALOGOPTIONALTEXT"
+                  Value="Instalación completada correctamente. Versión [ProductVersion]. Luasing se añadió al PATH del sistema. Para desinstalar: Configuración &gt; Aplicaciones &gt; Luasing Compiler &gt; Desinstalar."/>
+    <InstallUISequence>
+      <Custom Action="SetExitText" After="FindRelatedProducts" Condition="NOT Installed"/>
+    </InstallUISequence>
+  </Package>
+</Wix>

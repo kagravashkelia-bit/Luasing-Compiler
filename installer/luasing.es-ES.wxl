@@ -1,0 +1,27 @@
+<WixLocalization Culture="es-ES" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="WixUIBack" Overridable="yes" Value="&amp;Atrás" />
+  <String Id="WixUINext" Overridable="yes" Value="&amp;Siguiente" />
+  <String Id="WixUICancel" Overridable="yes" Value="Cancelar" />
+  <String Id="WixUIFinish" Overridable="yes" Value="&amp;Finalizar" />
+  <String Id="WixUIRetry" Overridable="yes" Value="&amp;Reintentar" />
+  <String Id="WixUIIgnore" Overridable="yes" Value="&amp;Omitir" />
+  <String Id="WixUIYes" Overridable="yes" Value="&amp;Sí" />
+  <String Id="WixUINo" Overridable="yes" Value="&amp;No" />
+  <String Id="WixUIOK" Overridable="yes" Value="Aceptar" />
+  <String Id="WelcomeEulaDlg_Title" Overridable="yes" Value="Instalador de [ProductName]" />
+  <String Id="WelcomeEulaDlgTitle" Overridable="yes" Value="{\WixUI_Font_Title}Lea la licencia de [ProductName]" />
+  <String Id="WelcomeEulaDlgLicenseAcceptedCheckBox" Overridable="yes" Value="&amp;Acepto los términos de la licencia" />
+  <String Id="WelcomeEulaDlgInstall" Overridable="yes" Value="&amp;Instalar" />
+  <String Id="VerifyReadyDlg_Title" Overridable="yes" Value="Instalador de [ProductName]" />
+  <String Id="VerifyReadyDlgInstall" Overridable="yes" Value="&amp;Instalar" />
+  <String Id="VerifyReadyDlgInstallTitle" Overridable="yes" Value="{\WixUI_Font_Title}Listo para instalar [ProductName]" />
+  <String Id="VerifyReadyDlgInstallText" Overridable="yes" Value="Haga clic en Instalar para comenzar. Haga clic en Atrás para revisar la configuración o en Cancelar para salir." />
+  <String Id="ProgressDlg_Title" Overridable="yes" Value="Instalador de [ProductName]" />
+  <String Id="ProgressDlgTitleInstalling" Overridable="yes" Value="{\WixUI_Font_Title}Instalando [ProductName]" />
+  <String Id="ProgressDlgTextInstalling" Overridable="yes" Value="Espere mientras el asistente instala [ProductName]." />
+  <String Id="ProgressDlgStatusLabel" Overridable="yes" Value="Estado:" />
+  <String Id="ProgressDlgProgressBar" Overridable="yes" Value="Progreso de la instalación" />
+  <String Id="ExitDialog_Title" Overridable="yes" Value="Instalador de [ProductName]" />
+  <String Id="ExitDialogTitle" Overridable="yes" Value="{\WixUI_Font_Bigger}Instalación completada" />
+  <String Id="ExitDialogDescription" Overridable="yes" Value="Haga clic en Finalizar para cerrar el asistente." />
+</WixLocalization>
