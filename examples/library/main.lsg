@@ -1,0 +1,11 @@
+# Consumer of the geometry library: it only sees geometry.lsgh.
+include "geometry.lsgh"
+
+task main()
+    make p: Point = Point(3, 4)
+    say(geometry.length_squared(p))
+    make q: Point = geometry.scale(p, 2)
+    say(q.x)
+    say(q.y)
+    say(geometry.ORIGIN_X)
+end

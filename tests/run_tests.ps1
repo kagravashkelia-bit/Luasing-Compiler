@@ -314,6 +314,9 @@ $memoryOk = [ordered]@{
     'unsafe_block'     = @('false', 'ok');
     'valid_borrow'     = @('7', '7');
     'realloc_reassign' = @('ok');
+    'loop_reassign_free' = @('false', 'false', 'false', 'ok');
+    'loop_local_owned'   = @('false', 'false', 'false', 'ok');
+    'loop_free_break'    = @('ok');
 }
 foreach ($name in $memoryOk.Keys) {
     $c = Compile (Join-Path $tests "memory/$name.lsg") (Join-Path $out "mem_$name.exe")
@@ -333,6 +336,8 @@ $memoryRejects = [ordered]@{
     'realloc_ignored_invalid'  = "use of moved pointer 'p'";
     'param_free_twice'         = "cannot free borrowed parameter 'p'";
     'param_free_callee'        = "cannot free borrowed parameter 'p'";
+    'loop_double_free' = "double free of pointer 'p' on a later loop iteration";
+    'loop_move_reuse'  = "use of moved pointer 'p' on a later loop iteration";
 }
 foreach ($name in $memoryRejects.Keys) {
     $c = Compile (Join-Path $tests "memory/$name.lsg") (Join-Path $out "mem_$name.exe")
@@ -936,6 +941,16 @@ if ($c.Ok) {
     $r = RunExe (Join-Path $out 'caja.exe')
     Check 'vault example usage exit 2' ($r.Code -eq 2) "code=$($r.Code)"
     Check 'vault example usage text' ($r.Text -match 'usage:') $r.Text
+}
+$c = Compile (Join-Path $root 'examples/library/main.lsg') (Join-Path $out 'geometry_demo.exe') 'win-x64' (QuoteArg (Join-Path $root 'examples/library/geometry.lsg'))
+Check 'library example (.lsgh) compiles' $c.Ok $c.Text
+if ($c.Ok) {
+    $r = RunExe (Join-Path $out 'geometry_demo.exe')
+    Check 'library example exits with 0' ($r.Code -eq 0) "code=$($r.Code)"
+    CheckLines 'library example output' $r.Text @('25', '6', '8', '0')
+} else {
+    Check 'library example exits with 0' $false $c.Text
+    Check 'library example output' $false $c.Text
 }
 
 Write-Host '== bare metal (UEFI) =='
@@ -1652,6 +1667,8 @@ $excludedWin = @{
     'interop/obj_foreign' = 'object mode (--emit-object) is linux-x64 only in this phase; run by the Linux suite'
     'interop/ffi_linux_so' = 'Linux shared-library imports (direct ELF) are run by the Linux suite'
     'interop/ffi_linux_so_mut' = 'Linux shared-library imports (direct ELF) are run by the Linux suite'
+    'interop/ag06_two_libs' = 'Linux shared-library imports (direct ELF) are run by the Linux suite'
+    'interop/ag06_backslash_path' = 'Linux shared-library imports (direct ELF) are run by the Linux suite'
     'interop/c_boundary' = 'C ABI boundary (object mode, gcc link) is linux-x64 only; run by the Linux suite'
     'interop/luasing_main' = 'C ABI boundary (object mode, gcc link) is linux-x64 only; run by the Linux suite'
 }
@@ -1664,6 +1681,8 @@ $directWin = @(
     'memory/move_use', 'memory/use_after_free', 'memory/leak',
     'memory/realloc_old_invalid', 'memory/realloc_ignored_invalid',
     'memory/param_free_twice', 'memory/param_free_callee', 'memory/realloc_reassign',
+    'memory/loop_double_free', 'memory/loop_move_reuse', 'memory/loop_reassign_free',
+    'memory/loop_local_owned', 'memory/loop_free_break',
     'security/fuzz_big_string', 'security/fuzz_deep_call',
     'security/fuzz_many_funcs', 'security/sec_ffi_linux',
     'syntax/a4_text_index_trap',

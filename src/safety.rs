@@ -5,7 +5,11 @@
 //! tracks pointer-typed locals created by `malloc`, `calloc` or `realloc`, and
 //! pointer parameters as borrowed values the callee may read but not free or
 //! realloc. Globals and ordinary task calls stay untracked. Diagnostics are
-//! conservative: if anything might have happened, the pass assumes it did.
+//! conservative: if anything might have happened, the pass assumes it did. A
+//! loop body that can reach a second iteration is replayed once, entered with
+//! the state one completed iteration leaves behind, so freeing or moving an
+//! owned pointer in the body without reassigning it is caught on the replay
+//! instead of trapping at runtime.
 
 use crate::ast::{AssignOp, Block, Expr, Function, Program, Stmt, Type};
 use crate::diag::{format_error, Span};
@@ -46,6 +50,13 @@ struct Checker<'a> {
     scopes: Vec<Vec<(String, usize)>>,
     state: State,
     unsafe_depth: usize,
+    /// > 0 while replaying a loop body as its second iteration. Nested
+    /// loops are not replayed again inside a replay: their own second
+    /// iteration was already checked during the first pass, and the replay
+    /// entry state already carries one full outer iteration, so a single
+    /// pass over the nested body still sees dead pointers. This keeps the
+    /// pass quadratic in loop nesting instead of exponential.
+    loop_replay: usize,
 }
 
 pub fn check(program: &Program, source: &str) -> Result<Vec<String>, String> {
@@ -71,6 +82,7 @@ impl<'a> Checker<'a> {
             scopes: Vec::new(),
             state: State::default(),
             unsafe_depth: 0,
+            loop_replay: 0,
         }
     }
 
@@ -82,6 +94,7 @@ impl<'a> Checker<'a> {
         self.scopes.clear();
         self.state = State::default();
         self.unsafe_depth = 0;
+        self.loop_replay = 0;
 
         // Function parameters are borrowed inputs, not owned by the callee.
         self.push_scope();
@@ -110,6 +123,7 @@ impl<'a> Checker<'a> {
         for (name, id) in scope.into_iter().rev() {
             let kind = self.state.kinds.get(id).copied().unwrap_or(Kind::Other);
             if kind == Kind::Owned
+                && self.loop_replay == 0
                 && self.unsafe_depth == 0
                 && !self.declared_unsafe.get(id).copied().unwrap_or(false)
             {
@@ -153,6 +167,14 @@ impl<'a> Checker<'a> {
     fn error(&self, span: Span, message: &str) -> Result<(), String> {
         if self.unsafe_depth > 0 {
             Ok(())
+        } else if self.loop_replay > 0 {
+            // The offending line is written once; say why it is an error
+            // anyway, since the second iteration is what reaches it dead.
+            let message = format!(
+                "{message} on a later loop iteration; reassign the pointer \
+                 inside the loop or move this after the loop"
+            );
+            Err(format_error(self.source, span, &message))
         } else {
             Err(format_error(self.source, span, message))
         }
@@ -335,21 +357,8 @@ impl<'a> Checker<'a> {
                 self.state = self.merge(&base, &then_state, &else_state);
                 Ok(())
             }
-            Stmt::While { cond, body, .. } => {
-                self.eval_expr(cond)?;
-                let base = self.state.clone();
-                self.check_block(body)?;
-                let body_state = self.state.clone();
-                self.state = self.merge(&base, &body_state, &base);
-                Ok(())
-            }
-            Stmt::Loop { body, .. } => {
-                let base = self.state.clone();
-                self.check_block(body)?;
-                let body_state = self.state.clone();
-                self.state = self.merge(&base, &body_state, &base);
-                Ok(())
-            }
+            Stmt::While { cond, body, .. } => self.check_loop(Some(cond), body),
+            Stmt::Loop { body, .. } => self.check_loop(None, body),
             Stmt::Unsafe { body, .. } => {
                 self.unsafe_depth += 1;
                 let result = self.check_block(body);
@@ -409,6 +418,49 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// Check a loop body once from the entry state, then — if control can
+    /// reach a second iteration — replay it entered with the state the
+    /// first iteration leaves behind. The replay is what rejects
+    /// `while ... free(p) ... end` (double free on the second turn) and
+    /// moving an owned pointer in the body and reusing the source on the
+    /// next turn, while patterns that reassign (`p = malloc(...)` before
+    /// each `free(p)`) or declare the owned pointer inside the body stay
+    /// valid because the replay starts from the reassigned/fresh state.
+    /// A body that can only leave by `break`/`give` never starts a second
+    /// iteration, so it is not replayed (`free(p); break` stays valid).
+    fn check_loop(&mut self, cond: Option<&Expr>, body: &Block) -> Result<(), String> {
+        if let Some(cond) = cond {
+            self.eval_expr(cond)?;
+        }
+        let base = self.state.clone();
+        self.check_block(body)?;
+        let body_state = self.state.clone();
+        let flow = block_flow(body);
+        if matches!(cond, Some(Expr::Bool(false, _))) {
+            // The body is still checked once above, but it never runs, so
+            // it cannot change the state after the loop.
+            self.state = base;
+            return Ok(());
+        }
+        if self.loop_replay > 0 || !(flow.fall || flow.cont) {
+            self.state = self.merge(&base, &body_state, &base);
+            return Ok(());
+        }
+        self.state = after_iteration(&base, &body_state);
+        self.loop_replay += 1;
+        let replay = (|| {
+            if let Some(cond) = cond {
+                self.eval_expr(cond)?;
+            }
+            self.check_block(body)
+        })();
+        self.loop_replay -= 1;
+        replay?;
+        let replay_state = self.state.clone();
+        self.state = self.merge(&base, &body_state, &replay_state);
+        Ok(())
     }
 
     fn assign(
@@ -739,6 +791,136 @@ impl<'a> Checker<'a> {
             merged.borrows.push(targets);
         }
         merged
+    }
+}
+
+/// The state a second loop iteration starts with: the state one completed
+/// iteration leaves behind, restricted to bindings that existed before the
+/// loop (body locals are declared fresh on every turn). Keeping `Freed`
+/// exact, instead of merging with the entry state, is what makes the
+/// replay report a double free rather than a generic use of a moved
+/// pointer; conditional effects inside the body were already merged
+/// conservatively when the body was checked.
+fn after_iteration(base: &State, body: &State) -> State {
+    let count = base.kinds.len();
+    let mut entry = State {
+        kinds: Vec::with_capacity(count),
+        borrows: Vec::with_capacity(count),
+    };
+    for id in 0..count {
+        entry
+            .kinds
+            .push(body.kinds.get(id).copied().unwrap_or(base.kinds[id]));
+        let mut targets = Vec::new();
+        if let Some(list) = body.borrows.get(id) {
+            for target in list {
+                if *target < count && !targets.contains(target) {
+                    targets.push(*target);
+                }
+            }
+        }
+        entry.borrows.push(targets);
+    }
+    entry
+}
+
+/// Where control can go when a block or statement finishes: fall through to
+/// what follows, `continue` to the next iteration, or `break` out of the
+/// enclosing loop. `give` goes nowhere. Only used to decide whether a loop
+/// body can start a second iteration.
+#[derive(Clone, Copy, Default)]
+struct Flow {
+    fall: bool,
+    cont: bool,
+    brk: bool,
+}
+
+impl Flow {
+    fn either(self, other: Flow) -> Flow {
+        Flow {
+            fall: self.fall || other.fall,
+            cont: self.cont || other.cont,
+            brk: self.brk || other.brk,
+        }
+    }
+}
+
+fn block_flow(block: &Block) -> Flow {
+    let mut flow = Flow {
+        fall: true,
+        ..Flow::default()
+    };
+    for statement in &block.statements {
+        if !flow.fall {
+            break;
+        }
+        let step = stmt_flow(statement);
+        flow = Flow {
+            fall: step.fall,
+            cont: flow.cont || step.cont,
+            brk: flow.brk || step.brk,
+        };
+    }
+    flow
+}
+
+fn stmt_flow(statement: &Stmt) -> Flow {
+    match statement {
+        Stmt::Break(_) => Flow {
+            brk: true,
+            ..Flow::default()
+        },
+        Stmt::Continue(_) => Flow {
+            cont: true,
+            ..Flow::default()
+        },
+        Stmt::Return { .. } => Flow::default(),
+        Stmt::If {
+            then_block,
+            else_block,
+            ..
+        } => {
+            let then_flow = block_flow(then_block);
+            let else_flow = match else_block {
+                Some(block) => block_flow(block),
+                None => Flow {
+                    fall: true,
+                    ..Flow::default()
+                },
+            };
+            then_flow.either(else_flow)
+        }
+        Stmt::Match {
+            arms, else_block, ..
+        } => {
+            let mut flow = match else_block {
+                Some(block) => block_flow(block),
+                None => Flow {
+                    fall: true,
+                    ..Flow::default()
+                },
+            };
+            for arm in arms {
+                flow = flow.either(block_flow(&arm.body));
+            }
+            flow
+        }
+        // A `while` may not enter, or may exit by its condition; the
+        // `break`/`continue` inside it target it, not the enclosing loop.
+        Stmt::While { .. } => Flow {
+            fall: true,
+            ..Flow::default()
+        },
+        // A `repeat` only falls through by breaking out of it.
+        Stmt::Loop { body, .. } => Flow {
+            fall: block_flow(body).brk,
+            ..Flow::default()
+        },
+        Stmt::Unsafe { body, .. } => block_flow(body),
+        _ => Flow {
+            fall: true,
+            ..Flow::default()
+        },
     }
 }
 

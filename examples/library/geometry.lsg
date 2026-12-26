@@ -1,0 +1,16 @@
+# Implementation of the geometry library declared in geometry.lsgh.
+# Tasks that are not declared in the header (square) stay private to this
+# file: consumers cannot reach them through the geometry namespace.
+include "geometry.lsgh"
+
+task square(n: integer) -> integer
+    give n * n
+end
+
+task length_squared(p: Point) -> integer
+    give square(p.x) + square(p.y)
+end
+
+task scale(p: Point, factor: integer) -> Point
+    give Point(p.x * factor, p.y * factor)
+end
