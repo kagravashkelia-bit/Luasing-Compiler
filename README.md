@@ -1651,6 +1651,15 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
   varargs, dynamic FFI (`.so`/PLT), C++ classes/exceptions across the
   boundary, threads and a custom linker.
 
+## Release 0.6.1
+
+- **`--triton` at `-O3` level.** Overflow, division, shift, bounds and null
+  checks now branch to out-of-line trap stubs at the end of each function
+  instead of jumping over an inline trap block, and redundant self-moves are
+  dropped. The hot loop of every checked operation is a single conditional
+  branch with no extra unconditional jump, bringing `--triton` code close to
+  `gcc -O3` on the benchmark suite.
+
 ## Release 0.6.0
 
 This release adds the ownership/borrow checker with `unsafe` blocks, Linux

@@ -993,6 +993,7 @@ fn make_fc<'a, 'b>(
         pin_temps: false,
         ret_ptr_offset: None,
         outgoing: 0,
+        cold_traps: Vec::new(),
         cur_span: Span::new(0, 0),
     }
 }
@@ -1192,6 +1193,10 @@ struct FnCompiler<'a, 'b> {
     /// keeps the invariant `rsp == -8 * (depth + outgoing) (mod 16)` true
     /// while an argument expression makes a nested call.
     outgoing: usize,
+    /// Trap stubs deferred to the end of the function, out of line with the
+    /// hot path (`--triton -O3` shape: one conditional branch, no jump over
+    /// an inline trap block on every overflowing operation).
+    cold_traps: Vec<(String, TrapKind, Span)>,
 }
 
 
@@ -1231,6 +1236,14 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         }
         self.c.asm.pop_r(Reg::Rbp);
         self.c.asm.ret();
+        // Emit the deferred trap stubs after the epilogue so the hot path
+        // never jumps over them: `jo trap` goes straight out of line.
+        let traps = std::mem::take(&mut self.cold_traps);
+        for (label, kind, span) in traps {
+            self.cur_span = span;
+            self.c.asm.label(&label);
+            self.emit_trap(kind);
+        }
         Ok(())
     }
 
@@ -1423,22 +1436,25 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     }
 
     /// Trap with code 76 when `reg` is zero (null pointer dereference).
+    /// Emit a trap stub at the end of the function and return its label.
+    fn defer_trap(&mut self, kind: TrapKind) -> String {
+        let label = self.c.next_label("trap");
+        self.cold_traps.push((label.clone(), kind, self.cur_span));
+        label
+    }
+
     fn emit_null_check(&mut self, reg: Reg) {
         let ok = self.c.next_label("not_null");
         self.c.asm.test_rr(reg, reg);
         self.c.asm.jcc(Cond::Ne, &ok);
-        self.emit_trap(TrapKind::NullPointer);
+        let trap = self.defer_trap(TrapKind::NullPointer);
+        self.c.asm.jmp_label(&trap);
         self.c.asm.label(&ok);
     }
 
     fn emit_overflow_check(&mut self) {
-        let overflow = self.c.next_label("overflow");
-        let done = self.c.next_label("overflow_done");
+        let overflow = self.defer_trap(TrapKind::Overflow);
         self.c.asm.jcc(Cond::O, &overflow);
-        self.c.asm.jmp_label(&done);
-        self.c.asm.label(&overflow);
-        self.emit_trap(TrapKind::Overflow);
-        self.c.asm.label(&done);
     }
 
 }
@@ -1701,6 +1717,7 @@ mod codegen_unit_tests {
             pin_temps: true,
             ret_ptr_offset: None,
             outgoing: 0,
+            cold_traps: Vec::new(),
             cur_span: Span::new(0, 0),
         };
         fc.bind_params(&f.params, 0).unwrap();

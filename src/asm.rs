@@ -310,6 +310,10 @@ impl Asm {
     }
 
     pub fn mov_rr(&mut self, dst: Reg, src: Reg) {
+        // Self-moves are no-ops (and never set flags): omit them.
+        if dst == src {
+            return;
+        }
         self.alu_rr(0x89, dst, src);
     }
     pub fn add_rr(&mut self, dst: Reg, src: Reg) {

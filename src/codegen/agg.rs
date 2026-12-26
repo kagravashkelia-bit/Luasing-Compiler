@@ -531,24 +531,22 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
                     self.c.asm.mov_rr(Reg::Rcx, Reg::Rax);
                 }
                 AssignOp::Div | AssignOp::Rem => {
-                    let nonzero = self.c.next_label("fdiv_nonzero");
+                    let zero_trap = self.defer_trap(TrapKind::Division);
                     self.c.asm.test_rr(Reg::R8, Reg::R8);
-                    self.c.asm.jcc(Cond::Ne, &nonzero);
-                    self.emit_trap(TrapKind::Division);
-                    self.c.asm.label(&nonzero);
+                    self.c.asm.jcc(Cond::E, &zero_trap);
                     self.c.asm.mov_rr(Reg::Rax, Reg::Rcx);
                     if unsigned {
                         self.c.asm.xor_rr(Reg::Rdx, Reg::Rdx);
                         self.c.asm.div_r(Reg::R8);
                     } else {
                         if elem.fixed_bits() == Some(64) {
+                            let min_trap = self.defer_trap(TrapKind::Division);
                             let normal = self.c.next_label("fdiv_normal");
                             self.c.asm.cmp_ri(Reg::R8, -1);
                             self.c.asm.jcc(Cond::Ne, &normal);
                             self.c.asm.mov_ri(Reg::R11, i64::MIN);
                             self.c.asm.cmp_rr(Reg::Rcx, Reg::R11);
-                            self.c.asm.jcc(Cond::Ne, &normal);
-                            self.emit_trap(TrapKind::Division);
+                            self.c.asm.jcc(Cond::E, &min_trap);
                             self.c.asm.label(&normal);
                         }
                         self.c.asm.cqo();

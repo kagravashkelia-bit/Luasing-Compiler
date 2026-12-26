@@ -1262,11 +1262,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// stores zero bytes and a compound `+=` stores one byte, so the result is
     /// a count, matching what `println_int(a[i] = 7)` prints as 0 or 1.
     pub(crate) fn bounds_check(&mut self, len: usize) {
-        let ok = self.c.next_label("bounds_ok");
+        let trap = self.defer_trap(TrapKind::Bounds);
         self.c.asm.cmp_ri(Reg::Rcx, len as i64);
-        self.c.asm.jcc(Cond::B, &ok);
-        self.emit_trap(TrapKind::Bounds);
-        self.c.asm.label(&ok);
+        self.c.asm.jcc(Cond::Ae, &trap);
     }
 
     /// Bounds check for `text[i]`: RCX holds the index and RDX the text
@@ -1274,7 +1272,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     /// text length, so a negative index also traps (exit code 70).
     pub(crate) fn text_bounds_check(&mut self) -> Result<(), String> {
         self.c.used.insert(Builtin::StrLen);
-        let ok = self.c.next_label("tbounds_ok");
+        let trap = self.defer_trap(TrapKind::Bounds);
         let span = self.cur_span;
         self.push_reg(Reg::Rcx, span)?; // index
         self.push_reg(Reg::Rdx, span)?; // text
@@ -1283,9 +1281,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.pop_reg(Reg::Rdx, span)?; // text
         self.pop_reg(Reg::Rcx, span)?; // index
         self.c.asm.cmp_rr(Reg::Rcx, Reg::Rax);
-        self.c.asm.jcc(Cond::B, &ok);
-        self.emit_trap(TrapKind::Bounds);
-        self.c.asm.label(&ok);
+        self.c.asm.jcc(Cond::Ae, &trap);
         Ok(())
     }
 }
