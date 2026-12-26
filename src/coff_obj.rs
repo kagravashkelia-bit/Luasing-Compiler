@@ -1,8 +1,10 @@
 //! Relocatable COFF object writer (`--emit-object`) for `win-x64`.
 //!
 //! Mirrors the ELF object writer: sections (`.text`, `.rdata`, `.data`,
-//! `.bss`), a COFF symbol table (exported tasks external, runtime helpers,
-//! internal tasks and data labels static, foreign tasks undefined) and
+//! `.bss`, plus a `.text$luasing_init` COMDAT holding the public
+//! `luasing_init` trampoline), a COFF symbol table (exported tasks
+//! external, runtime helpers, internal tasks and data labels static,
+//! foreign tasks undefined) and
 //! `IMAGE_REL_AMD64_REL32` relocations (plus `ADDR64` for absolute 64-bit
 //! references when a caller records one). No linker is needed to emit it.
 
@@ -15,6 +17,7 @@ const MACHINE_AMD64: u16 = 0x8664;
 const IMAGE_REL_AMD64_ADDR64: u16 = 0x0001;
 const IMAGE_REL_AMD64_REL32: u16 = 0x0004;
 
+const IMAGE_SCN_LNK_COMDAT: u32 = 0x0000_1000;
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
 const IMAGE_SCN_CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080;
@@ -31,7 +34,12 @@ const SECT_TEXT: i16 = 1;
 const SECT_RDATA: i16 = 2;
 const SECT_DATA: i16 = 3;
 const SECT_BSS: i16 = 4;
+/// COMDAT section holding only the public `luasing_init` trampoline.
+const SECT_INIT: i16 = 5;
 const SECT_UNDEF: i16 = 0;
+const INIT_SECTION_NAME: &str = ".text$luasing_init";
+/// IMAGE_COMDAT_SELECT_ANY: the linker keeps one copy of the section.
+const COMDAT_SELECT_ANY: u8 = 2;
 
 struct Sym {
     name: String,
@@ -39,6 +47,32 @@ struct Sym {
     section: i16,
     ty: u16,
     class: u8,
+    /// True only for the `luasing_init` COMDAT section symbol, which carries
+    /// a section-definition auxiliary record.
+    comdat: bool,
+}
+
+fn sym(name: String, value: u32, section: i16, ty: u16, class: u8) -> Sym {
+    Sym {
+        name,
+        value,
+        section,
+        ty,
+        class,
+        comdat: false,
+    }
+}
+
+/// CRC-32 (IEEE) as stored in a COMDAT section-definition auxiliary record.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    !crc
 }
 
 fn put_u16(buf: &mut [u8], off: usize, v: u16) {
@@ -87,14 +121,25 @@ fn data_section_number(sec: crate::pe::Section) -> i16 {
     }
 }
 
-fn encode_name(name: &str, strings: &mut Vec<u8>) -> [u8; 8] {
+/// Intern a long name in the string table, returning its offset. The table
+/// starts with its own 4-byte size, so offsets count from the table start.
+fn intern_string(name: &str, strings: &mut Vec<u8>, cache: &mut HashMap<String, u32>) -> u32 {
+    if let Some(off) = cache.get(name) {
+        return *off;
+    }
+    let off = strings.len() as u32;
+    strings.extend_from_slice(name.as_bytes());
+    strings.push(0);
+    cache.insert(name.to_string(), off);
+    off
+}
+
+fn encode_name(name: &str, strings: &mut Vec<u8>, cache: &mut HashMap<String, u32>) -> [u8; 8] {
     let mut out = [0u8; 8];
     if name.len() <= 8 {
         out[..name.len()].copy_from_slice(name.as_bytes());
     } else {
-        let off = strings.len() as u32;
-        strings.extend_from_slice(name.as_bytes());
-        strings.push(0);
+        let off = intern_string(name, strings, cache);
         out[4..8].copy_from_slice(&off.to_le_bytes());
     }
     out
@@ -117,12 +162,14 @@ pub fn build_object(
     let mut text = code.code.clone();
     let text_len = text.len();
 
-    // A standalone library object still needs the generated `luasing_init`
-    // entry point, but an object that defines its own `task main` already has
-    // an entry point. Do not export the generated boundaries in that case:
-    // two such objects would otherwise both define `main` and `luasing_init`.
-    // (Older COFF linkers do not resolve weak external defaults reliably.)
-    let has_generated_main = exported.iter().any(|(public, _)| public == "main");
+    // Every object exports `luasing_init`, but as a COMDAT (below) so
+    // several Luasing objects link together and the linker keeps one copy;
+    // that copy only initialises its own object, and each exported wrapper
+    // auto-initialises its own object, so which copy survives does not
+    // matter. `main`, when present, is a strong external: two objects with
+    // `task main` are a duplicate-symbol link error, never a silently
+    // discarded entry point.
+    let has_luasing_init = exported.iter().any(|(public, _)| public == "luasing_init");
 
     let mut text_labels: Vec<(String, usize)> = code
         .labels()
@@ -153,38 +200,38 @@ pub fn build_object(
         (".bss", SECT_BSS),
     ] {
         index_by_name.insert(name.to_string(), syms.len() as u32);
-        syms.push(Sym {
-            name: name.to_string(),
-            value: 0,
-            section: num,
-            ty: 0,
-            class: SYM_CLASS_STATIC,
-        });
+        syms.push(sym(name.to_string(), 0, num, 0, SYM_CLASS_STATIC));
+    }
+    if has_luasing_init {
+        index_by_name.insert(INIT_SECTION_NAME.to_string(), syms.len() as u32);
+        let mut section_sym = sym(
+            INIT_SECTION_NAME.to_string(),
+            0,
+            SECT_INIT,
+            0,
+            SYM_CLASS_STATIC,
+        );
+        section_sym.comdat = true;
+        syms.push(section_sym);
     }
     for (n, o) in &text_labels {
         if exported_labels.contains_key(n.as_str()) {
             continue;
         }
         index_by_name.insert(n.clone(), syms.len() as u32);
-        syms.push(Sym {
-            name: n.clone(),
-            value: *o as u32,
-            section: SECT_TEXT,
-            ty: SYM_TYPE_FUNC,
-            class: SYM_CLASS_STATIC,
-        });
+        syms.push(sym(
+            n.clone(),
+            *o as u32,
+            SECT_TEXT,
+            SYM_TYPE_FUNC,
+            SYM_CLASS_STATIC,
+        ));
     }
     let mut data_sorted: Vec<(&String, &(i16, usize))> = data_labels.iter().collect();
     data_sorted.sort_by(|a, b| a.1 .0.cmp(&b.1 .0).then(a.1 .1.cmp(&b.1 .1)).then(a.0.cmp(b.0)));
     for (n, (sec, off)) in data_sorted {
         index_by_name.insert(n.clone(), syms.len() as u32);
-        syms.push(Sym {
-            name: n.clone(),
-            value: *off as u32,
-            section: *sec,
-            ty: 0,
-            class: SYM_CLASS_STATIC,
-        });
+        syms.push(sym(n.clone(), *off as u32, *sec, 0, SYM_CLASS_STATIC));
     }
     let mut exported_sorted: Vec<&(String, String)> = exported.iter().collect();
     exported_sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -195,23 +242,32 @@ pub fn build_object(
             ));
         };
         if public == "luasing_init" || public == "main" {
-            // Internal fixups and the generated task main call this local code
-            // label. Keep it local even when the public entry point is exported.
+            // Internal fixups call this local code label directly. Keep it
+            // local even though the public entry point is also exported.
             if !index_by_name.contains_key(label.as_str()) {
                 index_by_name.insert(label.clone(), syms.len() as u32);
-                syms.push(Sym {
-                    name: label.clone(),
-                    value: *off as u32,
-                    section: SECT_TEXT,
-                    ty: SYM_TYPE_FUNC,
-                    class: SYM_CLASS_STATIC,
-                });
+                syms.push(sym(
+                    label.clone(),
+                    *off as u32,
+                    SECT_TEXT,
+                    SYM_TYPE_FUNC,
+                    SYM_CLASS_STATIC,
+                ));
             }
-            if has_generated_main {
-                // The object carries its own task main. Do not export a second
-                // entry point, so two Luasing objects can be linked together.
-                continue;
-            }
+        }
+        if public == "luasing_init" {
+            // The public symbol lives in its own COMDAT section as a jump
+            // trampoline to this object's `__exp_init`, so several objects
+            // can each provide it and the linker keeps exactly one.
+            index_by_name.insert(public.clone(), syms.len() as u32);
+            syms.push(sym(
+                public.clone(),
+                0,
+                SECT_INIT,
+                SYM_TYPE_FUNC,
+                SYM_CLASS_EXTERNAL,
+            ));
+            continue;
         }
         if let Some(existing) = index_by_name.get(public.as_str()) {
             // The public name is already a symbol (rare, e.g. a label with
@@ -224,13 +280,13 @@ pub fn build_object(
             continue;
         }
         index_by_name.insert(public.clone(), syms.len() as u32);
-        syms.push(Sym {
-            name: public.clone(),
-            value: *off as u32,
-            section: SECT_TEXT,
-            ty: SYM_TYPE_FUNC,
-            class: SYM_CLASS_EXTERNAL,
-        });
+        syms.push(sym(
+            public.clone(),
+            *off as u32,
+            SECT_TEXT,
+            SYM_TYPE_FUNC,
+            SYM_CLASS_EXTERNAL,
+        ));
     }
     let iat_names: HashMap<&str, &str> = iat_map
         .iter()
@@ -243,17 +299,11 @@ pub fn build_object(
             continue;
         }
         index_by_name.insert(name.clone(), syms.len() as u32);
-        syms.push(Sym {
-            name,
-            value: 0,
-            section: SECT_UNDEF,
-            ty: 0,
-            class: SYM_CLASS_EXTERNAL,
-        });
+        syms.push(sym(name, 0, SECT_UNDEF, 0, SYM_CLASS_EXTERNAL));
     }
 
     // Relocations for .text. Logical symbol indices are converted after all
-    // symbols exist because a weak external entry occupies two records.
+    // symbols exist because the COMDAT section symbol occupies two records.
     let mut relocs: Vec<u8> = Vec::new();
     let mut reloc_entries: Vec<(u32, u32)> = Vec::new();
     let mut reloc_count: u16 = 0;
@@ -281,13 +331,7 @@ pub fn build_object(
         } else {
             let idx = syms.len() as u32;
             index_by_name.insert(wanted.clone(), idx);
-            syms.push(Sym {
-                name: wanted,
-                value: 0,
-                section: SECT_UNDEF,
-                ty: 0,
-                class: SYM_CLASS_EXTERNAL,
-            });
+            syms.push(sym(wanted, 0, SECT_UNDEF, 0, SYM_CLASS_EXTERNAL));
             idx
         };
         // COFF has no addend field: trailing instruction bytes after the
@@ -308,25 +352,71 @@ pub fn build_object(
     let _ = IMAGE_REL_AMD64_ADDR64;
     let _ = IMAGE_SCN_LNK_INFO;
 
-    let slots: Vec<u32> = (0..syms.len() as u32).collect();
-    let num_symbols = syms.len() as u32;
+    // Physical symbol indices: the COMDAT section symbol occupies two
+    // records (itself plus its section-definition auxiliary record).
+    let mut slots: Vec<u32> = Vec::with_capacity(syms.len());
+    let mut physical = 0u32;
+    for s in &syms {
+        slots.push(physical);
+        physical += if s.comdat { 2 } else { 1 };
+    }
+    let num_symbols = physical;
     for (at, logical) in &reloc_entries {
         relocs.extend_from_slice(&at.to_le_bytes());
         relocs.extend_from_slice(&slots[*logical as usize].to_le_bytes());
         relocs.extend_from_slice(&IMAGE_REL_AMD64_REL32.to_le_bytes());
     }
 
+    // The COMDAT section holds only `jmp __exp_init` (E9 rel32). COFF
+    // REL32 computes S + A - P with A stored in the field, so A = -4 makes
+    // the displacement relative to the end of the jump instruction.
+    let mut init_bytes: Vec<u8> = Vec::new();
+    let mut init_relocs: Vec<u8> = Vec::new();
+    if has_luasing_init {
+        let label = exported
+            .iter()
+            .find(|(public, _)| public == "luasing_init")
+            .map(|(_, label)| label.clone())
+            .expect("has_luasing_init checked above");
+        let logical = index_by_name[label.as_str()];
+        init_bytes.push(0xE9);
+        init_bytes.extend_from_slice(&(-4i32).to_le_bytes());
+        init_relocs.extend_from_slice(&1u32.to_le_bytes());
+        init_relocs.extend_from_slice(&slots[logical as usize].to_le_bytes());
+        init_relocs.extend_from_slice(&IMAGE_REL_AMD64_REL32.to_le_bytes());
+    }
+
     // String table: 4-byte total size followed by NUL-terminated names.
     let mut strings: Vec<u8> = vec![0, 0, 0, 0];
+    let mut string_cache: HashMap<String, u32> = HashMap::new();
+    // The COMDAT section name is longer than 8 bytes, so its section header
+    // references it as `/<offset>` into this table.
+    let init_name_off = if has_luasing_init {
+        intern_string(INIT_SECTION_NAME, &mut strings, &mut string_cache)
+    } else {
+        0
+    };
     let mut symtab: Vec<u8> = Vec::with_capacity(syms.len() * 18);
     for s in &syms {
-        let name = encode_name(&s.name, &mut strings);
+        let name = encode_name(&s.name, &mut strings, &mut string_cache);
         symtab.extend_from_slice(&name);
         symtab.extend_from_slice(&s.value.to_le_bytes());
         symtab.extend_from_slice(&s.section.to_le_bytes());
         symtab.extend_from_slice(&s.ty.to_le_bytes());
         symtab.push(s.class);
-        symtab.push(0); // NumberOfAuxSymbols
+        symtab.push(if s.comdat { 1 } else { 0 }); // NumberOfAuxSymbols
+        if s.comdat {
+            // Section-definition auxiliary record: Length,
+            // NumberOfRelocations, NumberOfLinenumbers, CheckSum, Number
+            // (section index), Selection, then three unused bytes.
+            symtab.extend_from_slice(&(init_bytes.len() as u32).to_le_bytes());
+            symtab.extend_from_slice(&1u16.to_le_bytes());
+            symtab.extend_from_slice(&0u16.to_le_bytes());
+            symtab.extend_from_slice(&crc32(&init_bytes).to_le_bytes());
+            symtab.extend_from_slice(&(SECT_INIT as u16).to_le_bytes());
+            symtab.push(COMDAT_SELECT_ANY);
+            symtab.extend_from_slice(&[0, 0, 0]);
+        }
     }
     let strtab_size = strings.len() as u32;
     strings[0..4].copy_from_slice(&strtab_size.to_le_bytes());
@@ -337,10 +427,10 @@ pub fn build_object(
     let data_align = data.max_align(crate::pe::Section::Data).max(4);
     let bss_align = data.max_align(crate::pe::Section::Bss).max(4);
 
-    // Layout: 20-byte header, 4 section headers (40 bytes each), then the
+    // Layout: 20-byte header, section headers (40 bytes each), then the
     // raw data, relocations, symbol table and string table.
-    const N_SECTIONS: usize = 4;
-    let headers_end = 20 + N_SECTIONS * 40;
+    let n_sections: usize = if has_luasing_init { 5 } else { 4 };
+    let headers_end = 20 + n_sections * 40;
     let mut file: Vec<u8> = vec![0u8; headers_end];
 
     let place = |file: &mut Vec<u8>, bytes: &[u8], align: usize| -> (u32, u32) {
@@ -353,6 +443,8 @@ pub fn build_object(
     };
     let (text_ptr, text_size) = place(&mut file, &text, text_align);
     let (text_reloc_ptr, _) = place(&mut file, &relocs, 4);
+    let (init_ptr, init_size) = place(&mut file, &init_bytes, text_align);
+    let (init_reloc_ptr, _) = place(&mut file, &init_relocs, 4);
     let (rdata_ptr, rdata_size) = place(&mut file, &data.rdata, rdata_align);
     let (data_ptr, data_size) = place(&mut file, &data.data, data_align);
     // .bss has no raw data.
@@ -365,7 +457,7 @@ pub fn build_object(
 
     // COFF file header.
     put_u16(&mut file, 0, MACHINE_AMD64);
-    put_u16(&mut file, 2, N_SECTIONS as u16);
+    put_u16(&mut file, 2, n_sections as u16);
     put_u32(&mut file, 4, 0); // TimeDateStamp
     put_u32(&mut file, 8, symtab_ptr);
     put_u32(&mut file, 12, num_symbols);
@@ -440,6 +532,22 @@ pub fn build_object(
             | IMAGE_SCN_MEM_WRITE
             | align_flag(bss_align),
     );
+    if has_luasing_init {
+        section_header(
+            &mut file,
+            4,
+            &format!("/{init_name_off}"),
+            init_size,
+            init_ptr,
+            init_reloc_ptr,
+            1,
+            IMAGE_SCN_LNK_COMDAT
+                | IMAGE_SCN_CNT_CODE
+                | IMAGE_SCN_MEM_EXECUTE
+                | IMAGE_SCN_MEM_READ
+                | align_flag(text_align),
+        );
+    }
     // Silence unused warnings for fields kept for documentation/reference.
     let _ = (strtab_ptr, align_up(0, 1), text_len);
     Ok(file)

@@ -53,11 +53,11 @@ Verified for Luasing 0.6.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 28 checks passed, 0 failed (27 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **868 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **882 checks passed, 0 failed**
   with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **718 checks passed, 0 failed**
+- Windows/UEFI suite (`tests/run_tests.ps1`): **732 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 716 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 730 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -985,12 +985,24 @@ undefined) and `.rela.text` relocations (`R_X86_64_PLT32` for calls,
 and an object without exports links with `ld -r` and `cc -shared`; the Linux
 suite checks all of this with `readelf`, `nm`, `ld` and `cc`.
 
-On Linux, the generated `luasing_init` and generated C `main` are weak
-symbols in the ELF object, so two Luasing objects can be linked together.
-On `win-x64`, older COFF linkers do not resolve weak external defaults
-reliably. There the generated boundary labels stay local; an object with no
-`task main` exports a strong `luasing_init` for C callers, while an object
-with its own `task main` exports neither generated entry point. Declaring
+Several Luasing objects can be linked into one program, on both ELF and
+COFF. Each object carries its own globals, arena and stack state and is
+initialised exactly once, idempotently (re-initialising never resets its
+globals). When C or C++ owns `main`, one `luasing_init()` call before the
+first exported task is enough for all of them: the public `luasing_init`
+symbol is weak in ELF objects and COMDAT in COFF objects, so the linker
+keeps one copy without a duplicate-symbol error, and every exported task
+wrapper first ensures its own object is initialised before running, so
+exports stay safe even when the kept `luasing_init` belongs to another
+object — or when an export is called before any `luasing_init()`. A
+library object (no `task main`) exports `luasing_init` and its
+`export task` symbols; an object with a `task main` also exports a
+C-compatible `main` that initialises its own object and then runs the
+Luasing `main`, with any library objects alongside initialising on first
+export entry. The generated `main` is a strong symbol on both formats:
+exactly one `main` may exist in the final program, and linking two
+objects with `task main` (or one with a C `main`) is a duplicate-symbol
+link error, never a silently discarded `main`. Declaring
 `export task luasing_init` or `export task main` is rejected with a clear
 diagnostic. Linux ELF objects also carry an empty `.note.GNU-stack` section,
 so a linked binary does not get an executable stack by default.
@@ -1018,8 +1030,9 @@ C ABI: integer/pointer arguments in `rdi/rsi/rdx/rcx/r8/r9`, `real` in
 `xmm0`–`xmm7` with a separate counter, stack arguments after the 6th integer
 / 8th float, 16-byte alignment at the `call`, `boolean` normalized to 0/1,
 and `mut` scalars as out-pointers. Each `export task` gets a generated SysV
-wrapper, `luasing_init()` (idempotent: globals, arena, stack budget) is
-exported, and a Luasing `main` becomes a C-compatible `main`. `--emit-header
+wrapper that initialises its own object on first entry, `luasing_init()`
+(idempotent: globals, arena, stack budget) is exported, and a Luasing
+`main` becomes a C-compatible `main`. `--emit-header
 <path>` writes `luasing.h` (`int64_t`, `double`, `uint8_t`, `const char *`,
 `void *`, `extern "C"` guards, `luasing_init`). The Linux suite compiles C
 helpers, a C `main` and an exported-main object with `gcc` and runs them.
@@ -1033,9 +1046,11 @@ and the compiler generates a trampoline (`__cb_N`) that translates the
 platform C ABI into the internal convention, including `mut` out-pointers
 as declared by the task-pointer type. A task pointer held in a variable
 cannot cross, and C cannot hand a function pointer into an exported task;
-both are rejected with a diagnostic. The suites link a C helper that calls
-the trampoline back into a Luasing task (integers, a `double` and a `mut`)
-on Linux and Windows.
+both are rejected with a diagnostic. Like an exported wrapper, the
+trampoline initialises its own object before calling the task, so a stored
+callback is safe to invoke even before any `luasing_init()` call. The
+suites link a C helper that calls the trampoline back into a Luasing task
+(integers, a `double` and a `mut`) on Linux and Windows.
 
 ## Runtime traps
 

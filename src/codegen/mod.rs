@@ -445,6 +445,7 @@ fn compile_inner(
                         &order[i].label,
                         &f.params,
                         &f.ret,
+                        false,
                     )?;
                 }
             }
@@ -457,7 +458,14 @@ fn compile_inner(
             }
         }
     }
-    emit_callback_thunks(&mut c, target)?;
+    // In object mode a callback may be the first entry into this object, so
+    // its trampoline auto-initialises like an exported wrapper. In direct
+    // mode `main` has already initialised and there is no `__exp_init`.
+    emit_callback_thunks(
+        &mut c,
+        target,
+        object && matches!(target, Target::LinuxX64 | Target::WinX64),
+    )?;
     if target == Target::BaremetalX64 {
         for b in &c.used {
             if c.heap_enabled
@@ -1762,13 +1770,24 @@ fn emit_object_init_and_main(
     order: &[FnSig],
     target: Target,
 ) -> Result<(), String> {
-    // luasing_init: idempotent globals, stack budget.
+    // luasing_init: idempotent globals and stack budget. The budget is set
+    // only on the first entry into this object: exported wrappers and
+    // callback trampolines call this on every entry (so each object in a
+    // multi-object link initialises itself, whichever public `luasing_init`
+    // copy the linker kept), and resetting the limit on a nested re-entry
+    // through C would silently widen the budget and defeat the stack trap.
+    // Global initialisers are literals, so no user code runs here and the
+    // ready flag cannot be observed half-set by re-entrant Luasing code.
     c.asm.label("__exp_init");
     c.asm.push_r(Reg::Rbp);
     c.asm.mov_rr(Reg::Rbp, Reg::Rsp);
+    c.asm.mov_rm(Reg::Rax, Mem::rip("__rt_stack_limit"));
+    c.asm.test_rr(Reg::Rax, Reg::Rax);
+    c.asm.jcc(Cond::Ne, "__exp_init_limit_done");
     c.asm.mov_rr(Reg::Rax, Reg::Rsp);
     c.asm.sub_ri(Reg::Rax, 6 * 1024 * 1024);
     c.asm.mov_mr(Mem::rip("__rt_stack_limit"), Reg::Rax);
+    c.asm.label("__exp_init_limit_done");
     emit_global_init(c)?;
     c.asm.leave();
     c.asm.ret();
@@ -1776,12 +1795,22 @@ fn emit_object_init_and_main(
     for (i, f) in program.functions.iter().enumerate() {
         if f.exported {
             match target {
-                Target::LinuxX64 | Target::BaremetalX64 => {
-                    emit_export_wrapper(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?
-                }
-                Target::WinX64 => {
-                    emit_export_wrapper_win(c, &format!("__exp_{i}"), &order[i].label, &f.params, &f.ret)?
-                }
+                Target::LinuxX64 | Target::BaremetalX64 => emit_export_wrapper(
+                    c,
+                    &format!("__exp_{i}"),
+                    &order[i].label,
+                    &f.params,
+                    &f.ret,
+                    true,
+                )?,
+                Target::WinX64 => emit_export_wrapper_win(
+                    c,
+                    &format!("__exp_{i}"),
+                    &order[i].label,
+                    &f.params,
+                    &f.ret,
+                    true,
+                )?,
                 Target::UefiX64 => {}
             }
         }
@@ -1806,6 +1835,7 @@ fn emit_export_wrapper(
     target_label: &str,
     params: &[Param],
     ret: &Type,
+    auto_init: bool,
 ) -> Result<(), String> {
     const GP: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
     let mut src: Vec<BoundarySrc> = Vec::with_capacity(params.len());
@@ -1854,6 +1884,12 @@ fn emit_export_wrapper(
             c.asm.mov_mr(slot(i), Reg::Rax);
         }
     }
+    if auto_init {
+        // Arguments are spilled, so the init call cannot clobber them. The
+        // stack is 16-byte aligned here (saved rbp plus a 16-multiple slot
+        // area); `__exp_init` uses no shadow space or red zone.
+        c.asm.call_label("__exp_init");
+    }
     // Internal outgoing area: 32 bytes of shadow space plus stack arguments
     // 5..n, 16-byte aligned at the call.
     let area = 32 + 8 * n.saturating_sub(4);
@@ -1898,6 +1934,7 @@ fn emit_export_wrapper_win(
     target_label: &str,
     params: &[Param],
     ret: &Type,
+    auto_init: bool,
 ) -> Result<(), String> {
     let n = params.len();
     let slots = ((8 * n) + 15) / 16 * 16;
@@ -1926,6 +1963,12 @@ fn emit_export_wrapper_win(
             c.asm.mov_mr(slot(i), Reg::Rax);
         }
     }
+    if auto_init {
+        // Arguments are spilled, so the init call cannot clobber them. The
+        // stack is 16-byte aligned here (saved rbp plus a 16-multiple slot
+        // area); `__exp_init` uses no shadow space or red zone.
+        c.asm.call_label("__exp_init");
+    }
     // Internal outgoing area: 32 bytes shadow + stack arguments, aligned.
     let area = 32 + 8 * n.saturating_sub(4);
     let total = ((area as usize) + 15) / 16 * 16;
@@ -1953,7 +1996,7 @@ fn emit_export_wrapper_win(
 
 /// Emit every recorded C-ABI callback trampoline (`__cb_N`): it reads the
 /// platform C ABI arguments, hands them to the internal task and returns.
-fn emit_callback_thunks(c: &mut Compiler, target: Target) -> Result<(), String> {
+fn emit_callback_thunks(c: &mut Compiler, target: Target, auto_init: bool) -> Result<(), String> {
     let thunks = c.callback_thunks.clone();
     for th in &thunks {
         let params: Vec<Param> = th
@@ -1969,10 +2012,10 @@ fn emit_callback_thunks(c: &mut Compiler, target: Target) -> Result<(), String> 
             .collect();
         match target {
             Target::LinuxX64 | Target::BaremetalX64 => {
-                emit_export_wrapper(c, &th.label, &th.target, &params, &th.ret)?
+                emit_export_wrapper(c, &th.label, &th.target, &params, &th.ret, auto_init)?
             }
             Target::WinX64 => {
-                emit_export_wrapper_win(c, &th.label, &th.target, &params, &th.ret)?
+                emit_export_wrapper_win(c, &th.label, &th.target, &params, &th.ret, auto_init)?
             }
             Target::UefiX64 => {
                 return Err("task-pointer callbacks are not available on uefi-x64".to_string())

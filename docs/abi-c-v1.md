@@ -80,21 +80,50 @@ platform C ABI.
 
 ## Initialisation and `main`
 
-- When C or C++ owns `main`, the emitted object exports a generated,
-  idempotent `luasing_init(void)` that initialises globals, the arena and
-  the stack limit. It must be called before the first exported task. The
-  generated header declares it.
-- When the `.lsg` program has a `main` and is compiled to an object, the
-  object exports a C-compatible `main` that calls `luasing_init()` and then
-  the Luasing `main`.
-- In Linux ELF object files the generated `luasing_init` and generated C
-  `main` are **weak** symbols, so two Luasing objects can be linked together
-  without a duplicate-symbol error. On Windows COFF, older linkers do not
-  resolve weak external defaults reliably, so the generated boundary labels
-  remain local: an object without a `task main` exports a strong
-  `luasing_init`, and an object with its own `task main` exports neither
-  generated entry point. `export task luasing_init` and `export task main`
-  are reserved and rejected with a clear diagnostic.
+Each emitted object carries its own globals, arena and stack state, and
+each object is initialised exactly once, idempotently: initialising an
+object that is already initialised is a no-op and never resets its
+globals, so a value mutated through an exported task survives any later
+initialisation call.
+
+- When C or C++ owns `main`, call the generated `luasing_init(void)` once
+  before the first exported task. The generated header declares it. One
+  call is enough no matter how many Luasing objects are linked: the public
+  `luasing_init` symbol belongs to whichever object the linker kept (see
+  below) and initialises that object, and every exported task wrapper
+  first ensures that **its own** object is initialised before running.
+  Exports of the other objects are therefore safe after that single call,
+  in either link order. An exported task called before any
+  `luasing_init()` is likewise safe: its wrapper initialises its object
+  first. Calling `luasing_init()` once up front is still the documented
+  entry point; it initialises one object eagerly instead of on first use.
+- When the `.lsg` program has a `task main` and is compiled to an object,
+  the object exports a C-compatible `main` (on both ELF and COFF) that
+  initialises its own object and then calls the Luasing `main`, plus
+  `luasing_init` and any `export task` symbols. Library objects linked
+  alongside it need no extra call: their exports initialise them on first
+  entry, as above.
+- A library object (no `task main`) exports `luasing_init` and its
+  `export task` symbols, and no `main`. An object with neither exports
+  nor `task main` exports only `luasing_init`; linking it alongside other
+  Luasing objects is allowed and its state is simply unreachable from C.
+- The generated `luasing_init` never causes a duplicate-symbol error when
+  several Luasing objects are linked: it is a **weak** symbol in Linux ELF
+  objects and a **COMDAT** symbol in Windows COFF objects, so the linker
+  keeps one copy. Which copy is kept does not matter, because of the
+  per-object initialisation in each exported wrapper described above.
+- The generated C `main` is a **strong** symbol on both ELF and COFF.
+  Exactly one `main` may exist in the final program: linking two Luasing
+  objects that both have a `task main`, or a Luasing object with
+  `task main` together with a C `main`, is a duplicate-symbol link error.
+  No `main` is ever silently discarded or chosen by link order.
+- Global initialisers are literal values; no user code runs during
+  initialisation, so initialisation cannot re-enter itself through
+  Luasing code. V1 is single-threaded (see above); entering an exported
+  task or a callback from a signal handler or another thread is not
+  supported.
+- `export task luasing_init` and `export task main` are reserved and
+  rejected with a clear diagnostic.
 
 ## Callbacks
 
@@ -105,19 +134,26 @@ calls the task and converts the result back. `mut` scalars in the callback
 type are out-pointers, exactly as the Luasing type declares; passing a task
 whose `mut` flags differ is a type error. Callbacks are one-way (Luasing →
 C): a task pointer stored in a variable cannot cross, and an exported task
-cannot take or return a task-pointer.
+cannot take or return a task-pointer. A callback trampoline ensures its
+own object is initialised before calling the task, exactly like an
+exported task wrapper, so C may invoke a stored callback even if no
+`luasing_init()` call has happened yet.
 
 ## Status
 
 - `linux-x64` object mode: implemented (System V AMD64): `foreign task` calls,
   exported SysV wrappers, `luasing_init()`, C-compatible `main` and
-  `--emit-header`. ELF objects contain an empty `.note.GNU-stack` section, so
-  a linked binary does not get an executable stack by default.
+  `--emit-header`. Several Luasing objects link together under the
+  multi-object initialisation contract above. ELF objects contain an empty
+  `.note.GNU-stack` section, so a linked binary does not get an executable
+  stack by default.
 - `win-x64` object mode: implemented (Microsoft x64): COFF objects (symbols,
   `REL32` relocations), generated wrappers for `export task` (position-based
   `rcx/rdx/r8/r9` and `xmm0`–`xmm3`, 32-byte shadow space, stack from
   `[rsp+32]`), `real` in `foreign task` and existing `foreign "dll" task`,
-  `luasing_init()`, C-compatible `main` and `--emit-header`.
+  `luasing_init()`, C-compatible `main` and `--emit-header`. Several Luasing
+  objects link together under the multi-object initialisation contract
+  above.
 - `languages`: C, C++ through `extern "C"` and external assembly (GAS on
   Linux, NASM on Windows) are demonstrated in `examples/interop/`.
 
@@ -142,4 +178,7 @@ cannot take or return a task-pointer.
 
 This is version 1 of the boundary. Any change to the type mapping, the
 argument rules, or the `luasing_init` contract is a new version and a new
-document.
+document. Making the implementation honour this contract where it
+previously did not — every linked object initialising, no `main`
+silently discarded — is a conformance fix, not a new version: the
+C-facing signatures and the one-`luasing_init()`-call rule are unchanged.

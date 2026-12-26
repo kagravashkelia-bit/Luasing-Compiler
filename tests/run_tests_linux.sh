@@ -985,17 +985,19 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     check "emit-object rejects uefi-x64 target" 1 "$?"
     check "emit-object uefi message names the targets" ok "$(grep -q 'linux-x64' "$obj/obj_exports_uefi.o.log" && echo ok || echo missing)"
 
-    # AB01: generated boundary symbols are weak, so two objects link.
+    # AG01: luasing_init is weak and main is strong, so two library objects
+    # link and initialise both, while two task main objects are rejected.
     obj_compile interop/obj_weak_a.lsg "$obj/obj_weak_a.o"
     check "AB01 weak-a object compiles" 0 "$?"
     obj_compile interop/obj_weak_b.lsg "$obj/obj_weak_b.o"
     check "AB01 weak-b object compiles" 0 "$?"
     check "AB01 luasing_init is weak" ok "$(readelf -s "$obj/obj_weak_a.o" 2>/dev/null | grep ' luasing_init$' | grep -q 'WEAK' && echo ok || echo missing)"
-    check "AB01 main is weak" ok "$(readelf -s "$obj/obj_weak_a.o" 2>/dev/null | grep ' main$' | grep -q 'WEAK' && echo ok || echo missing)"
+    check "AG01 main is strong" ok "$(nm "$obj/obj_weak_a.o" 2>/dev/null | grep -q ' T main$' && echo ok || echo missing)"
     if command -v ld >/dev/null 2>&1; then
         ld -r "$obj/obj_weak_a.o" "$obj/obj_weak_b.o" -o "$obj/obj_weak_linked.o" 2>"$obj/obj_weak_ld.log"
-        check "AB01 ld -r links two objects that both define boundaries" 0 "$?"
-        check "AB01 linked object keeps both exports" ok "$(nm "$obj/obj_weak_linked.o" 2>/dev/null | grep -q ' T weak_a$' && nm "$obj/obj_weak_linked.o" | grep -q ' T weak_b$' && echo ok || echo missing)"
+        ld_code=$?
+        check "AG01 ld -r rejects two task main objects (duplicate main)" ok "$([[ $ld_code -ne 0 ]] && grep -qi 'multiple definition.*main' "$obj/obj_weak_ld.log" && echo ok || echo missing)"
+        check "AG01 both objects keep their exports" ok "$(nm "$obj/obj_weak_a.o" 2>/dev/null | grep -q ' T weak_a$' && nm "$obj/obj_weak_b.o" | grep -q ' T weak_b$' && echo ok || echo missing)"
     else
         echo "  SKIP AB01 two-object link check (binutils linker not installed; CI runs it)"
     fi
@@ -1027,6 +1029,52 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     done
 else
     echo "  SKIP object-mode checks (binutils readelf/nm not installed; CI runs them)"
+fi
+
+# ---- AG01: multi-object initialisation (linux-x64) ----
+# Two library objects linked with one C main that calls luasing_init() once
+# must both have their globals initialised, in either link order; two
+# objects that each define task main must fail to link (duplicate main)
+# instead of silently running only one; and luasing_init() stays idempotent.
+echo '== AG01 multi-object init (linux-x64) =='
+ag01="$out/ag01"
+mkdir -p "$ag01"
+for name in ag01_lib_a ag01_lib_b ag01_main_a ag01_main_b; do
+    timeout 60s "$LSGC" "$(hostpath "$tests/interop/$name.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$ag01/$name.o")" >"$ag01/$name.log" 2>&1
+    check "AG01 $name object compiles" 0 "$?"
+done
+ag01_cc=""
+if command -v cc >/dev/null 2>&1; then
+    ag01_cc=cc
+elif command -v gcc >/dev/null 2>&1; then
+    ag01_cc=gcc
+fi
+if [[ -n "$ag01_cc" ]]; then
+    for order in ab ba; do
+        if [[ "$order" = ab ]]; then
+            ag01_first=ag01_lib_a
+            ag01_second=ag01_lib_b
+        else
+            ag01_first=ag01_lib_b
+            ag01_second=ag01_lib_a
+        fi
+        "$ag01_cc" -o "$ag01/two_$order" "$tests/interop/ag01_two_objects_main.c" "$ag01/$ag01_first.o" "$ag01/$ag01_second.o" 2>"$ag01/two_$order.link.log"
+        check "AG01 C links two library objects ($order order)" 0 "$?"
+        timeout 15s "$ag01/two_$order" >"$ag01/two_$order.out" 2>"$ag01/two_$order.err"
+        check "AG01 two-object program exits 0 ($order order)" 0 "$?"
+        check_file "AG01 one luasing_init initialises both globals ($order order)" "$ag01/two_$order.out" 'a=11 b=22'
+    done
+    rm -f "$ag01/dup_main"
+    "$ag01_cc" -o "$ag01/dup_main" "$ag01/ag01_main_a.o" "$ag01/ag01_main_b.o" >"$ag01/dup_main.link.log" 2>&1
+    ag01_dup_code=$?
+    check "AG01 two task main objects fail to link (duplicate main)" ok "$([[ "$ag01_dup_code" -ne 0 ]] && grep -qiE '(multiple definition|duplicate symbol|already defined).*main' "$ag01/dup_main.link.log" && echo ok || echo "code=$ag01_dup_code: $(tr '\n' '|' <"$ag01/dup_main.link.log")")"
+    "$ag01_cc" -o "$ag01/idem" "$tests/interop/ag01_idem_main.c" "$ag01/ag01_lib_a.o" 2>"$ag01/idem.link.log"
+    check "AG01 C links the idempotence object" 0 "$?"
+    timeout 15s "$ag01/idem" >"$ag01/idem.out" 2>"$ag01/idem.err"
+    check "AG01 idempotence program exits 0" 0 "$?"
+    check_file "AG01 second luasing_init keeps the mutated global" "$ag01/idem.out" 'a=11|a=99'
+else
+    echo "  SKIP AG01 two-object, duplicate-main and idempotence link checks (no C compiler cc/gcc installed; CI runs them)"
 fi
 
 # ---- Linux shared-library imports (direct dynamic ELF) ----
@@ -1100,7 +1148,7 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         check_file "AD03 namespaced callback output" "$obj/ops_callback.out" 'cb=11105'
         timeout 60s "$LSGC" "$(hostpath "$tests/interop/luasing_main.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$obj/luasing_main.o")" >"$obj/luasing_main.log" 2>&1
         check "Z03 object with Luasing main compiles" 0 "$?"
-        check "Z03 object exports C main" ok "$(nm "$obj/luasing_main.o" | grep -q ' W main$' && echo ok || echo missing)"
+        check "Z03 object exports C main" ok "$(nm "$obj/luasing_main.o" | grep -q ' T main$' && echo ok || echo missing)"
         gcc -o "$obj/luasing_main" "$obj/luasing_main.o" 2>"$obj/luasing_main_link.log"
         check "Z03 C runtime links the exported main" 0 "$?"
         timeout 15s "$obj/luasing_main" >"$obj/luasing_main.out" 2>"$obj/luasing_main.err"
@@ -1678,6 +1726,7 @@ direct_linux=(
     interop/obj_exports interop/obj_empty interop/obj_foreign
     interop/ffi_linux_so interop/ffi_linux_so_mut
     interop/obj_weak_a interop/obj_weak_b interop/obj_foreign_mut
+    interop/ag01_lib_a interop/ag01_lib_b interop/ag01_main_a interop/ag01_main_b
     security/sec_export_reserved_main security/sec_export_reserved_luasing_init
     interop/c_boundary interop/luasing_main interop/callback
     interop/baremetal_mmio interop/baremetal_heap interop/baremetal_trap

@@ -144,10 +144,16 @@ pub fn build_object(
         });
     }
     let mut index_by_label: HashMap<String, u32> = HashMap::new();
-    // Local text labels (runtime helpers, internal tasks).
+    // Local text labels (runtime helpers, internal tasks). The generated
+    // boundary labels keep a local symbol too: internal calls to
+    // `__exp_init` must resolve to this object's own initialiser, not to
+    // the weak public `luasing_init` the linker may take from another
+    // object.
     for (n, o) in &text_labels {
-        if exported_labels.contains_key(n.as_str()) {
-            continue;
+        if let Some(public) = exported_labels.get(n.as_str()) {
+            if *public != "luasing_init" && *public != "main" {
+                continue;
+            }
         }
         let idx = syms.len() as u32;
         syms.push(Sym {
@@ -192,9 +198,14 @@ pub fn build_object(
             ));
         };
         let idx = syms.len() as u32;
-        // The generated C boundary entries are weak so every object file in
-        // a multi-object link can provide them without a duplicate definition.
-        let binding = if public == "luasing_init" || public == "main" {
+        // `luasing_init` is weak so every object file in a multi-object
+        // link can provide it; whichever copy the linker keeps only
+        // initialises its own object, and each exported wrapper
+        // auto-initialises its own object, so the choice does not matter.
+        // `main` is strong: two objects with `task main` (or one plus a C
+        // `main`) must be a duplicate-symbol link error, never a silently
+        // discarded entry point.
+        let binding = if public == "luasing_init" {
             STB_WEAK
         } else {
             STB_GLOBAL
@@ -207,7 +218,9 @@ pub fn build_object(
             value: *off as u64,
             size: size_at(*off),
         });
-        index_by_label.insert(label.clone(), idx);
+        // Keep the local boundary symbol (above) as the relocation target
+        // for internal references to this label.
+        index_by_label.entry(label.clone()).or_insert(idx);
     }
     // Exported data symbols (for example the baremetal `luasing_heap`
     // region): global OBJECT symbols at the data label with an explicit size.

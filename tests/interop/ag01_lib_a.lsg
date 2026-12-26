@@ -1,0 +1,13 @@
+# AG01: library object A. Its global must be initialised even when this
+# object is linked together with another Luasing library object and C calls
+# luasing_init() only once. set_a also serves the idempotence check: after
+# mutating the global, a second luasing_init() must not reset it.
+make ga: integer = 11
+
+export task get_a() -> integer
+    give ga
+end
+
+export task set_a(v: integer) -> nothing
+    ga = v
+end

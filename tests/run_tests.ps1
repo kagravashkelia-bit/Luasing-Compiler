@@ -1060,7 +1060,8 @@ if ($coffc.Ok) {
         Skip 'COFF link with C main' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
     }
 
-    # AB01: generated boundary symbols are weak externals with local defaults.
+    # AG01: luasing_init is COMDAT and main is a strong external, so two
+    # library objects link while two task main objects are rejected.
     $weakA = Join-Path $coffdir 'obj_weak_a.obj'
     $weakB = Join-Path $coffdir 'obj_weak_b.obj'
     $weakAc = Compile (Join-Path $tests 'interop/obj_weak_a.lsg') $weakA 'win-x64' '--emit-object'
@@ -1071,8 +1072,9 @@ if ($coffc.Ok) {
         $ld = Get-Command ld -ErrorAction SilentlyContinue
         if ($ld) {
             $combined = Join-Path $coffdir 'obj_weak_combined.obj'
-            & $ld.Source -r $weakA $weakB -o $combined 2>&1 | Out-Null
-            Check 'AB01 ld -r links two COFF objects that both define boundaries' ($LASTEXITCODE -eq 0) ("ld=" + $ld.Source + " exit=" + $LASTEXITCODE)
+            $ldOut = & $ld.Source -r $weakA $weakB -o $combined 2>&1
+            $ldCode = $LASTEXITCODE
+            Check 'AG01 ld -r rejects two COFF task main objects (duplicate main)' ($ldCode -ne 0 -and (($ldOut -join "`n") -match 'main')) ("ld=" + $ld.Source + " exit=" + $ldCode)
         } else {
             Skip 'AB01 two-object COFF link' 'no binutils ld found on PATH'
         }
@@ -1115,6 +1117,74 @@ if ($coffc.Ok) {
         $reservedText = ($r.Out + $r.Err) -replace '\s+', ' '
         Check "AB01 rejects exported task $reserved in object mode" (($r.Code -eq 1) -and ($reservedText -match [regex]::Escape("export task '$reserved' is reserved: the object file generates '$reserved'")) -and (-not (Test-Path $reservedOut))) ("code=" + $r.Code + " " + $reservedText)
     }
+}
+
+# ---- AG01: multi-object initialisation (win-x64 COFF) ----
+# Two library objects linked with one C main that calls luasing_init() once
+# must both have their globals initialised, in either link order; two
+# objects that each define task main must fail to link (duplicate main)
+# instead of silently running only one; and luasing_init() stays idempotent.
+Write-Host '== AG01 multi-object init (win-x64 COFF) =='
+$ag01dir = Join-Path $out 'ag01'
+New-Item -ItemType Directory -Force -Path $ag01dir | Out-Null
+$ag01objs = @{}
+foreach ($name in @('ag01_lib_a', 'ag01_lib_b', 'ag01_main_a', 'ag01_main_b')) {
+    $objPath = Join-Path $ag01dir ($name + '.obj')
+    $ag01objs[$name] = $objPath
+    $c = Compile (Join-Path $tests ('interop/' + $name + '.lsg')) $objPath 'win-x64' '--emit-object'
+    Check ('AG01 ' + $name + ' COFF object compiles') $c.Ok $c.Text
+}
+$ag01cc = $null
+foreach ($cand in @('gcc', 'clang')) {
+    $g = Get-Command $cand -ErrorAction SilentlyContinue
+    if ($g) { $ag01cc = $g.Source; break }
+}
+if (-not $ag01cc) {
+    foreach ($p in @('C:\msys64\mingw64\bin\gcc.exe', 'C:\msys64\ucrt64\bin\gcc.exe',
+                     'C:\mingw64\bin\gcc.exe', 'C:\ProgramData\mingw64\mingw64\bin\gcc.exe',
+                     'C:\Program Files\LLVM\bin\clang.exe')) {
+        if (Test-Path $p) { $ag01cc = $p; break }
+    }
+}
+if ($ag01cc) {
+    foreach ($order in @('ab', 'ba')) {
+        if ($order -eq 'ab') { $first = 'ag01_lib_a'; $second = 'ag01_lib_b' }
+        else { $first = 'ag01_lib_b'; $second = 'ag01_lib_a' }
+        $exe = Join-Path $ag01dir ('two_' + $order + '.exe')
+        Remove-Item $exe -Force -ErrorAction SilentlyContinue
+        & $ag01cc (Join-Path $tests 'interop/ag01_two_objects_main.c') $ag01objs[$first] $ag01objs[$second] -o $exe 2>&1 | Out-Null
+        Check ('AG01 C links two COFF library objects (' + $order + ' order)') ($LASTEXITCODE -eq 0) ('compiler=' + $ag01cc + ' exit=' + $LASTEXITCODE)
+        if (Test-Path $exe) {
+            $r = RunExe $exe
+            Check ('AG01 two-object COFF program exits 0 (' + $order + ' order)') ($r.Code -eq 0) ('code=' + $r.Code + ' ' + $r.Text)
+            CheckLines ('AG01 one luasing_init initialises both COFF globals (' + $order + ' order)') $r.Out @('a=11 b=22')
+        } else {
+            Check ('AG01 two-object COFF program exits 0 (' + $order + ' order)') $false 'executable not created'
+            CheckLines ('AG01 one luasing_init initialises both COFF globals (' + $order + ' order)') '' @('a=11 b=22')
+        }
+    }
+    $dupExe = Join-Path $ag01dir 'dup_main.exe'
+    Remove-Item $dupExe -Force -ErrorAction SilentlyContinue
+    $dupText = (& $ag01cc $ag01objs['ag01_main_a'] $ag01objs['ag01_main_b'] -o $dupExe 2>&1 | Out-String)
+    $dupCode = $LASTEXITCODE
+    Check 'AG01 two task main COFF objects fail to link (duplicate main)' (($dupCode -ne 0) -and ($dupText -match '(?i)(multiple definition|duplicate symbol|already defined).*main')) ('exit=' + $dupCode + ' ' + ($dupText -replace '\s+', ' '))
+    $idemExe = Join-Path $ag01dir 'idem.exe'
+    Remove-Item $idemExe -Force -ErrorAction SilentlyContinue
+    & $ag01cc (Join-Path $tests 'interop/ag01_idem_main.c') $ag01objs['ag01_lib_a'] -o $idemExe 2>&1 | Out-Null
+    Check 'AG01 C links the COFF idempotence object' ($LASTEXITCODE -eq 0) ('compiler=' + $ag01cc + ' exit=' + $LASTEXITCODE)
+    if (Test-Path $idemExe) {
+        $r = RunExe $idemExe
+        Check 'AG01 idempotence COFF program exits 0' ($r.Code -eq 0) ('code=' + $r.Code + ' ' + $r.Text)
+        CheckLines 'AG01 second luasing_init keeps the mutated COFF global' $r.Out @('a=11', 'a=99')
+    } else {
+        Check 'AG01 idempotence COFF program exits 0' $false 'executable not created'
+        CheckLines 'AG01 second luasing_init keeps the mutated COFF global' '' @('a=11', 'a=99')
+    }
+} else {
+    Skip 'AG01 two-object COFF link and run (ab order)' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
+    Skip 'AG01 two-object COFF link and run (ba order)' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
+    Skip 'AG01 duplicate-main COFF link' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
+    Skip 'AG01 idempotence COFF link and run' 'no C compiler (gcc/clang) found on PATH or in the usual install paths'
 }
 
 # ---- baremetal-x64 freestanding profile (AA01) ----
@@ -1629,6 +1699,8 @@ foreach ($k in $traps.Keys) { $referenced["security/$k"] = $true }
 foreach ($k in $syn.Keys) { $referenced["syntax/$k"] = $true }
 foreach ($d in $directWin) { $referenced[$d] = $true }
 foreach ($d in @('interop/obj_weak_a', 'interop/obj_weak_b', 'interop/obj_foreign_mut',
+                 'interop/ag01_lib_a', 'interop/ag01_lib_b',
+                 'interop/ag01_main_a', 'interop/ag01_main_b',
                  'security/sec_export_reserved_main', 'security/sec_export_reserved_luasing_init')) {
     $referenced[$d] = $true
 }

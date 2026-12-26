@@ -1,0 +1,5 @@
+# AG01: second object with a task main; see ag01_main_a.lsg.
+task main() -> integer
+    say("main b")
+    give 22
+end

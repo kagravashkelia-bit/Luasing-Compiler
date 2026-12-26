@@ -1,5 +1,6 @@
 # AB01: this object and obj_weak_b.lsg both provide the generated
-# luasing_init and main boundary symbols. They must be weak so both link.
+# luasing_init and main boundary symbols. luasing_init is weak/COMDAT;
+# main is strong, so linking both objects must fail as duplicate main.
 export task weak_a() -> integer
     give 11
 end
