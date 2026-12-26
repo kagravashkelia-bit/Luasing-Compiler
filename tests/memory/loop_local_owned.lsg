@@ -1,0 +1,10 @@
+task main()
+    make i: integer = 0
+    while i < 3
+        make p: pointer = malloc(16)
+        say(p == null)
+        free(p)
+        i = i + 1
+    end
+    say("ok")
+end

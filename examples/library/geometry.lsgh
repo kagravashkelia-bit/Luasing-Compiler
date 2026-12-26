@@ -1,0 +1,15 @@
+# Public interface of the geometry library.
+# The implementation lives in geometry.lsg; consumers include this header
+# and compile both .lsg files together (see README.md in this directory).
+namespace geometry
+
+record Point
+    x: integer
+    y: integer
+end
+
+const ORIGIN_X: integer = 0
+
+task length_squared(p: Point) -> integer
+
+task scale(p: Point, factor: integer) -> Point

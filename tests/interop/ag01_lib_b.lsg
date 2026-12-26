@@ -1,0 +1,8 @@
+# AG01: library object B, linked together with ag01_lib_a.lsg. Its global
+# must be initialised by the single luasing_init() call from C, in either
+# link order.
+make gb: integer = 22
+
+export task get_b() -> integer
+    give gb
+end

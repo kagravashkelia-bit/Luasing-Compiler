@@ -1,0 +1,15 @@
+# AG06: two shared libraries (libc + libm) in one dynamic ELF. The global
+# and the text arena live in .bss, which starts on the page after the
+# PT_GNU_RELRO GOT/.dynamic page, so both must stay writable at runtime.
+foreign "libc.so.6" task strlen(s: text) -> integer
+foreign "libm.so.6" task sqrt(x: real) -> real
+
+make counter: integer = 7
+
+task main()
+    counter = counter + strlen("hello")
+    say(counter)
+    say(sqrt(144.0))
+    make t: text = "arena " + "works"
+    say(t)
+end

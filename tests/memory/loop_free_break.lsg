@@ -1,0 +1,9 @@
+task main()
+    make p: pointer = malloc(16)
+    make i: integer = 0
+    while i < 2
+        free(p)
+        break
+    end
+    say("ok")
+end

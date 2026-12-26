@@ -1,0 +1,8 @@
+# AG06: a backslash is not a linux-x64 path separator. The library name is
+# copied verbatim into DT_NEEDED, so this must be rejected at compile time
+# instead of emitting a DT_NEEDED entry that can never resolve.
+foreign ".\\libx.so" task ag06_answer() -> integer
+
+task main()
+    say(ag06_answer())
+end

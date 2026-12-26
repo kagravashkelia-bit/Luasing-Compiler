@@ -1,0 +1,44 @@
+name: Feature request
+description: A language, compiler or tooling improvement for Luasing
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Luasing aims for readable syntax with total control of the
+        system, in the spirit of C and Go: primitives, not a
+        batteries-included framework. Proposals that fit that shape
+        are the easiest to accept.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that Luasing makes hard or impossible today? A short `.lsg` example of the current workaround helps.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: The syntax, builtin, flag or behaviour you are proposing, with an example of how it would read in Luasing.
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Targets affected
+      options:
+        - All targets
+        - win-x64
+        - linux-x64
+        - uefi-x64
+        - baremetal-x64
+        - Compiler / CLI only
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve the same problem, and why they fall short.

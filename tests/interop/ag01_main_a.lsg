@@ -1,0 +1,7 @@
+# AG01: object with a task main. Linking it with ag01_main_b.lsg (another
+# task main) must fail at link time with a duplicate main symbol instead of
+# silently running only one of them.
+task main() -> integer
+    say("main a")
+    give 11
+end

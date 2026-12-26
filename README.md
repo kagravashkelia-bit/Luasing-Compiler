@@ -53,11 +53,13 @@ Verified for Luasing 0.6.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 28 checks passed, 0 failed (27 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **868 checks passed, 0 failed**
-  with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **718 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **903 checks** with a native
+  `linux-x64` compiler (WSL locally, ubuntu-latest in CI); without QEMU the
+  same run ends `result: 888 passed, 0 failed, 15 skipped`, the 15 skipped
+  checks being the QEMU boot block, counted in the summary line.
+- Windows/UEFI suite (`tests/run_tests.ps1`): **748 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 716 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 746 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -109,8 +111,9 @@ Verified for Luasing 0.6.0:
 - The published v0.3.3 and v0.4.0 releases
   (<https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.4.0>)
   hold the platform assets and `SHA256SUMS.txt`.
-- Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
-  Windows suite on real Windows, both locally and on CI. The UEFI target
+- Windows-only features (vault, DLL FFI, CRLF pipes, sleep clamp) run in the
+  Windows suite on real Windows, both locally and on CI; Linux `.so` imports
+  run in the Linux suite. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
   `examples/arranque.lsg` in both suites; the real QEMU/EDK2 boot of
   `uefi_input` runs in the Windows suite when QEMU is installed.
@@ -327,6 +330,9 @@ allowed pure builtins and the difference with `uefi-x64` are in
   directory. Diagnostics point at the header's own line and column. On
   Windows the reported path no longer carries the `\\?\` verbatim prefix.
   The bundled `examples/baremetal/boot.lsgh` is a working header.
+  `examples/library/` is a complete namespaced library: `geometry.lsgh`
+  (interface), `geometry.lsg` (implementation) and a consumer `main.lsg`,
+  compiled together as separate inputs.
 - A header whose first declaration is `namespace name` is a module interface:
   it may contain types, constants, globals, `foreign task` and bodyless `task`
   declarations. Compile implementations and consumers together as separate
@@ -932,6 +938,33 @@ end
 - A Linux import needs a name ending in `.so` or containing `.so.`. The
   direct output is static when there are no library imports; it becomes a
   dynamic ELF only when a named import is present.
+- A dynamic Linux binary requires the glibc x86-64 loader at the fixed
+  interpreter path `/lib64/ld-linux-x86-64.so.2` (`PT_INTERP`). On a musl
+  system such as Alpine that path does not exist (musl's loader is
+  `/lib/ld-musl-x86_64.so.1`), and NixOS does not provide it by default
+  either, so the program does not start at all — the shell reports
+  "No such file or directory" even though the binary exists. It runs on
+  such systems only if a glibc loader is installed at that exact path
+  (for example through nix-ld or an FHS environment) and the named
+  libraries are glibc builds; rewriting the interpreter with `patchelf`
+  is outside the tested support. A Linux program with no library imports
+  stays fully static and has no loader requirement.
+- The library name is copied verbatim into `DT_NEEDED` and follows the
+  loader's rules: a plain name such as `"libc.so.6"` is searched in the
+  loader's library paths (system paths, `LD_LIBRARY_PATH`, the cache),
+  while a name containing `/` is a path taken as written — absolute
+  (`"/opt/lib/libx.so"`), relative to the working directory
+  (`"./libx.so"`, `"sub/libx.so"`), or relative to the executable with
+  `"$ORIGIN/libx.so"`. A backslash is not a Linux path separator and is
+  rejected at compile time.
+- Every imported symbol is resolved when the program loads
+  (`DT_BIND_NOW`, full RELRO: the GOT is read-only after relocation), so
+  a missing library or symbol fails in the loader with exit code 127
+  before `main` runs, even if the foreign task is never called.
+- Only functions can be declared as `foreign task`. Data and TLS symbols
+  (for example `errno` or `stdout`) and variadic functions (for example
+  `printf`) cannot be declared; call a fixed-arity wrapper from your own
+  shared library instead.
 - In Linux object mode a named `.so` import cannot be embedded. Declare a
   plain `foreign task` instead and let the system linker resolve it with
   `-l` or `-Wl` flags.
@@ -985,12 +1018,24 @@ undefined) and `.rela.text` relocations (`R_X86_64_PLT32` for calls,
 and an object without exports links with `ld -r` and `cc -shared`; the Linux
 suite checks all of this with `readelf`, `nm`, `ld` and `cc`.
 
-On Linux, the generated `luasing_init` and generated C `main` are weak
-symbols in the ELF object, so two Luasing objects can be linked together.
-On `win-x64`, older COFF linkers do not resolve weak external defaults
-reliably. There the generated boundary labels stay local; an object with no
-`task main` exports a strong `luasing_init` for C callers, while an object
-with its own `task main` exports neither generated entry point. Declaring
+Several Luasing objects can be linked into one program, on both ELF and
+COFF. Each object carries its own globals, arena and stack state and is
+initialised exactly once, idempotently (re-initialising never resets its
+globals). When C or C++ owns `main`, one `luasing_init()` call before the
+first exported task is enough for all of them: the public `luasing_init`
+symbol is weak in ELF objects and COMDAT in COFF objects, so the linker
+keeps one copy without a duplicate-symbol error, and every exported task
+wrapper first ensures its own object is initialised before running, so
+exports stay safe even when the kept `luasing_init` belongs to another
+object — or when an export is called before any `luasing_init()`. A
+library object (no `task main`) exports `luasing_init` and its
+`export task` symbols; an object with a `task main` also exports a
+C-compatible `main` that initialises its own object and then runs the
+Luasing `main`, with any library objects alongside initialising on first
+export entry. The generated `main` is a strong symbol on both formats:
+exactly one `main` may exist in the final program, and linking two
+objects with `task main` (or one with a C `main`) is a duplicate-symbol
+link error, never a silently discarded `main`. Declaring
 `export task luasing_init` or `export task main` is rejected with a clear
 diagnostic. Linux ELF objects also carry an empty `.note.GNU-stack` section,
 so a linked binary does not get an executable stack by default.
@@ -1018,8 +1063,9 @@ C ABI: integer/pointer arguments in `rdi/rsi/rdx/rcx/r8/r9`, `real` in
 `xmm0`–`xmm7` with a separate counter, stack arguments after the 6th integer
 / 8th float, 16-byte alignment at the `call`, `boolean` normalized to 0/1,
 and `mut` scalars as out-pointers. Each `export task` gets a generated SysV
-wrapper, `luasing_init()` (idempotent: globals, arena, stack budget) is
-exported, and a Luasing `main` becomes a C-compatible `main`. `--emit-header
+wrapper that initialises its own object on first entry, `luasing_init()`
+(idempotent: globals, arena, stack budget) is exported, and a Luasing
+`main` becomes a C-compatible `main`. `--emit-header
 <path>` writes `luasing.h` (`int64_t`, `double`, `uint8_t`, `const char *`,
 `void *`, `extern "C"` guards, `luasing_init`). The Linux suite compiles C
 helpers, a C `main` and an exported-main object with `gcc` and runs them.
@@ -1033,9 +1079,11 @@ and the compiler generates a trampoline (`__cb_N`) that translates the
 platform C ABI into the internal convention, including `mut` out-pointers
 as declared by the task-pointer type. A task pointer held in a variable
 cannot cross, and C cannot hand a function pointer into an exported task;
-both are rejected with a diagnostic. The suites link a C helper that calls
-the trampoline back into a Luasing task (integers, a `double` and a `mut`)
-on Linux and Windows.
+both are rejected with a diagnostic. Like an exported wrapper, the
+trampoline initialises its own object before calling the task, so a stored
+callback is safe to invoke even before any `luasing_init()` call. The
+suites link a C helper that calls the trampoline back into a Luasing task
+(integers, a `double` and a `mut`) on Linux and Windows.
 
 ## Runtime traps
 
@@ -1641,6 +1689,8 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
 - `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
   (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
   are compiled, linked and run by the suites.
+- `examples/library/` is a minimal `.lsgh` library (hand-written namespaced
+  header plus implementation and consumer) compiled and run by both suites.
 - Hardware access builtins (baremetal-x64 only): `volatile_read8/16/32/64`,
   `volatile_write8/16/32/64`, `memory_barrier`, `port_in8/16/32`,
   `port_out8/16/32`, `cpu_hlt`, `cpu_cli`, `cpu_sti`, `cpu_pause`. They are
@@ -1648,8 +1698,8 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
   are rejected on hosted targets with a diagnostic and help.
 
 - Out of scope in this series: inline assembly, `foreign record` layouts,
-  varargs, dynamic FFI (`.so`/PLT), C++ classes/exceptions across the
-  boundary, threads and a custom linker.
+  varargs, C++ classes/exceptions across the boundary, threads and a custom
+  linker.
 
 ## Release 0.6.0
 
@@ -1720,7 +1770,9 @@ See [Status](#status) for the verification counts and the
   Constrained UEFI firmware may refuse a 16 MiB loader allocation, so very
   large UEFI programs can fail to load there; only OVMF/EDK2 in QEMU has been
   exercised.
-- Foreign tasks are `win-x64` only; Linux and UEFI have no dynamic loader.
+- Foreign library imports exist on `win-x64` (DLL) and `linux-x64`
+  (`.so`, glibc loader required as described under Foreign tasks); UEFI
+  and baremetal have no dynamic loader.
 - No bitfields, no variadic task syntax, no top-level function-pointer
   initializers other than `null`, no threads, no debug info/DWARF/PDB, no
   LSP/REPL, no source formatter.
