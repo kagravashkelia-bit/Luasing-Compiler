@@ -37,6 +37,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let saved_depth = self.depth;
         let saved_outgoing = self.outgoing;
         let saved_cur_span = self.cur_span;
+        let saved_cold_traps = std::mem::take(&mut self.cold_traps);
 
         let result = f(self);
 
@@ -65,6 +66,7 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         self.depth = saved_depth;
         self.outgoing = saved_outgoing;
         self.cur_span = saved_cur_span;
+        self.cold_traps = saved_cold_traps;
 
         result
     }
