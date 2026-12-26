@@ -53,11 +53,13 @@ Verified for Luasing 0.6.0:
 - `cargo build --release`: successful, also with `RUSTFLAGS=-D warnings`.
 - `cargo test --release`: 28 checks passed, 0 failed (27 library unit tests and
   1 binary version test).
-- Linux suite (`tests/run_tests_linux.sh`): **882 checks passed, 0 failed**
-  with a native `linux-x64` compiler (WSL locally, ubuntu-latest in CI).
-- Windows/UEFI suite (`tests/run_tests.ps1`): **732 checks passed, 0 failed**
+- Linux suite (`tests/run_tests_linux.sh`): **903 checks** with a native
+  `linux-x64` compiler (WSL locally, ubuntu-latest in CI); without QEMU the
+  same run ends `result: 888 passed, 0 failed, 15 skipped`, the 15 skipped
+  checks being the QEMU boot block, counted in the summary line.
+- Windows/UEFI suite (`tests/run_tests.ps1`): **748 checks passed, 0 failed**
   with QEMU/EDK2 installed locally (0 skipped); on the GitHub `windows-latest`
-  runner (no QEMU/EDK2) 730 checks pass, 0 fail and the two real UEFI boot
+  runner (no QEMU/EDK2) 746 checks pass, 0 fail and the two real UEFI boot
   checks are reported as an explicit SKIP.
 - CI (`.github/workflows/ci.yml`) runs both suites on ubuntu-latest and
   windows-latest for every branch push and pull request (tag pushes run the
@@ -109,8 +111,9 @@ Verified for Luasing 0.6.0:
 - The published v0.3.3 and v0.4.0 releases
   (<https://github.com/kagravashkelia-bit/Luasing-Compiler/releases/tag/v0.4.0>)
   hold the platform assets and `SHA256SUMS.txt`.
-- Windows-only features (vault, FFI, CRLF pipes, sleep clamp) run in the
-  Windows suite on real Windows, both locally and on CI. The UEFI target
+- Windows-only features (vault, DLL FFI, CRLF pipes, sleep clamp) run in the
+  Windows suite on real Windows, both locally and on CI; Linux `.so` imports
+  run in the Linux suite. The UEFI target
   compiles `tests/uefi/uefi_input.lsg`, `tests/uefi/uefi_pointers.lsg` and
   `examples/arranque.lsg` in both suites; the real QEMU/EDK2 boot of
   `uefi_input` runs in the Windows suite when QEMU is installed.
@@ -327,6 +330,9 @@ allowed pure builtins and the difference with `uefi-x64` are in
   directory. Diagnostics point at the header's own line and column. On
   Windows the reported path no longer carries the `\\?\` verbatim prefix.
   The bundled `examples/baremetal/boot.lsgh` is a working header.
+  `examples/library/` is a complete namespaced library: `geometry.lsgh`
+  (interface), `geometry.lsg` (implementation) and a consumer `main.lsg`,
+  compiled together as separate inputs.
 - A header whose first declaration is `namespace name` is a module interface:
   it may contain types, constants, globals, `foreign task` and bodyless `task`
   declarations. Compile implementations and consumers together as separate
@@ -932,6 +938,33 @@ end
 - A Linux import needs a name ending in `.so` or containing `.so.`. The
   direct output is static when there are no library imports; it becomes a
   dynamic ELF only when a named import is present.
+- A dynamic Linux binary requires the glibc x86-64 loader at the fixed
+  interpreter path `/lib64/ld-linux-x86-64.so.2` (`PT_INTERP`). On a musl
+  system such as Alpine that path does not exist (musl's loader is
+  `/lib/ld-musl-x86_64.so.1`), and NixOS does not provide it by default
+  either, so the program does not start at all — the shell reports
+  "No such file or directory" even though the binary exists. It runs on
+  such systems only if a glibc loader is installed at that exact path
+  (for example through nix-ld or an FHS environment) and the named
+  libraries are glibc builds; rewriting the interpreter with `patchelf`
+  is outside the tested support. A Linux program with no library imports
+  stays fully static and has no loader requirement.
+- The library name is copied verbatim into `DT_NEEDED` and follows the
+  loader's rules: a plain name such as `"libc.so.6"` is searched in the
+  loader's library paths (system paths, `LD_LIBRARY_PATH`, the cache),
+  while a name containing `/` is a path taken as written — absolute
+  (`"/opt/lib/libx.so"`), relative to the working directory
+  (`"./libx.so"`, `"sub/libx.so"`), or relative to the executable with
+  `"$ORIGIN/libx.so"`. A backslash is not a Linux path separator and is
+  rejected at compile time.
+- Every imported symbol is resolved when the program loads
+  (`DT_BIND_NOW`, full RELRO: the GOT is read-only after relocation), so
+  a missing library or symbol fails in the loader with exit code 127
+  before `main` runs, even if the foreign task is never called.
+- Only functions can be declared as `foreign task`. Data and TLS symbols
+  (for example `errno` or `stdout`) and variadic functions (for example
+  `printf`) cannot be declared; call a fixed-arity wrapper from your own
+  shared library instead.
 - In Linux object mode a named `.so` import cannot be embedded. Declare a
   plain `foreign task` instead and let the system linker resolve it with
   `-l` or `-Wl` flags.
@@ -1656,6 +1689,8 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
 - `examples/interop/` (Linux: C, GNU assembly, C++) and `examples/interop/win/`
   (Windows: C, NASM `popcnt rax, rcx`, C++) have the exact build commands and
   are compiled, linked and run by the suites.
+- `examples/library/` is a minimal `.lsgh` library (hand-written namespaced
+  header plus implementation and consumer) compiled and run by both suites.
 - Hardware access builtins (baremetal-x64 only): `volatile_read8/16/32/64`,
   `volatile_write8/16/32/64`, `memory_barrier`, `port_in8/16/32`,
   `port_out8/16/32`, `cpu_hlt`, `cpu_cli`, `cpu_sti`, `cpu_pause`. They are
@@ -1663,8 +1698,8 @@ in [docs/abi-c-v1.md](docs/abi-c-v1.md)) without touching the direct mode:
   are rejected on hosted targets with a diagnostic and help.
 
 - Out of scope in this series: inline assembly, `foreign record` layouts,
-  varargs, dynamic FFI (`.so`/PLT), C++ classes/exceptions across the
-  boundary, threads and a custom linker.
+  varargs, C++ classes/exceptions across the boundary, threads and a custom
+  linker.
 
 ## Release 0.6.0
 
@@ -1735,7 +1770,9 @@ See [Status](#status) for the verification counts and the
   Constrained UEFI firmware may refuse a 16 MiB loader allocation, so very
   large UEFI programs can fail to load there; only OVMF/EDK2 in QEMU has been
   exercised.
-- Foreign tasks are `win-x64` only; Linux and UEFI have no dynamic loader.
+- Foreign library imports exist on `win-x64` (DLL) and `linux-x64`
+  (`.so`, glibc loader required as described under Foreign tasks); UEFI
+  and baremetal have no dynamic loader.
 - No bitfields, no variadic task syntax, no top-level function-pointer
   initializers other than `null`, no threads, no debug info/DWARF/PDB, no
   LSP/REPL, no source formatter.

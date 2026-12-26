@@ -25,6 +25,7 @@ tests="$root/tests"
 out="$tests/out/linux"
 pass=0
 fail=0
+skipped=0
 failed=()
 
 if [[ -z "${LSGC:-}" ]]; then
@@ -65,6 +66,15 @@ hostpath() {
 rm -rf "$out"
 mkdir -p "$out"
 mkdir -p "$tests/out"
+
+# Record a skipped block: $1 is how many checks the block would have run
+# (counted at each call site, loops expanded), $2 the reason. The summary
+# line reports skipped checks, not skipped lines, so pass+fail+skipped
+# stays comparable with the declared total when tools are missing.
+skip_checks() { # count message
+    skipped=$((skipped + $1))
+    printf '  SKIP %s [%s checks skipped]\n' "$2" "$1"
+}
 
 check() { # name expected actual
     if [[ "$2" = "$3" ]]; then
@@ -898,6 +908,9 @@ declare -A memory_ok=(
     [unsafe_block]='false|ok'
     [valid_borrow]='7|7'
     [realloc_reassign]='ok'
+    [loop_reassign_free]='false|false|false|ok'
+    [loop_local_owned]='false|false|false|ok'
+    [loop_free_break]='ok'
 )
 for name in "${!memory_ok[@]}"; do
     if compile "$tests/memory/$name.lsg" "$mem/$name"; then
@@ -917,6 +930,8 @@ declare -A memory_rejects=(
     [realloc_ignored_invalid]="use of moved pointer 'p'"
     [param_free_twice]="cannot free borrowed parameter 'p'"
     [param_free_callee]="cannot free borrowed parameter 'p'"
+    [loop_double_free]="double free of pointer 'p' on a later loop iteration"
+    [loop_move_reuse]="use of moved pointer 'p' on a later loop iteration"
 )
 for name in "${!memory_rejects[@]}"; do
     compile "$tests/memory/$name.lsg" "$mem/$name"
@@ -972,11 +987,11 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
             cc -nostdlib -shared -o "$obj/obj_empty.so" "$obj/obj_empty.o" 2>"$obj/cc.log"
             check "cc links the empty-exports object" 0 "$?"
         else
-            echo "  SKIP cc link check (C compiler not installed; CI runs it)"
+            skip_checks 1 "cc link check (C compiler not installed; CI runs it)"
         fi
     else
-        echo "  SKIP ld link check (binutils linker not installed; CI runs it)"
-        echo "  SKIP cc link check (binutils linker not installed; CI runs it)"
+        skip_checks 1 "ld link check (binutils linker not installed; CI runs it)"
+        skip_checks 1 "cc link check (binutils linker not installed; CI runs it)"
     fi
 
     timeout 60s "$LSGC" "$(hostpath "$tests/interop/obj_exports.lsg")" --target win-x64 --emit-object -o "$(hostpath "$obj/obj_exports_win.obj")" >"$obj/obj_exports_win.obj.log" 2>&1
@@ -999,7 +1014,7 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         check "AG01 ld -r rejects two task main objects (duplicate main)" ok "$([[ $ld_code -ne 0 ]] && grep -qi 'multiple definition.*main' "$obj/obj_weak_ld.log" && echo ok || echo missing)"
         check "AG01 both objects keep their exports" ok "$(nm "$obj/obj_weak_a.o" 2>/dev/null | grep -q ' T weak_a$' && nm "$obj/obj_weak_b.o" | grep -q ' T weak_b$' && echo ok || echo missing)"
     else
-        echo "  SKIP AB01 two-object link check (binutils linker not installed; CI runs it)"
+        skip_checks 2 "AB01 two-object link check (binutils linker not installed; CI runs it)"
     fi
 
     # AB02: ELF objects carry an empty, executable-free .note.GNU-stack.
@@ -1017,7 +1032,7 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         check "AB03 foreign mut program exits 0" 0 "$?"
         check_file "AB03 foreign mut output" "$obj/obj_foreign_mut.out" 'mut_integer=42|mut_real=4.0'
     else
-        echo "  SKIP AB03 foreign mut run check (C compiler not installed; CI runs it)"
+        skip_checks 3 "AB03 foreign mut run check (C compiler not installed; CI runs it)"
     fi
 
     # AB01: exported tasks using the generated boundary names are rejected.
@@ -1028,7 +1043,7 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         check "AB01 reserved $reserved names the generated symbol" ok "$(grep -qF "export task '$reserved' is reserved: the object file generates '$reserved'" "$obj/reserved_$reserved.log" && echo ok || echo missing)"
     done
 else
-    echo "  SKIP object-mode checks (binutils readelf/nm not installed; CI runs them)"
+    skip_checks 35 "object-mode checks (binutils readelf/nm not installed; CI runs them)"
 fi
 
 # ---- AG01: multi-object initialisation (linux-x64) ----
@@ -1074,7 +1089,7 @@ if [[ -n "$ag01_cc" ]]; then
     check "AG01 idempotence program exits 0" 0 "$?"
     check_file "AG01 second luasing_init keeps the mutated global" "$ag01/idem.out" 'a=11|a=99'
 else
-    echo "  SKIP AG01 two-object, duplicate-main and idempotence link checks (no C compiler cc/gcc installed; CI runs them)"
+    skip_checks 10 "AG01 two-object, duplicate-main and idempotence link checks (no C compiler cc/gcc installed; CI runs them)"
 fi
 
 # ---- Linux shared-library imports (direct dynamic ELF) ----
@@ -1087,8 +1102,11 @@ if compile "$tests/interop/ffi_linux_so.lsg" "$ffi_dyn/strlen"; then
         check "Linux .so import has PT_INTERP" ok "$(readelf -l "$ffi_dyn/strlen" 2>/dev/null | grep -q 'Requesting program interpreter' && echo ok || echo missing)"
         check "Linux .so import needs libc" ok "$(readelf -d "$ffi_dyn/strlen" 2>/dev/null | grep -q 'NEEDED.*libc\.so\.6' && echo ok || echo missing)"
         check "Linux .so import uses a GLOB_DAT GOT slot" ok "$(readelf -r --use-dynamic "$ffi_dyn/strlen" 2>/dev/null | grep -q 'R_X86_64_GLOB_DAT' && echo ok || echo missing)"
+        check "Linux .so import has PT_GNU_RELRO" ok "$(readelf -l "$ffi_dyn/strlen" 2>/dev/null | grep -q 'GNU_RELRO' && echo ok || echo missing)"
+        check "Linux .so import binds now" ok "$(readelf -d "$ffi_dyn/strlen" 2>/dev/null | grep -q '(BIND_NOW)' && echo ok || echo missing)"
+        check "Linux .so import sets DF_BIND_NOW" ok "$(readelf -d "$ffi_dyn/strlen" 2>/dev/null | grep -qE '\(FLAGS\).*BIND_NOW' && echo ok || echo missing)"
     else
-        echo "  SKIP Linux .so dynamic metadata checks (readelf not installed)"
+        skip_checks 6 "Linux .so dynamic metadata checks (readelf not installed)"
     fi
     timeout 15s "$ffi_dyn/strlen" >"$ffi_dyn/strlen.out" 2>"$ffi_dyn/strlen.err"
     check "Linux .so import program exits 0" 0 "$?"
@@ -1103,6 +1121,22 @@ if compile "$tests/interop/ffi_linux_so_mut.lsg" "$ffi_dyn/strtol"; then
 else
     check "Linux .so import mut compiles" ok "compile failed: $(head -1 "$ffi_dyn/strtol.log")"
 fi
+# AG06: two libraries in one dynamic ELF; .bss (global + text arena) starts
+# after the PT_GNU_RELRO page and must stay writable.
+if compile "$tests/interop/ag06_two_libs.lsg" "$ffi_dyn/ag06_two"; then
+    check "AG06 two-library import compiles" ok ok
+    timeout 15s "$ffi_dyn/ag06_two" >"$ffi_dyn/ag06_two.out" 2>"$ffi_dyn/ag06_two.err"
+    check "AG06 two-library program exits 0" 0 "$?"
+    check_file "AG06 two-library output" "$ffi_dyn/ag06_two.out" '12|12|arena works'
+else
+    check "AG06 two-library import compiles" ok "compile failed: $(head -1 "$ffi_dyn/ag06_two.log")"
+    check "AG06 two-library program exits 0" ok missing
+    check "AG06 two-library output" ok missing
+fi
+timeout 60s "$LSGC" "$(hostpath "$tests/interop/ag06_backslash_path.lsg")" --target linux-x64 -o "$(hostpath "$ffi_dyn/ag06_bs")" >"$ffi_dyn/ag06_bs.log" 2>&1
+code=$?
+check "AG06 backslash library path is rejected" 1 "$code"
+check "AG06 backslash rejection names the separator" ok "$(grep -q 'not a linux-x64 path separator' "$ffi_dyn/ag06_bs.log" && echo ok || echo missing)"
 timeout 60s "$LSGC" "$(hostpath "$tests/interop/ffi_linux_so.lsg")" --target linux-x64 --emit-object -o "$(hostpath "$ffi_dyn/strlen.o")" >"$ffi_dyn/strlen_obj.log" 2>&1
 code=$?
 check "Linux .so import is rejected in object mode" 1 "$code"
@@ -1156,10 +1190,10 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
         check "Z03 exported main exit code 7" 7 "$code"
         check_file "Z03 exported main output" "$obj/luasing_main.out" 'from luasing main'
     else
-        echo "  SKIP Z03 C compile/link/run checks (gcc not installed; CI runs them)"
+        skip_checks 18 "Z03 C compile/link/run checks (gcc not installed; CI runs them)"
     fi
 else
-    echo "  SKIP Z03 boundary checks (binutils readelf/nm not installed; CI runs them)"
+    skip_checks 28 "Z03 boundary checks (binutils readelf/nm not installed; CI runs them)"
 fi
 
 # ---- interop example: Luasing with C, assembly and C++ (Z04) ----
@@ -1181,7 +1215,7 @@ if command -v gcc >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1; then
     check "interop example exits 0" 0 "$?"
     check_file "interop example output" "$ixe/out.txt" 'luasing_add=42|luasing_scale=4.50|luasing_popcount=8|luasing_roundtrip=15'
 else
-    echo "  SKIP interop C/C++/asm compile and link checks (gcc/g++ not installed; CI runs them)"
+    skip_checks 6 "interop C/C++/asm compile and link checks (gcc/g++ not installed; CI runs them)"
 fi
 
 # ---- baremetal-x64 freestanding profile (AA01) ----
@@ -1195,6 +1229,8 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
     check "baremetal exports kernel_main" ok "$(nm "$bm/kernel.o" | grep -q ' T kernel_main$' && echo ok || echo missing)"
     check "baremetal has no hosted luasing_init" ok "$(nm "$bm/kernel.o" | grep -q ' luasing_init$' && echo missing || echo ok)"
     check "baremetal has no heap/arena symbols" "" "$(nm "$bm/kernel.o" | grep -E ' (T|t|b|B|d|D) __rt_(arena|heap)' | head -3)"
+else
+    skip_checks 4 "AA01 baremetal object metadata checks (readelf/nm not installed; CI runs them)"
 fi
 timeout 60s "$LSGC" "$(hostpath "$tests/interop/baremetal_min.lsg")" --target baremetal-x64 -o "$(hostpath "$bm/kernel.bin")" >"$bm/direct.log" 2>&1
 check "baremetal direct mode is rejected" 1 "$?"
@@ -1244,7 +1280,7 @@ if command -v objdump >/dev/null 2>&1; then
         check "AA03 volatile loads not removed ($tag)" ok "$(printf '%s' "$dis" | grep -qE 'mov +0x0\(%r..\),%rax' && echo ok || echo missing)"
     done
 else
-    echo "  SKIP AA03 disassembly checks (objdump not installed; CI runs them)"
+    skip_checks 18 "AA03 disassembly checks (objdump not installed; CI runs them)"
 fi
 
 # ---- baremetal runtime: heap opt-in and traps (AA04) ----
@@ -1272,8 +1308,12 @@ if command -v readelf >/dev/null 2>&1 && command -v nm >/dev/null 2>&1; then
                 check "AA04 trap without hook halts (cli; hlt)" ok "$(printf '%s' "$dis2" | grep -A6 '<__rt_trap>:' | grep -q '\bcli\b' && printf '%s' "$dis2" | grep -A6 '<__rt_trap>:' | grep -q '\bhlt\b' && echo ok || echo missing)"
                 check "AA04 trap without hook never calls luasing_trap" ok "$(printf '%s' "$dis2" | grep -q 'luasing_trap' && echo missing || echo ok)"
             fi
+        else
+            skip_checks 4 "AA04 trap disassembly checks (objdump not installed; CI runs them)"
         fi
     fi
+else
+    skip_checks 9 "AA04 baremetal runtime checks (readelf/nm not installed; CI runs them)"
 fi
 
 # ---- baremetal entry, BootInfo and linker script (AA05) ----
@@ -1306,7 +1346,7 @@ if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1 && command -v 
         check "AA05 minimal kernel object also links" 0 "$?"
     fi
 else
-    echo "  SKIP AA05 assemble/link checks (as, ld or readelf not installed; CI runs them)"
+    skip_checks 21 "AA05 assemble/link checks (as, ld or readelf not installed; CI runs them)"
 fi
 
 # ---- baremetal kernel booting in QEMU (AA06/AA07/AA08) ----
@@ -1334,9 +1374,11 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v objcopy >/dev/nul
         check "AA07 IDT is loaded with lidt" ok "$(printf '%s' "$disq" | grep -qE 'lidt' && echo ok || echo missing)"
         check "AA07 ISR wrapper saves general registers" ok "$(printf '%s' "$disq" | grep -A20 '<isr_common>:' | grep -q 'push' && echo ok || echo missing)"
         check "AA07 ISR wrapper aligns the stack for the SysV handler" ok "$(printf '%s' "$disq" | grep -A30 '<isr_common>:' | grep -q 'and.*rsp' && echo ok || echo missing)"
+    else
+        skip_checks 4 "AA07 ISR disassembly checks (objdump not installed; CI runs them)"
     fi
 else
-    echo "  SKIP AA06/AA07/AA08 QEMU boot check (qemu-system-x86_64, objcopy or the linked kernel is missing; CI runs it)"
+    skip_checks 15 "AA06/AA07/AA08 QEMU boot check (qemu-system-x86_64, objcopy or the linked kernel is missing; CI runs it)"
 fi
 
 # ---- C-style .lsgh headers ----
@@ -1673,6 +1715,17 @@ if compile "$root/examples/hola.lsg" "$out/hola"; then
 else
     check "hello example compiles" ok "error: $(head -1 "$out/hola.log")"
 fi
+timeout 60s "$LSGC" "$(hostpath "$root/examples/library/main.lsg")" "$(hostpath "$root/examples/library/geometry.lsg")" --target linux-x64 -o "$(hostpath "$out/geometry_demo")" >"$out/geometry_demo.log" 2>&1
+check "library example (.lsgh) compiles" 0 "$?"
+chmod +x "$out/geometry_demo" 2>/dev/null
+if [[ -x "$out/geometry_demo" ]]; then
+    run_capture "$out/geometry_demo"
+else
+    run_code=missing
+    : >"$out/.run.out"
+fi
+check "library example exit code" 0 "$run_code"
+check_file "library example output" "$out/.run.out" '25|6|8|0'
 lsgc_cli "$(hostpath "$root/examples/arranque.lsg")" --target uefi-x64 -o "$(hostpath "$out/arranque.efi")" >"$out/arranque.log" 2>&1
 check "arranque compiles for uefi-x64" 0 "$?"
 lsgc_cli "$(hostpath "$tests/uefi/uefi_input.lsg")" --target uefi-x64 -o "$(hostpath "$out/uefi_input.efi")" >"$out/uefi_input.log" 2>&1
@@ -1723,8 +1776,11 @@ direct_linux=(
     memory/use_after_free memory/valid_borrow
     memory/realloc_old_invalid memory/realloc_ignored_invalid
     memory/param_free_twice memory/param_free_callee memory/realloc_reassign
+    memory/loop_double_free memory/loop_move_reuse memory/loop_reassign_free
+    memory/loop_local_owned memory/loop_free_break
     interop/obj_exports interop/obj_empty interop/obj_foreign
     interop/ffi_linux_so interop/ffi_linux_so_mut
+    interop/ag06_two_libs interop/ag06_backslash_path
     interop/obj_weak_a interop/obj_weak_b interop/obj_foreign_mut
     interop/ag01_lib_a interop/ag01_lib_b interop/ag01_main_a interop/ag01_main_b
     security/sec_export_reserved_main security/sec_export_reserved_luasing_init
@@ -1770,7 +1826,7 @@ while IFS= read -r f; do
 done < <(find "$tests" -iname '*.lsg' -not -path "$tests/out/*" | sort)
 check "no orphan tests" 0 "$orphans"
 
-echo "result: $pass passed, $fail failed"
+echo "result: $pass passed, $fail failed, $skipped skipped"
 if [[ "$fail" -gt 0 ]]; then
     for n in "${failed[@]}"; do echo "  failure: $n"; done
     exit 1

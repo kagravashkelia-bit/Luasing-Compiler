@@ -1,0 +1,74 @@
+name: Bug report
+description: A compile error, wrong output, crash or bad diagnostic in lsgc
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A minimal reproduction is what makes a
+        report fixable: the smallest `.lsg` program that still shows
+        the problem, plus the exact command that triggers it.
+  - type: input
+    id: version
+    attributes:
+      label: lsgc version
+      description: Output of `lsgc --version`, or the commit you built from source.
+      placeholder: "lsgc 0.6.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target
+      description: The `--target` the failing command used.
+      options:
+        - win-x64
+        - linux-x64
+        - uefi-x64
+        - baremetal-x64
+        - native / not specified
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host
+      description: OS and architecture running lsgc (for example "Windows 11 x86-64" or "Ubuntu 24.04 x86-64, WSL").
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: The smallest complete `.lsg` program that reproduces the problem. Paste it here; do not link to a whole project.
+      render: text
+      placeholder: |
+        task main()
+            say(1)
+        end
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command line, including flags such as `--emit-object` or `--triton`.
+      render: shell
+      placeholder: "lsgc repro.lsg --target linux-x64 -o repro"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should have happened — output, exit code, or the diagnostic you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happened instead. Paste the full compiler diagnostic or program output and the exit code; a trap code (for example 76 or 77) is useful as-is.
+    validations:
+      required: true

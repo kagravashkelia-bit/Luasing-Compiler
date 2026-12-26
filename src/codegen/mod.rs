@@ -306,6 +306,22 @@ fn compile_inner(
                         ),
                     ));
                 }
+                // The name is copied verbatim into DT_NEEDED: a plain name
+                // is searched in the loader's library paths, a name with
+                // '/' is a path taken as written (relative to the working
+                // directory, or $ORIGIN-relative). A backslash or control
+                // character is never a path separator on Linux, so reject
+                // it instead of emitting a DT_NEEDED that cannot resolve.
+                if lib.contains('\\') || lib.chars().any(char::is_control) {
+                    return Err(format_error(
+                        source,
+                        f.span,
+                        &format!(
+                            "foreign \"{}\" contains a backslash or control character, which is not a linux-x64 path separator: use '/' for a path (for example \"./libx.so\") or a plain library name (for example \"libc.so.6\")",
+                            lib.escape_debug()
+                        ),
+                    ));
+                }
                 foreigns.insert(f.name.clone(), f.clone());
                 foreign_imports
                     .entry(lib.clone())

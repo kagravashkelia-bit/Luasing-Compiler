@@ -127,7 +127,16 @@ pub fn build(
 ///
 /// The image uses eager `R_X86_64_GLOB_DAT` relocations: the dynamic loader
 /// writes the resolved function addresses into the GOT before entry, so call
-/// sites never contain a fixed address for the imported function.
+/// sites never contain a fixed address for the imported function. There is
+/// no PLT and no lazy binding, so `DT_BIND_NOW`/`DT_FLAGS` only make that
+/// eager resolution explicit. The GOT slots and `.dynamic` form the whole
+/// file-backed part of the RW segment and are covered by `PT_GNU_RELRO`:
+/// the loader makes those pages read-only after relocation (full RELRO).
+/// `.bss` therefore starts on the next page boundary, never in a RELRO
+/// page. That layout relies on the invariant that, on this path, the data
+/// section holds GOT slots only (runtime constants live in `.rdata`,
+/// globals and runtime state in `.bss`); it is checked below so a future
+/// writable data item cannot silently become read-only after load.
 pub fn build_dynamic(
     mut code: Asm,
     data: DataSection,
@@ -139,6 +148,15 @@ pub fn build_dynamic(
     let _ = target_label;
     if libraries.is_empty() {
         return Err("internal error: dynamic ELF requested without libraries".to_string());
+    }
+    // RELRO invariant (see above): every initialized-data label must be a
+    // GOT slot, because the whole file-backed RW region becomes read-only.
+    for (label, (sec, _)) in data.labels() {
+        if sec == crate::pe::Section::Data && !imports.iter().any(|(_, got)| got == label) {
+            return Err(format!(
+                "internal error: writable data '{label}' in dynamic ELF would fall inside PT_GNU_RELRO"
+            ));
+        }
     }
 
     // Dynamic string table: library names first, then imported symbol names.
@@ -171,7 +189,7 @@ pub fn build_dynamic(
 
     // Layout: headers, interpreter string, code, read-only data (with dynamic
     // tables appended), initialized data (with .dynamic appended), then bss.
-    const PHDRS: usize = 7;
+    const PHDRS: usize = 8;
     let interp = b"/lib64/ld-linux-x86-64.so.2\0";
     let interp_off = ELF_HEADER_SIZE + PHDRS * PROGRAM_HEADER_SIZE;
     let text_off = align_up_u64((interp_off + interp.len()) as u64, 16);
@@ -190,7 +208,7 @@ pub fn build_dynamic(
     let rela_va = ro_va + rela_off as u64;
 
     // Dynamic entries. Tags are ascending; DT_NEEDED repeats once per library.
-    let mut dynamic: Vec<(u64, u64)> = Vec::with_capacity(libraries.len() + 9);
+    let mut dynamic: Vec<(u64, u64)> = Vec::with_capacity(libraries.len() + 12);
     for off in &lib_offsets {
         dynamic.push((1, *off as u64)); // DT_NEEDED
     }
@@ -201,6 +219,9 @@ pub fn build_dynamic(
     dynamic.push((9, 24)); // DT_RELAENT
     dynamic.push((10, dynstr.len() as u64)); // DT_STRSZ
     dynamic.push((11, 24)); // DT_SYMENT
+    dynamic.push((24, 0)); // DT_BIND_NOW: resolve every symbol at load
+    dynamic.push((30, 0x8)); // DT_FLAGS: DF_BIND_NOW
+    dynamic.push((0x6fff_fffb, 0x1)); // DT_FLAGS_1: DF_1_NOW
     dynamic.push((0, 0)); // DT_NULL
 
     let rw_dyn_off = align_up_u64(data.data.len() as u64, 8) as usize;
@@ -215,7 +236,10 @@ pub fn build_dynamic(
         rw_data.extend_from_slice(&val.to_le_bytes());
     }
     let bss_align = data.max_align(crate::pe::Section::Bss).max(1) as u64;
-    let bss_off_in_seg = align_up_u64(rw_data.len() as u64, bss_align);
+    // `.bss` starts on a fresh page: the GOT/`.dynamic` pages before it are
+    // made read-only by PT_GNU_RELRO, so no writable byte may share them.
+    // The gap is beyond the segment file size, so it costs no file bytes.
+    let bss_off_in_seg = align_up_u64(align_up_u64(rw_data.len() as u64, PAGE), bss_align);
     let rw_memsz = bss_off_in_seg + data.bss_size as u64;
     let bss_va = rw_va + bss_off_in_seg;
 
@@ -358,8 +382,23 @@ pub fn build_dynamic(
         (dynamic.len() * 16) as u64,
         8,
     );
+    // PT_GNU_RELRO: GOT slots and .dynamic, read-only after relocation.
+    // The memory size extends to the page boundary (the tail is the
+    // zero-fill gap before .bss): the loader rounds the RELRO end down to
+    // a page, so a RELRO ending mid-page would protect nothing.
+    phdr(
+        &mut image,
+        6,
+        0x6474_e552,
+        4,
+        rw_file_off,
+        rw_va,
+        rw_data.len() as u64,
+        align_up_u64(rw_data.len() as u64, PAGE),
+        1,
+    );
     // PT_GNU_STACK: RW, non-executable stack.
-    phdr(&mut image, 6, 0x6474_e551, 6, 0, 0, 0, 0, 16);
+    phdr(&mut image, 7, 0x6474_e551, 6, 0, 0, 0, 0, 16);
 
     image[interp_off..interp_off + interp.len()].copy_from_slice(interp);
     image.extend_from_slice(&code.code);
